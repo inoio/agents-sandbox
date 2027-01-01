@@ -70,6 +70,17 @@ func TestComputeGroupProjectsOnlyConsumedInputs(t *testing.T) {
 	require.NotContains(t, rendered, "FROM scratch")
 }
 
+// TestGroupSettingEntriesSortsRawKeysAheadOfResolvedValues pins that the raw-key
+// entries and the resolved entries share one sorted list.
+func TestGroupSettingEntriesSortsRawKeysAheadOfResolvedValues(t *testing.T) {
+	groupDir := filepath.Join(t.TempDir(), configpaths.ProjectConfigDir)
+	writeGroupFile(t, groupDir, "config.yaml", "zzz: 1\n")
+
+	projection, err := ComputeGroup(groupDir)
+	require.NoError(t, err)
+	require.Equal(t, []string{`raw-key ["zzz"]: 1`, "zzz: 1"}, launcherConfigEntries(projection))
+}
+
 func TestComputeGroupRejectsMalformedLauncherConfig(t *testing.T) {
 	groupDir := filepath.Join(t.TempDir(), configpaths.ProjectConfigDir)
 	writeGroupFile(t, groupDir, "config.yaml", "memory: [unclosed\n")
@@ -495,6 +506,23 @@ func TestComputeGroupKeepsMissingAndNonRegularInputsAbsent(t *testing.T) {
 	_, err = ComputeGroup(loopDir)
 	require.Error(t, err)
 	require.NotErrorIs(t, err, fs.ErrNotExist)
+}
+
+// TestGroupGuardLayerIncludesEnvAndSecretFilesInExactFileRoots pins that the
+// guard layer exact-file scopes every group input beside the config candidates.
+func TestGroupGuardLayerIncludesEnvAndSecretFilesInExactFileRoots(t *testing.T) {
+	groupDir := filepath.Join(t.TempDir(), configpaths.ProjectConfigDir)
+	require.NoError(t, os.MkdirAll(groupDir, 0o750))
+	scope := configpaths.ConfigScope{Kind: configpaths.ScopeGroup, Dir: groupDir}
+	want := append(
+		configpaths.ConfigFileCandidates(groupDir),
+		scope.EnvFile(),
+		scope.EnvSecretFile(),
+		scope.EnvSecretYAMLFile(),
+	)
+
+	layer := GroupGuardLayer(groupDir, Projection{})
+	require.Equal(t, want, layer.ExactFileRoots)
 }
 
 // TestGroupGuardLayerCapturesAnIdentityWhenTheProjectionHasNone pins the
