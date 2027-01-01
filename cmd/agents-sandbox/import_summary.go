@@ -426,6 +426,9 @@ func (s *importSummary) reason(index int, state settingState) string {
 		parts = append(parts, reason)
 	}
 	parts = append(parts, s.offer.Programs[index].Notes...)
+	if s.offer.Programs[index].NeedsNode {
+		parts = append(parts, nodeNeedLine(s.offer.NodeAddOffered))
+	}
 	if state == stateLeave {
 		if setting.LeftOutWarning != "" {
 			parts = append(parts, setting.LeftOutWarning)

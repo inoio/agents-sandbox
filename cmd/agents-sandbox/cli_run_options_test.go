@@ -2067,7 +2067,7 @@ func TestSelectRunnableCommandsNamesEveryCommandAndTheServerClause(t *testing.T)
 			"  mcp.servers.localfix: node ~/tools/fix.js (names a file outside the sandbox)\n",
 		"These can run there:\n" +
 			"  mcp.servers.everything: npx -y @modelcontextprotocol/server-everything\n" +
-			"    needs node, which the default sandbox image lacks; an npm package installs there when the server connects\n",
+			"    needs node, which the default sandbox image lacks – make sure your .agents-sandbox/Dockerfile installs it; an npm package installs there when the server connects\n",
 		"Import these commands? The agent runs them in the sandbox without asking; opencode2 starts an imported " +
 			"server and connects to it when the server connects. They see only the sandbox's environment, not your " +
 			"host's variables.",
@@ -2191,20 +2191,35 @@ func TestSeedOptionsWiresTheCommandQuestionWhenInteractive(t *testing.T) {
 }
 
 func TestSelectRunnableCommandsNodeWordingFollowsTheProgram(t *testing.T) {
-	for program, want := range map[string]string{
-		"npx":  "; an npm package installs there when the server connects",
-		"npm":  "; its package scripts run there when the server connects",
-		"node": "; the command runs there when the server connects",
+	const askedNext = "needs node, which the default sandbox image lacks – you are asked next whether to add it to " +
+		".agents-sandbox/Dockerfile"
+	const userAdds = "needs node, which the default sandbox image lacks – make sure your .agents-sandbox/Dockerfile " +
+		"installs it"
+	for name, test := range map[string]struct {
+		nodeAddOffered bool
+		need           string
+	}{
+		"asks next": {nodeAddOffered: true, need: askedNext},
+		"user adds": {nodeAddOffered: false, need: userAdds},
 	} {
-		t.Run(program, func(t *testing.T) {
-			command := transfer.Command{Slot: "mcp.servers.x", Shown: program + " x", Program: program, NeedsNode: true}
-			prompt := commandOfferPrompt(t, firstrun.CommandOffer{
-				Agent: "opencode2", Runnable: []transfer.Command{command},
+		for program, want := range map[string]string{
+			"npx":  "; an npm package installs there when the server connects",
+			"npm":  "; its package scripts run there when the server connects",
+			"node": "; the command runs there when the server connects",
+		} {
+			t.Run(name+"/"+program, func(t *testing.T) {
+				command := transfer.Command{
+					Slot: "mcp.servers.x", Shown: program + " x", Program: program, NeedsNode: true,
+				}
+				prompt := commandOfferPrompt(t, firstrun.CommandOffer{
+					Agent: "opencode2", Runnable: []transfer.Command{command},
+					NodeAddOffered: test.nodeAddOffered,
+				})
+				if !strings.Contains(prompt, "    "+test.need+want) {
+					t.Errorf("prompt = %q, want the %s need line %q", prompt, program, test.need+want)
+				}
 			})
-			if !strings.Contains(prompt, "    needs node, which the default sandbox image lacks"+want) {
-				t.Errorf("prompt = %q, want the %s need line", prompt, program)
-			}
-		})
+		}
 	}
 }
 
@@ -2455,13 +2470,40 @@ func TestSelectRunnableHooksAsksAboutEachHookWhenChoosing(t *testing.T) {
 			"unless the hook itself then exits with code 2 or denies the call.",
 		"Import this hook?\n  Stop: second",
 		"Import this hook?\n  Stop: third\n" +
-			"    needs node, which the default sandbox image lacks",
+			"    needs node, which the default sandbox image lacks – make sure your .agents-sandbox/Dockerfile installs it",
 	}
 	if diff := cmp.Diff(want, ui.ConfirmCalls); diff != "" {
 		t.Errorf("questions = %q, want %q (-want +got):\n%s", ui.ConfirmCalls, want, diff)
 	}
-	if !strings.Contains(prompts[0], "needs node, which the default sandbox image lacks") {
+	if !strings.Contains(prompts[0], "needs node, which the default sandbox image lacks – make sure your "+
+		".agents-sandbox/Dockerfile installs it") {
 		t.Errorf("prompt = %q, want the node note in the list too", prompts[0])
+	}
+}
+
+func TestSelectRunnableHooksOffersTheNodeDockerfileQuestionInTheNeedLine(t *testing.T) {
+	const asked = "    needs node, which the default sandbox image lacks – you are asked next whether to add it to " +
+		".agents-sandbox/Dockerfile"
+	hook := transfer.Hook{Event: "Stop", Shown: "node check.js"}
+	for name, test := range map[string]struct {
+		nodeAddOffered bool
+		want           string
+	}{
+		"asks next": {nodeAddOffered: true, want: asked},
+		"user adds": {nodeAddOffered: false, want: "    needs node, which the default sandbox image lacks – make sure " +
+			"your .agents-sandbox/Dockerfile installs it"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			var prompts []string
+			ui := &termiotest.Mock{IsInteractiveResult: true, SelectFn: answerHooks(&prompts, importNoHooks)}
+			selectRunnableHooks(ui, firstrun.HookOffer{
+				Agent: "claude-code", Runnable: []transfer.Hook{hook}, NeedsNode: []transfer.Hook{hook},
+				NodeAddOffered: test.nodeAddOffered,
+			})
+			if len(prompts) != 1 || !strings.Contains(prompts[0], test.want) {
+				t.Errorf("prompt = %q, want %q", prompts, test.want)
+			}
+		})
 	}
 }
 

@@ -39,6 +39,28 @@ func newNodeAddition(paths configpaths.ConfigPaths) *nodeAddition {
 	return &nodeAddition{paths: paths, asked: false, agreed: false}
 }
 
+const (
+	nodeNeedBase      = "needs node, which the default sandbox image lacks"
+	nodeNeedAskedNext = nodeNeedBase + " – you are asked next whether to add it to .agents-sandbox/Dockerfile"
+	nodeNeedUserAdds  = nodeNeedBase + " – make sure your .agents-sandbox/Dockerfile installs it"
+)
+
+// nodeNeedLine says where node comes from: the launcher asks next to add it to
+// the project Dockerfile where it may create one, else the user adds it.
+func nodeNeedLine(nodeAddOffered bool) string {
+	if nodeAddOffered {
+		return nodeNeedAskedNext
+	}
+	return nodeNeedUserAdds
+}
+
+// willOfferAddNode reports whether the launcher can ask next to write the
+// project Dockerfile adding node.
+func (n *nodeAddition) willOfferAddNode() bool {
+	_, ok := n.creatable()
+	return ok
+}
+
 // creatable returns the project Dockerfile the launcher may create, or ok false
 // where only the user can add node: one exists, there is no project config at
 // the checkout root, or its directory is a link.

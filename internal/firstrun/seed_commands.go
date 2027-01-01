@@ -19,6 +19,10 @@ type CommandOffer struct {
 	Blocked  []transfer.Command
 	// NeedsNode are the runnable commands that need node.
 	NeedsNode []transfer.Command
+	// NodeAddOffered reports that the launcher asks next whether to add node to
+	// the project Dockerfile, which the commands prompt names.
+	//exhaustruct:optional
+	NodeAddOffered bool
 }
 
 // offerCommands offers, per member with local MCP server commands, to import

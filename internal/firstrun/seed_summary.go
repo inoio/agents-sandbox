@@ -28,6 +28,10 @@ type SummaryOffer struct {
 	// settings left out because their value collides with a secret.
 	//exhaustruct:optional
 	ConfigDir string
+	// NodeAddOffered reports that the launcher asks next whether to add node to
+	// the project Dockerfile, which the summary's node need note names.
+	//exhaustruct:optional
+	NodeAddOffered bool
 }
 
 // SummaryAnswer is the user's answer to a SummaryOffer.

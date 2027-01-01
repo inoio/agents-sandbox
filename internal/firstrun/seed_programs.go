@@ -19,7 +19,6 @@ type ProgramCheck struct {
 }
 
 const (
-	nodeNeededNote    = "needs node, which the sandbox image lacks"
 	fileNotCopiedNote = "names a file that is not copied; it fails in the sandbox if the file is not there"
 	uncheckedNote     = "the command is not shown and was not checked; see Show values"
 	runsPresentNote   = "; the command then runs the file already there"
@@ -41,9 +40,6 @@ func (run seedRun) checkPrograms(review transfer.ImportReview, hidden map[int]bo
 		}
 		if setting.CommandHidden {
 			check.Notes = append(check.Notes, uncheckedNote)
-		}
-		if check.NeedsNode {
-			check.Notes = append(check.Notes, nodeNeededNote)
 		}
 		checks[index] = check
 	}

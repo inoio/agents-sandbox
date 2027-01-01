@@ -198,7 +198,7 @@ These cannot run in the sandbox and are left out:
 
 These can run there:
   mcp.servers.everything: npx -y @modelcontextprotocol/server-everything
-    needs node, which the default sandbox image lacks; an npm package installs there when the server connects
+    needs node, which the default sandbox image lacks – you are asked next whether to add it to .agents-sandbox/Dockerfile; an npm package installs there when the server connects
 
 Import these commands? The agent runs them in the sandbox without asking; opencode2 starts an imported server
 and connects to it when the server connects. They see only the sandbox's environment, not your host's variables.
