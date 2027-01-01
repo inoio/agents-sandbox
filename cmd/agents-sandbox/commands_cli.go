@@ -197,8 +197,8 @@ func seedSetupFromHost(
 	}
 	addNode(ui, node, seeded)
 	for _, secret := range seeded.HeaderSecrets {
-		ui.Infof("first-run setup: stored the token of %s as a secret for %s",
-			strings.Join(secret.Path, "."), secret.Host)
+		ui.Infof("first-run setup: stored the token of %s as a secret for %s%s",
+			strings.Join(secret.Path, "."), secret.Host, headerScopeText([]transfer.HeaderSecret{secret}))
 	}
 	reportLeftOutSettings(ui, facts.Agent, opts.Setup, seeded)
 	if len(seeded.DroppedState) > 0 {

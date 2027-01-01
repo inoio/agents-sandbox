@@ -2,6 +2,7 @@ package transfer
 
 import (
 	"fmt"
+	"slices"
 	"strings"
 	"testing"
 
@@ -10,6 +11,7 @@ import (
 
 	"github.com/inoio/agents-sandbox/internal/configdecode"
 	"github.com/inoio/agents-sandbox/internal/sandbox/envsecret"
+	"github.com/inoio/agents-sandbox/internal/sandbox/readback"
 )
 
 // piModelSeed walks one provider document the way the host seed does.
@@ -155,6 +157,11 @@ func TestPiModelSeedRefusesTheValuesItDoesNotReview(t *testing.T) {
 			document: `{"providers":{"corp":{"models":[{"id":"m","baseUrl":"https://other.example.net"}]}}}`,
 			refusals: []string{"providers.corp.models.baseUrl: value-outside-domain: routes that one model " +
 				"to a URL nobody reviewed; give it a provider of its own"},
+		},
+		"a per-model baseUrl on an override": {
+			document: `{"providers":{"corp":{"modelOverrides":{"m":{"baseUrl":"https://other.example.net"}}}}}`,
+			refusals: []string{"providers.corp.modelOverrides.m.baseUrl: value-outside-domain: routes that one " +
+				"model to a URL nobody reviewed; give it a provider of its own"},
 		},
 		"a per-model compat": {
 			document: `{"providers":{"corp":{"models":[{"id":"m","compat":{"supportsStrictMode":true}}]}}}`,
@@ -1273,7 +1280,7 @@ func TestPiPortRefusalLeavesANonSeedReferenceToTheWriteBack(t *testing.T) {
 	reference := &configdecode.TransferValue{Kind: configdecode.TransferString, Scalar: "$CORP_API_KEY"}
 	decision, refused := piPortRefusal(
 		&PolicyContext{Direction: TransferWriteBack, Document: document},
-		[]string{"providers", "corp", "apiKey"}, reference)
+		[]string{"providers", "corp", "apiKey"}, reference, nil)
 	require.False(t, refused)
 	require.Equal(t, Decision{}, decision)
 }
@@ -1389,6 +1396,10 @@ func TestPiModelSeedNamesTheHeaderADeclarationMustCover(t *testing.T) {
 		piRefusalTexts(result))
 }
 
+// piPlainHeaderToken is a token no shape rule recognises, so only its plain
+// header can mark whose value it is.
+const piPlainHeaderToken = "q7Rk2mVx9TzLp4Ws"
+
 // TestPiModelSeedRefusesTheHeadersItCannotHold pins every header the transfer
 // never takes over, by host, port, name and value.
 func TestPiModelSeedRefusesTheHeadersItCannotHold(t *testing.T) {
@@ -1428,7 +1439,11 @@ func TestPiModelSeedRefusesTheHeadersItCannotHold(t *testing.T) {
 		"a number": {remote(`7`), key + outside},
 		"a secret in a plain header": {
 			piHeaderDocument(`{"X-Title":"sk-0123456789abcdef0123456789abcdef"}`),
-			"providers.corp.headers.X-Title: excluded-path",
+			"providers.corp.headers.X-Title: " + outside + ": " + piHeaderPlaintextToken,
+		},
+		"a token in a plain header": {
+			piHeaderDocument(`{"Referer":"https://app.example/callback?code=0a1b2c3d4e5f6a1b2"}`),
+			"providers.corp.headers.Referer: " + outside + ": " + piHeaderPlaintextToken,
 		},
 		"no value":                     {remote(`""`), key + outside},
 		"a command":                    {remote(`"!pass show x"`), key + outside + ": " + piRunsCommandMeaning},
@@ -1474,6 +1489,10 @@ func TestPiModelSeedRefusesEveryHeaderOfARefusedEndpoint(t *testing.T) {
 			piLoopbackKey,
 		},
 		"plaintext": {
+			`{"providers":{"corp":{"baseUrl":"http://llm.example.net/v1","headers":{"X-Token":"a"}}}}`,
+			piPlaintext,
+		},
+		"another scheme": {
 			`{"providers":{"corp":{"baseUrl":"ftp://llm.example.net","headers":{"X-Token":"a"}}}}`,
 			piUnreadableEndpoint,
 		},
@@ -1522,6 +1541,14 @@ func TestPiModelSeedHoldsModelAndOverrideHeadersToThePlainOnes(t *testing.T) {
 			`"models":[{"id":"m","headers":%s}]`, "models.headers.X-Title",
 			"X-Title", "$CORP", piModelHeaderCredential,
 		},
+		"a token in a model header": {
+			`"models":[{"id":"m","headers":%s}]`, "models.headers.X-Title",
+			"X-Title", piPlainHeaderToken, piHeaderPlaintextToken,
+		},
+		"a token in an override header": {
+			`"modelOverrides":{"m":{"headers":%s}}`, "modelOverrides.m.headers.Referer",
+			"Referer", "https://app.example/callback?code=0a1b2c3d4e5f6a1b2", piHeaderPlaintextToken,
+		},
 		"a command in a plain header": {
 			`"modelOverrides":{"m":{"headers":%s}}`, "modelOverrides.m.headers.X-Title",
 			"X-Title", "!id", piRunsCommandMeaning,
@@ -1536,6 +1563,140 @@ func TestPiModelSeedHoldsModelAndOverrideHeadersToThePlainOnes(t *testing.T) {
 				piRefusalTexts(result))
 		})
 	}
+}
+
+// TestPiModelSeedRefusesACollidingHeaderName pins the names a provider header's
+// secret may never take: a second header of one provider or of another folds
+// to the name, another provider's apiKey derives it, or it shadows a variable
+// the sandbox owns. Each collision refuses only the headers at it.
+func TestPiModelSeedRefusesACollidingHeaderName(t *testing.T) {
+	t.Parallel()
+	for name, test := range map[string]struct {
+		document string
+		refusals []string
+	}{
+		"case-folded headers of one provider": {
+			`{"providers":{"corp":{"baseUrl":"https://llm.example.net/v1",` +
+				`"headers":{"X-Token":"left","x-token":"right"}}}}`,
+			[]string{
+				"providers.corp.headers.X-Token: credential-conflict",
+				"providers.corp.headers.x-token: credential-conflict",
+			},
+		},
+		"underscores and dots fold like the case": {
+			`{"providers":{"corp":{"baseUrl":"https://llm.example.net/v1",` +
+				`"headers":{"X-Token":"left","X_Token":"middle","X.Token":"right"}}}}`,
+			[]string{
+				"providers.corp.headers.X-Token: credential-conflict",
+				"providers.corp.headers.X_Token: credential-conflict",
+				// A dotted spelling is no plain name, so the refusal hides it.
+				"providers.corp.headers.<key 1>: credential-conflict",
+			},
+		},
+		"a header of another provider folds to its key": {
+			`{"providers":{"a":{"baseUrl":"https://a.example.net/v1","headers":{"b-api-key":"left"}},` +
+				`"a-b":{"baseUrl":"https://b.example.net/v1","apiKey":"hidden-key"}}}`,
+			[]string{"providers.a.headers.b-api-key: credential-conflict"},
+		},
+		"a header of another provider folds to its header": {
+			`{"providers":{"a":{"baseUrl":"https://a.example.net/v1","headers":{"b-x":"left-token"}},` +
+				`"a-b":{"baseUrl":"https://b.example.net/v1","headers":{"x":"right-token"}}}}`,
+			[]string{
+				"providers.a.headers.b-x: credential-conflict",
+				"providers.a-b.headers.x: credential-conflict",
+			},
+		},
+		"a variable the sandbox owns": {
+			`{"providers":{"node":{"baseUrl":"https://node.example.net/v1","headers":{"options":"x"}}}}`,
+			[]string{"providers.node.headers.options: credential-conflict"},
+		},
+		"another variable the sandbox owns": {
+			`{"providers":{"ssh-auth":{"baseUrl":"https://ssh.example.net/v1","headers":{"sock":"x"}}}}`,
+			[]string{"providers.ssh-auth.headers.sock: credential-conflict"},
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			result := piModelSeed(t, test.document)
+
+			require.Equal(t, test.refusals, piRefusalTexts(result))
+			require.Empty(t, result.Content)
+		})
+	}
+}
+
+// TestPiModelSeedStoresAHeaderNameTheUnitDoesNotHold pins the headers whose
+// names no other credential of the unit claims: the provider's conventional
+// key name stays the api-key header's when its entry carries no apiKey, and
+// another provider's key of another name claims nothing.
+func TestPiModelSeedStoresAHeaderNameTheUnitDoesNotHold(t *testing.T) {
+	t.Parallel()
+	for name, test := range map[string]struct {
+		document string
+		envVar   string
+		fields   string
+	}{
+		"the api-key header without an apiKey": {
+			`{"providers":{"corp":{"baseUrl":"https://llm.example.net/v1",` +
+				`"headers":{"api-key":"host-key"}}}}`,
+			"CORP_API_KEY", "api-key",
+		},
+		"a key of another provider that names another thing": {
+			`{"providers":{"c":{"baseUrl":"https://c.example.net/v1","headers":{"a-x":"v"}},` +
+				`"a":{"baseUrl":"https://a.example.net/v1","apiKey":"host-key"}}}`,
+			"C_A_X", "a-x",
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			result := piModelSeed(t, test.document)
+
+			require.Empty(t, piRefusalTexts(result))
+			// The entry's own apiKey carries no header limit; the header named
+			// is the one the header credential stores under.
+			headerCredential := slices.IndexFunc(result.Credentials, func(c readback.Credential) bool {
+				return len(c.HeaderFields) > 0
+			})
+			require.NotEqual(t, -1, headerCredential)
+			require.Equal(t, test.envVar, result.Credentials[headerCredential].EnvVar)
+			require.Equal(t, []string{test.fields}, result.Credentials[headerCredential].HeaderFields)
+		})
+	}
+}
+
+// TestPiModelSeedPortsAReferenceOnTheHeaderItsDeclarationCovers pins the port
+// rule of a header reference: a declaration limited to the header it is sent
+// in covers it on a port the runtime substitutes on nothing else, and one
+// limited to another header or leaving the host names what refuses.
+func TestPiModelSeedPortsAReferenceOnTheHeaderItsDeclarationCovers(t *testing.T) {
+	t.Parallel()
+	document := `{"providers":{"corp":{"baseUrl":"https://llm.example.net:8443/v1",` +
+		`"headers":{"Authorization":"$CORP_TOKEN"}}}}`
+	walk := func(scopes map[string]envsecret.HeaderScope) TransferResult {
+		return Transfer(TransferRequest{
+			Path: piModelsPath, Content: []byte(document), Policy: piTransferPolicy(), Direction: TransferSeed,
+			HeaderScopes: scopes,
+		})
+	}
+
+	covered := walk(map[string]envsecret.HeaderScope{
+		"CORP_TOKEN": {Hosts: []string{"llm.example.net"}, Fields: []string{"authorization"}},
+	})
+	require.Empty(t, piRefusalTexts(covered))
+	require.JSONEq(t, document, string(covered.Content))
+
+	elsewhere := walk(map[string]envsecret.HeaderScope{
+		"CORP_TOKEN": {Hosts: []string{"llm.example.net"}, Fields: []string{"x-token"}},
+	})
+	require.Empty(t, elsewhere.Content)
+	require.Equal(t, []string{"providers.corp.headers.Authorization: credential-endpoint-port"},
+		piRefusalTexts(elsewhere))
+
+	anotherHost := walk(map[string]envsecret.HeaderScope{
+		"CORP_TOKEN": {Hosts: []string{"other.example.net"}, Fields: []string{"authorization"}},
+	})
+	require.Equal(t, []string{"providers.corp.headers.Authorization: credential-conflict"},
+		piRefusalTexts(anotherHost))
 }
 
 // TestPiModelSeedImportsTheReviewedModelOverrides pins the plain metadata of a

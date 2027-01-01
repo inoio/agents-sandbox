@@ -1693,7 +1693,9 @@ func TestSeedStoresAnMCPHeaderTokenScopedToItsHostAndHeader(t *testing.T) {
 
 	require.NoError(t, err)
 	require.Equal(t, []transfer.HeaderSecret{{
-		Path: []string{"mcp", "servers", "jira", "headers", "Authorization"}, Host: "mcp.example.com",
+		Path:         []string{"mcp", "servers", "jira", "headers", "Authorization"},
+		Host:         "mcp.example.com",
+		HeaderFields: []string{"authorization"},
 	}}, offered)
 	require.Equal(t, 1, result.Secrets)
 	require.Equal(t, offered, result.HeaderSecrets)

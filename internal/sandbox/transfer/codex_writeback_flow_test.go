@@ -40,7 +40,9 @@ experimental_bearer_token = "opaque-gateway-value-without-a-shape"
 	settings := result.SettingsFor(result.Changes)
 	require.Len(t, settings, 1)
 	wantSecrets := []HeaderSecret{{
-		Path: []string{"model_providers", "corp", "experimental_bearer_token"}, Host: "llm.corp.example",
+		Path:         []string{"model_providers", "corp", "experimental_bearer_token"},
+		Host:         "llm.corp.example",
+		HeaderFields: []string{"authorization"},
 	}}
 	if diff := cmp.Diff(wantSecrets, settings[0].Secrets); diff != "" {
 		t.Fatalf("secrets of the renamed changes (-want +got):\n%s", diff)

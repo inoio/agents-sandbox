@@ -146,7 +146,7 @@ func TestImportSummaryGroupsNumbersAndExplainsEverySetting(t *testing.T) {
 Take over:
     1  permissions.deny         Read(./.env), Bash(rm -rf *)              restricts the agent
     2  permissions.allow        Bash(npm test:*), Bash(git diff:*)        the agent does this without asking
-    3  env.ANTHROPIC_API_KEY    stored as a secret for api.anthropic.com
+    3  env.ANTHROPIC_API_KEY    stored as a secret for api.anthropic.com (x-api-key header only)
        harmless: 4 model, 5 theme, 6 verbose, 7 cleanupPeriodDays
 
 Leave out:
@@ -1072,6 +1072,51 @@ func TestOnlyASettingWithNothingToSayShowsAsItsNameAlone(t *testing.T) {
 		"with consent": {Effect: transfer.EffectHarmless, Consent: []transfer.DeclarablePath{{}}},
 	} {
 		require.False(t, collapses(setting), name)
+	}
+}
+
+// TestImportSummaryNamesTheHeaderScopeInTheValueColumn pins the scope a
+// stored secret shows beside its host: the one header's name, authentication
+// headers when several share it, and none when no limit binds it or the line's
+// secrets scope differently.
+func TestImportSummaryNamesTheHeaderScopeInTheValueColumn(t *testing.T) {
+	t.Parallel()
+	setting := func(secrets ...transfer.HeaderSecret) firstrun.SummaryOffer {
+		return reviewedOffer(func([]int) []transfer.ImportSetting {
+			return []transfer.ImportSetting{{
+				Name: "providers.corp.headers", Effect: transfer.EffectHarmless,
+				Paths: [][]string{{"providers", "corp", "headers"}}, Secrets: secrets,
+			}}
+		})
+	}
+	for name, test := range map[string]struct {
+		secrets []transfer.HeaderSecret
+		scope   string
+		noScope bool
+	}{
+		"one header":      {[]transfer.HeaderSecret{{Host: "a.example.net", HeaderFields: []string{"x-token"}}}, "(x-token header only)", false},
+		"several headers": {[]transfer.HeaderSecret{{Host: "a.example.net", HeaderFields: []string{"authorization", "x-api-key"}}}, "(authentication headers only)", false},
+		"no header limit": {[]transfer.HeaderSecret{{Host: "a.example.net"}}, "stored as a secret for a.example.net", true},
+		"scopes that differ": {
+			[]transfer.HeaderSecret{
+				{Host: "a.example.net", HeaderFields: []string{"x-one"}},
+				{Host: "a.example.net", HeaderFields: []string{"x-two"}},
+			},
+			"stored as a secret for a.example.net", true,
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			ui := scripted("a")
+
+			chooseImportSettings(ui, setting(test.secrets...))
+
+			require.Contains(t, ui.questions[0], test.scope)
+			if test.noScope {
+				require.NotContains(t, ui.questions[0], "header only")
+				require.NotContains(t, ui.questions[0], "authentication headers")
+			}
+		})
 	}
 }
 

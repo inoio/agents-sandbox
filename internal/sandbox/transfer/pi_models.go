@@ -549,6 +549,9 @@ var piModelRows = func() []policyRow {
 		row(pathRow(piModelEntryDecision), providers, id, models).having(harmless),
 		row(objectRow, providers, id, overrides).having(harmless),
 		row(objectRow, providers, id, overrides, overridden).having(harmless),
+		// As for a models entry, a baseUrl under one override is a route the
+		// rules never review.
+		piFixedOutPath(piModelBypass, providers, id, overrides, overridden, named(piModelsEndpointKey)),
 
 		// The chat model fields only a models entry has.
 		row(valueRow(piModelTypeRow), providers, id, models, named("type")).having(harmless),
@@ -679,7 +682,7 @@ func piAPIKeyDecision(keyPath []string, node *configdecode.TransferValue, ctx *P
 		return *refusal
 	}
 	if endpoint.kind == piEndpointRemote {
-		if decision, refused := piPortRefusal(ctx, keyPath, node); refused {
+		if decision, refused := piPortRefusal(ctx, keyPath, node, nil); refused {
 			return decision
 		}
 	}
@@ -751,13 +754,23 @@ func piKeyEndpoint(ctx *PolicyContext, provider string) (piCredentialEndpoint, *
 // piKeyReference decides a key the file interpolates: the declaration that
 // covers its host, else the secret the offer could create. A declaration
 // limited to header fields that does not cover the value names what it must
-// cover, which for a key, sent in any header, is no limit at all.
+// cover, which for a key, sent in any header, is no limit at all; a declaration
+// that covers the headers but not the host leaves the host's conflict saying.
 func piKeyReference(ctx *PolicyContext, binding CredentialBinding) Decision {
 	decision := declaredReference(ctx, binding)
-	if decision.Disposition == Refuse {
-		if _, headerBound := ctx.HeaderScopes[binding.EnvVar]; headerBound {
-			decision.Meaning = headerLimitMeaning(binding.HeaderFields())
-		}
+	if decision.Disposition != Refuse {
+		return decision
+	}
+	if _, declared := scopesFor(
+		ctx.DeclaredEnvVars,
+		ctx.HeaderScopes,
+		binding.EnvVar,
+		binding.HeaderFields(),
+	); declared {
+		return decision
+	}
+	if _, headerBound := ctx.HeaderScopes[binding.EnvVar]; headerBound {
+		decision.Meaning = headerLimitMeaning(binding.HeaderFields())
 	}
 	return decision
 }
@@ -765,9 +778,13 @@ func piKeyReference(ctx *PolicyContext, binding CredentialBinding) Decision {
 // piPortRefusal refuses a credential whose remote endpoint sits on a port the
 // runtime substitutes no secret on: a literal always, an undeclared reference
 // under the seed alone — the write-back side passes an unchanged literal side,
-// and `refusesUninterceptedPortCredential` refuses a changed one. The
-// opencode2 policy carries the same rule.
-func piPortRefusal(ctx *PolicyContext, keyPath []string, node *configdecode.TransferValue) (Decision, bool) {
+// and `refusesUninterceptedPortCredential` refuses a changed one. wanted holds
+// the headers the credential travels in; a declaration has to cover them all,
+// which an unlimited key requires with none. The opencode2 policy carries the
+// same rule.
+func piPortRefusal(
+	ctx *PolicyContext, keyPath []string, node *configdecode.TransferValue, wanted []string,
+) (Decision, bool) {
 	address := append(slices.Clone(keyPath[:2]), piModelsEndpointKey)
 	parsed := readback.ParsePiConfigValue(node.Scalar)
 	if len(parsed.Refs) == 0 {
@@ -779,7 +796,7 @@ func piPortRefusal(ctx *PolicyContext, keyPath []string, node *configdecode.Tran
 	if ctx.Direction != TransferSeed || !uninterceptedPortEndpoint(ctx.Document, address...) {
 		return Decision{}, false
 	}
-	if _, declared := scopesFor(ctx.DeclaredEnvVars, ctx.HeaderScopes, parsed.Refs[0], nil); !declared {
+	if _, declared := scopesFor(ctx.DeclaredEnvVars, ctx.HeaderScopes, parsed.Refs[0], wanted); !declared {
 		return refuse(ReasonCredentialEndpointPort), true
 	}
 	return Decision{}, false

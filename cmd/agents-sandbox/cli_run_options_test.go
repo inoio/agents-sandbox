@@ -1457,7 +1457,8 @@ func TestRunFirstRunSeedShowsTheImportSummary(t *testing.T) {
 			numbers:     "2-4",
 			wantManaged: []string{"theme", "docs", "npx"}, wantAbsent: []string{"jira", "tok-AAAAAAAAAAAA"},
 			wantSaved: []string{"theme", "mcp.servers.srv.**"},
-			wantInfo:  []string{"stored the token of mcp.servers.docs.headers.Authorization as a secret for mcp.example.com"},
+			wantInfo: []string{"stored the token of mcp.servers.docs.headers.Authorization as a secret for " +
+				"mcp.example.com (authorization header only)"},
 		},
 		"nothing": {
 			answers:  []string{"n"},

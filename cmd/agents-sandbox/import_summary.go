@@ -492,7 +492,11 @@ func (s *importSummary) value(setting transfer.ImportSetting) string {
 		}
 	}
 	if len(hosts) > 0 {
-		parts = append(parts, "stored as a secret for "+strings.Join(hosts, ", "))
+		text := "stored as a secret for " + strings.Join(hosts, ", ")
+		if scope := headerScopeText(setting.Secrets); scope != "" {
+			text += scope
+		}
+		parts = append(parts, text)
 	}
 	if setting.Shown != "" {
 		parts = append(parts, setting.Shown)
@@ -504,6 +508,26 @@ func (s *importSummary) value(setting transfer.ImportSetting) string {
 		parts = append(parts, "in "+filepath.Base(setting.File))
 	}
 	return strings.Join(parts, ", ")
+}
+
+// headerScopeText is the header limit the stored secrets share: the one
+// header's name, or a note that several headers hold it, the way the
+// secret-offer prompt names it. No limit and scopes that differ show none.
+func headerScopeText(secrets []transfer.HeaderSecret) string {
+	fields := secrets[0].HeaderFields
+	for _, secret := range secrets[1:] {
+		if !slices.Equal(secret.HeaderFields, fields) {
+			return ""
+		}
+	}
+	switch {
+	case len(fields) == 0:
+		return ""
+	case len(fields) == 1:
+		return " (" + fields[0] + " header only)"
+	default:
+		return " (authentication headers only)"
+	}
 }
 
 // reason says what the setting does, what leaving it out changes, and what

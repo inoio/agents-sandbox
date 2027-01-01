@@ -390,14 +390,20 @@ names the next step: remove or correct the header and, for a credential header o
 ### pi provider headers
 
 A header of a pi provider, model, or `modelOverrides` entry travels as written only when it is on the plain list
-read-back uses (`readback.IsPlainPiHeaderName`), holds no `$NAME` interpolation or `!` command, and passes the shape
-rules. `Cookie`, `Set-Cookie`, `Proxy-Authorization`, `Host`, and a name that is no HTTP token are never copied. Every
-other provider header is a credential, whatever its name says, for the provider's reviewed endpoint host (the `baseUrl`,
-else the pinned built-in default), limited to that header. The endpoint must be remote `https`; on a port other than 443
-a literal or an undeclared reference refuses. A literal or a whole `$NAME`/`${NAME}`, each optionally behind `Bearer `,
-`Basic `, or `Token `, is taken as for an [MCP header token](#opencode-2-mcp-header-tokens); the literal is stored as
-`<PROVIDER>_<HEADER>`, and a header deriving the provider key's own `<PROVIDER>_API_KEY` beside an `apiKey` refuses as
-`credential-conflict`. A model or override header that is not plain refuses: secrets are stored for a whole provider.
+read-back uses (`readback.IsPlainPiHeaderName`), holds no `$NAME` interpolation or `!` command, and holds no value that
+reads as a token (the opaque-run check a model id passes): a plain header's value copies as it stands, so a token-shaped
+one never travels either. `Cookie`, `Set-Cookie`, `Proxy-Authorization`, `Host`, and a name that is no HTTP token are
+never copied. Every other provider header is a credential, whatever its name says, for the provider's reviewed endpoint
+host (the `baseUrl`, else the pinned built-in default), limited to that header. The header decision refuses an endpoint
+that is not remote `https` itself, so no later left-out walk moves the secret to a fallback host; on a port other than
+443 it refuses a literal or a reference whose declaration does not cover that header. A literal or a whole
+`$NAME`/`${NAME}`, each optionally behind `Bearer `, `Basic `, or `Token `, is taken as for an
+[MCP header token](#opencode-2-mcp-header-tokens); the literal is stored as `<PROVIDER>_<HEADER>`. The header whose
+secret name the unit already carries another way refuses as `credential-conflict` — a second header of one provider or
+of another, another provider's `apiKey` name, the provider's own `apiKey` beside the header (a header named `api-key`
+without an `apiKey` keeps the conventional name) — and so does one whose name shadows a variable the sandbox owns
+(`systemVariableName`: `NODE_OPTIONS`, `SSH_AUTH_SOCK`, ...). Refusing the one header keeps the rest of the file. A
+model or override header that is not plain refuses: secrets are stored for a whole provider.
 
 A server two unit members both give a `type` or `url` refuses the unit (`split-mcp-server`) in the seed and the write-back alike: no write-back could merge them. When the two members spell the server's key differently the unit refuses as `ambiguous-document`, the spelling split being checked first.
 
@@ -705,6 +711,11 @@ One summary per unit, on the strict host seed only, after the secret, hook and p
   “Imported commands see only the sandbox's environment; variables from your host are not copied. Define the ones they
   need in the launcher's env or secret files.” It does not inspect command text for variables or claim that any are
   missing.
+- **Secrets.** A setting that stores secrets names the hosts they are scoped to in its value column; when every stored
+  secret of the line is limited to the same header fields, the header scope stands behind it, named the way the
+  secret-offer prompt names it (`<header>` header only, or authentication headers for an opencode2 provider key). A
+  secret with no header limit, and a setting whose stored secrets scope differently, show the hosts alone. The
+  stored-token report after the install names the scope the same way.
 - **Before writing.** Each taken setting that loosens, runs a program or is unreviewed, and each left-out one with a
   warning, is repeated in one warning line.
 - **Collisions.** After the per-setting questions, the dialog asks one confirmation per colliding value, default No,

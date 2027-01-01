@@ -46,7 +46,9 @@ marks what needs a run. Before writing any reviewed enum/range row, read `schema
   (`schemas/models.schema.json`). Provider fields include `baseUrl`, `api`, `apiKey`, `headers`, `authHeader`,
   `compat`, `models`, and the three override maps; chat models have `id`, `name`, `input`, `cost`, `contextWindow`,
   `maxTokens`, `reasoning`, `samplingParams*`, `compat`; image and classifier models exist too
-  (`docs/models-configuration.md`, added in 1.11.0 per `CHANGELOG.md`).
+  (`docs/models-configuration.md`, added in 1.11.0 per `CHANGELOG.md`). A `modelOverrides` entry carries the metadata
+  names and `compat` of a chat model alone — no `baseUrl` and no `api` (read from `schemas/models.schema.json`), so an
+  override moves no endpoint and `baseUrl` under one fixes out.
 - **`mcp.json`** is strict JSON with optional `$schema` and `autoEnableCodemode`, plus `mcpServers` (`docs/mcp.md`,
   `dist/core/mcp-config-schema.js`). Servers are stdio (`command`, `args`, `env`, `cwd`) or HTTP (`url`, `headers`,
   `oauth`, `auth`, `type` http/streamable-http), with `enabled`, `exposure`, `toolExposure`, `description`, `timeout`,
@@ -366,7 +368,8 @@ Header rules are in the [config transfer spec](../specs/onboarding/learn-mode/co
 Left out: credential headers on a single model or override (a `models` array element has no path a secret can be written
 back to, and two levels would derive one secret name), `imageModelOverrides`/`classifierModelOverrides` (the models they
 change are not reviewed), `compat` with its routing objects, `samplingParams*`, image/classifier model definitions,
-per-model `baseUrl`, and `oauth: "radius"`.
+per-model `baseUrl` (of a `models` entry and of a `modelOverrides` entry alike; pi 1.12.0's override schema carries no
+`api` to fix out beside it), and `oauth: "radius"`.
 
 ### PR 4 — `mcp.json` remote HTTP
 

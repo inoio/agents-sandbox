@@ -76,6 +76,7 @@ var refusingRows = map[string][]string{
 		"providers.*.models.cost.tiers",
 		"providers.*.modelOverrides.*.compat",
 		"providers.*.modelOverrides.*.samplingParams|samplingParamsByThinkingLevel",
+		"providers.*.modelOverrides.*.baseUrl",
 		"providers.*.modelOverrides.*.cost.tiers",
 	},
 }

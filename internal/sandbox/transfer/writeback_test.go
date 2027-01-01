@@ -139,10 +139,13 @@ func TestWriteBackSettingsUseImportRedaction(t *testing.T) {
 	settings := result.SettingsFor(result.Changes)
 	require.Len(t, settings, 1)
 	require.Equal(t, "provider.anthropic", settings[0].Name)
-	require.Contains(
+	require.Equal(
 		t,
-		settings[0].Secrets,
-		HeaderSecret{Path: []string{"provider", "anthropic", "options", "apiKey"}, Host: "api.anthropic.com"},
+		HeaderSecret{
+			Path: []string{"provider", "anthropic", "options", "apiKey"}, Host: "api.anthropic.com",
+			HeaderFields: []string{"api-key", "authorization", "x-api-key", "x-goog-api-key"},
+		},
+		settings[0].Secrets[0],
 	)
 	require.NotContains(t, settings[0].Shown+settings[0].Value, secret)
 	//nolint:testifylint // the redacted value is intentionally not valid JSON
