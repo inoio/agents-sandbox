@@ -872,6 +872,76 @@ func TestGuestWritableChecksEveryIntermediateSymlinkHop(t *testing.T) {
 	require.True(t, guestWritable(spelled, workspaceRoot))
 }
 
+// TestGuestWritableFollowsRelativeSymlinkTargets pins that relative symlink
+// targets resolve against each link's own directory across multiple hops, so a
+// chain pointing into a root stays guest-writable and one pointing out does not.
+func TestGuestWritableFollowsRelativeSymlinkTargets(t *testing.T) {
+	base, err := filepath.EvalSymlinks(t.TempDir())
+	require.NoError(t, err)
+	workspaceRoot := filepath.Join(base, "workspace")
+	hostDir := filepath.Join(base, "host")
+	require.NoError(t, os.MkdirAll(filepath.Join(workspaceRoot, "nested"), 0o750))
+	require.NoError(t, os.MkdirAll(hostDir, 0o750))
+	writeFile(t, filepath.Join(workspaceRoot, "target.txt"), "inside\n")
+	writeFile(t, filepath.Join(hostDir, "target.txt"), "outside\n")
+	insideLink := filepath.Join(workspaceRoot, "nested", "inside")
+	require.NoError(t, os.Symlink("../target.txt", insideLink))
+	multiHop := filepath.Join(workspaceRoot, "multi")
+	require.NoError(t, os.Symlink("nested/inside", multiHop))
+	intoRoot := filepath.Join(base, "into-root")
+	require.NoError(t, os.Symlink("workspace/nested/inside", intoRoot))
+	outside := filepath.Join(base, "outside")
+	require.NoError(t, os.Symlink("host/target.txt", outside))
+
+	require.True(t, guestWritable(insideLink, workspaceRoot))
+	require.True(t, guestWritable(multiHop, workspaceRoot))
+	require.True(t, guestWritable(intoRoot, workspaceRoot))
+	require.False(t, guestWritable(outside, workspaceRoot))
+}
+
+// TestGuestWritableHandlesRootPath pins that resolving the filesystem root
+// skips its empty component and still matches the root itself.
+func TestGuestWritableHandlesRootPath(t *testing.T) {
+	require.True(t, guestWritable("/", "/"))
+}
+
+// TestResolveVisitedPathWalksParentComponents pins that a leading parent
+// component walks the current path up one directory.
+func TestResolveVisitedPathWalksParentComponents(t *testing.T) {
+	var visited []string
+	resolved, ok := resolveVisitedPath("..", 0, &visited)
+	require.True(t, ok)
+	require.Equal(t, ".", resolved)
+}
+
+// TestVisitedResolutionPathsStopsAtAReadlinkFailure pins that a link whose
+// target cannot be read keeps the paths visited so far and does not follow the
+// target, so a link outside a root is not classified by its unreadable target.
+func TestVisitedResolutionPathsStopsAtAReadlinkFailure(t *testing.T) {
+	base, err := filepath.EvalSymlinks(t.TempDir())
+	require.NoError(t, err)
+	workspaceRoot := filepath.Join(base, "workspace")
+	require.NoError(t, os.MkdirAll(workspaceRoot, 0o750))
+	target := filepath.Join(workspaceRoot, "target.txt")
+	writeFile(t, target, "inside\n")
+	link := filepath.Join(base, "link")
+	require.NoError(t, os.Symlink(target, link))
+
+	original := readlinkPath
+	readlinkPath = func(requested string) (string, error) {
+		if requested == link {
+			return "", fs.ErrPermission
+		}
+		return original(requested)
+	}
+	t.Cleanup(func() { readlinkPath = original })
+
+	paths := visitedResolutionPaths(link)
+	require.Contains(t, paths, link)
+	require.NotContains(t, paths, target)
+	require.False(t, guestWritable(link, workspaceRoot))
+}
+
 // TestGuestWritableCountsHopsBeforeASymlinkLoop pins that a source resolution
 // that visits a root before hitting a symlink cycle is still guest-writable.
 func TestGuestWritableCountsHopsBeforeASymlinkLoop(t *testing.T) {

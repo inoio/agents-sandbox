@@ -1114,3 +1114,72 @@ func TestComputeGroupRejectsMalformedHomeSection(t *testing.T) {
 	_, err := ComputeGroup(groupDir, "")
 	require.Error(t, err)
 }
+
+// TestSplitGroupSeparatesWorkspaceOnlyHomeSources pins that SplitGroup moves
+// only the workspace-only home inputs, reads, sources, and captured locations
+// into the workspace part, keeping the group config and shared sources shared.
+func TestSplitGroupSeparatesWorkspaceOnlyHomeSources(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	groupDir := filepath.Join(t.TempDir(), configpaths.ProjectConfigDir)
+	workspaceRoot := t.TempDir()
+	sharedFile := filepath.Join(groupDir, "shared.txt")
+	workspaceFile := filepath.Join(workspaceRoot, "workspace.txt")
+	configPath := filepath.Join(groupDir, "config.yaml")
+	writeGroupFile(t, groupDir, "shared.txt", "shared\n")
+	writeFile(t, workspaceFile, "workspace\n")
+	writeGroupFile(t, groupDir, "config.yaml", fmt.Sprintf(`home:
+  .shared: {source: shared.txt}
+  .workspace: {source: %q}
+`, workspaceFile))
+
+	projection, err := ComputeGroup(groupDir, workspaceRoot)
+	require.NoError(t, err)
+	require.NotNil(t, projection.groupDirIdentity)
+	require.Equal(t, []string{workspaceFile}, projection.groupWorkspaceSources)
+
+	shared, workspace := projection.SplitGroup()
+
+	require.Equal(t, projection.groupDirIdentity, shared.groupDirIdentity)
+	require.Nil(t, workspace.groupDirIdentity)
+	require.Nil(t, shared.groupWorkspaceSources)
+	require.Equal(t, []string{workspaceFile}, workspace.groupWorkspaceSources)
+	require.Equal(t, []string{sharedFile}, shared.groupHomeSources)
+	require.Equal(t, []string{workspaceFile}, workspace.groupHomeSources)
+	require.Equal(
+		t,
+		map[string]projectguard.ExactFileRoot{sharedFile: projection.groupHomeLocations[sharedFile]},
+		shared.groupHomeLocations,
+	)
+	require.Equal(
+		t,
+		map[string]projectguard.ExactFileRoot{workspaceFile: projection.groupHomeLocations[workspaceFile]},
+		workspace.groupHomeLocations,
+	)
+	require.True(t, hasInput(shared, configPath))
+	require.True(t, hasInput(shared, sharedFile))
+	require.False(t, hasInput(shared, workspaceFile))
+	require.False(t, hasInput(workspace, configPath))
+	require.False(t, hasInput(workspace, sharedFile))
+	require.True(t, hasInput(workspace, workspaceFile))
+	require.Contains(t, shared.reads, configPath)
+	require.Contains(t, shared.reads, sharedFile)
+	require.NotContains(t, shared.reads, workspaceFile)
+	require.Equal(
+		t,
+		map[string]projectguard.Approval{workspaceFile: projection.reads[workspaceFile]},
+		workspace.reads,
+	)
+
+	writeGroupFile(t, groupDir, "config.yaml", "home:\n  .shared: {source: shared.txt}\n")
+	withoutWorkspace, err := ComputeGroup(groupDir, workspaceRoot)
+	require.NoError(t, err)
+	sharedOnly, emptyWorkspace := withoutWorkspace.SplitGroup()
+	require.True(t, hasInput(sharedOnly, configPath))
+	require.True(t, hasInput(sharedOnly, sharedFile))
+	require.False(t, hasInput(sharedOnly, workspaceFile))
+	require.Empty(t, emptyWorkspace.Inputs)
+	require.Empty(t, emptyWorkspace.reads)
+	require.Empty(t, emptyWorkspace.groupHomeSources)
+	require.Empty(t, emptyWorkspace.groupWorkspaceSources)
+	require.Nil(t, emptyWorkspace.groupHomeLocations)
+}

@@ -1474,6 +1474,26 @@ func TestBuildHooksSkipsNonStartupEntries(t *testing.T) {
 	}
 }
 
+// TestBuildHooksSkipsNonHookEntriesWithInvalidTarget pins that BuildHooks
+// ignores a non-hook entry whose target is invalid instead of failing the
+// whole hook build, while still emitting the valid hooks beside it.
+func TestBuildHooksSkipsNonHookEntriesWithInvalidTarget(t *testing.T) {
+	user := t.TempDir()
+	proj := t.TempDir()
+	testutil.WritePath(t, filepath.Join(proj, "b.sh"), "#!/bin/sh\n")
+	writeHomeConfig(t, proj, ""+
+		"../evil: foo\n"+
+		".b:\n  source: b.sh\n  hook: startup\n")
+
+	hooks, err := BuildHooks([]string{user, proj}, vmHome, nil)
+	if err != nil {
+		t.Fatalf("BuildHooks: %v", err)
+	}
+	if len(hooks) != 1 || hooks[0].Target != "/home/dev/.b" {
+		t.Errorf("hooks = %v, want only /home/dev/.b", hooks)
+	}
+}
+
 // TestBuildHooksContinuesPastMissingSource pins that a hook whose source is
 // missing is skipped and later hooks are still processed.
 func TestBuildHooksContinuesPastMissingSource(t *testing.T) {
