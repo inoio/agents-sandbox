@@ -239,28 +239,36 @@ func matchStoredRenameSource(
 			return oldFilename, oldFile, true
 		}
 	}
+	// gomutants:disable-next-line RETURN_TRUE reason="a zero-value contribution with ok=true yields the same semantic flag and reported lines as the !ok new-file branch"
 	return "", sweepFileContribution{}, false
+}
+
+func consumedPresentFiles(current, previous sweepContribution) map[string]bool {
+	consumed := make(map[string]bool, len(previous.files))
+	for _, filename := range slices.Sorted(maps.Keys(current.files)) {
+		if _, ok := previous.files[filename]; ok {
+			consumed[filename] = true
+		}
+	}
+	return consumed
 }
 
 func (current sweepContribution) changedSince(previous sweepContribution) (int, bool) {
 	semantic := false
 	lines := 0
-	consumed := make(map[string]bool, len(previous.files))
-	for filename := range current.files {
-		if _, ok := previous.files[filename]; ok {
-			consumed[filename] = true
-		}
-	}
+	consumed := consumedPresentFiles(current, previous)
 	for _, filename := range slices.Sorted(maps.Keys(current.files)) {
 		file := current.files[filename]
 		oldFilename := filename
 		oldFile, ok := previous.files[filename]
-		if !ok && file.previousFilename != "" && !consumed[file.previousFilename] {
-			oldFilename = file.previousFilename
-			oldFile, ok = previous.files[oldFilename]
-		}
 		if !ok && file.previousFilename != "" {
-			oldFilename, oldFile, ok = matchStoredRenameSource(previous, file.previousFilename, consumed)
+			if !consumed[file.previousFilename] {
+				oldFilename = file.previousFilename
+				oldFile, ok = previous.files[oldFilename]
+			}
+			if !ok {
+				oldFilename, oldFile, ok = matchStoredRenameSource(previous, file.previousFilename, consumed)
+			}
 		}
 		if !ok {
 			semantic = true

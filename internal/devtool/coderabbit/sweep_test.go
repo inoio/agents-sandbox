@@ -2868,6 +2868,39 @@ func TestRequestCoderabbitReviewPreferenceSemanticAndDiff(t *testing.T) {
 		}
 	})
 
+	t.Run("unstacked rewritten baseline still scores changes", func(t *testing.T) {
+		h := newSweepHarness(t)
+		h.addPR(sweepPRFixture{number: 42, head: "new", files: []string{"internal/foo.go"}})
+		h.setReviews(42, review)
+		h.setCompare(
+			"main",
+			"old",
+			sweepComparePayloadWithCommits(
+				10,
+				"@@ -0,0 +1,10 @@\n"+strings.Repeat("+same\n", 10),
+				"main-new",
+				"main-old",
+			),
+		)
+		h.setCompare(
+			"main",
+			"new",
+			sweepComparePayloadWithCommits(
+				7,
+				"@@ -0,0 +1,7 @@\n"+strings.Repeat("+same\n", 7),
+				"main-new",
+				"main-new",
+			),
+		)
+
+		score := evaluateCandidateScore(t, h)
+
+		want := sweepScore{stack: 0, functional: 4, semantic: 3, diff: 1}
+		if score != want {
+			t.Fatalf("score = %+v, want %+v", score, want)
+		}
+	})
+
 	t.Run("never reviewed uses full contribution", func(t *testing.T) {
 		h := newSweepHarness(t)
 		h.addPR(sweepPRFixture{number: 42, head: "new", files: []string{"internal/foo.go"}})

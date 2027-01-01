@@ -786,9 +786,7 @@ func latestReviewedHead(reviews []gh.Review, comments []gh.IssueComment) string 
 }
 
 func reliableStackBaseline(previous sweepContribution) bool {
-	return previous.baseCommit != "" &&
-		previous.mergeBaseCommit != "" &&
-		previous.baseCommit == previous.mergeBaseCommit
+	return previous.baseCommit != "" && previous.baseCommit == previous.mergeBaseCommit
 }
 
 func (r *sweepRun) fillPreference(candidate *sweepCandidate, functional bool) {

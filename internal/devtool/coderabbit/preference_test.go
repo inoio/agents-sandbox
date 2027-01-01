@@ -405,6 +405,64 @@ func TestCompareContributionChangedSinceRenames(t *testing.T) {
 			t.Fatalf("changedSince() = %d/%v, want 0/true", lines, semantic)
 		}
 	})
+
+	t.Run("chained rename skips consumed sorted rename source", func(t *testing.T) {
+		previous := contribution(map[string]sweepFileContribution{
+			"b.go": {fingerprint: "fpB", lines: 2, previousFilename: "a.go"},
+			"d.go": {fingerprint: "fpD", lines: 4, previousFilename: "a.go"},
+		})
+		current := contribution(map[string]sweepFileContribution{
+			"b.go": {fingerprint: "fpB", lines: 2, previousFilename: "a.go"},
+			"c.go": {fingerprint: "fpD", lines: 4, previousFilename: "a.go"},
+		})
+		lines, semantic := current.changedSince(previous)
+		if lines != 0 || !semantic {
+			t.Fatalf("changedSince() = %d/%v, want 0/true", lines, semantic)
+		}
+	})
+
+	t.Run("existing filename is not replaced by rename source", func(t *testing.T) {
+		previous := contribution(map[string]sweepFileContribution{
+			"a.go": file("fpA", 3),
+			"b.go": file("fpB", 5),
+		})
+		current := contribution(map[string]sweepFileContribution{
+			"b.go": {fingerprint: "fpB", lines: 5, previousFilename: "a.go"},
+		})
+		lines, semantic := current.changedSince(previous)
+		if lines != 3 || !semantic {
+			t.Fatalf("changedSince() = %d/%v, want 3/true", lines, semantic)
+		}
+	})
+
+	t.Run("added file without rename source does not match stored file", func(t *testing.T) {
+		previous := contribution(map[string]sweepFileContribution{
+			"a.go": file("fp", 5, "+same"),
+		})
+		current := contribution(map[string]sweepFileContribution{
+			"b.go": file("fp", 5, "+same"),
+		})
+		lines, semantic := current.changedSince(previous)
+		if lines != 10 || !semantic {
+			t.Fatalf("changedSince() = %d/%v, want 10/true", lines, semantic)
+		}
+	})
+
+	t.Run("rename source present in current stays consumed", func(t *testing.T) {
+		previous := contribution(map[string]sweepFileContribution{
+			"a.go": file("fpA", 2),
+			"z.go": file("fpZ", 4),
+		})
+		current := contribution(map[string]sweepFileContribution{
+			"a.go": file("fpA", 2),
+			"m.go": {fingerprint: "fpZ", lines: 4, previousFilename: "z.go"},
+			"z.go": file("fpZ", 4),
+		})
+		lines, semantic := current.changedSince(previous)
+		if lines != 4 || !semantic {
+			t.Fatalf("changedSince() = %d/%v, want 4/true", lines, semantic)
+		}
+	})
 }
 
 type compareFakeRunner struct {
@@ -458,6 +516,19 @@ func TestCompareContributionChangedSinceLineCounts(t *testing.T) {
 		})
 		current := contribution(map[string]sweepFileContribution{
 			"a.go": file("fp2", 120),
+		})
+		lines, semantic := current.changedSince(previous)
+		if lines != 120 || !semantic {
+			t.Fatalf("changedSince() = %d/%v, want 120/true", lines, semantic)
+		}
+	})
+
+	t.Run("previous patchless side uses the larger reported lines", func(t *testing.T) {
+		previous := contribution(map[string]sweepFileContribution{
+			"a.go": file("fp1", 120),
+		})
+		current := contribution(map[string]sweepFileContribution{
+			"a.go": file("fp2", 10, "+new"),
 		})
 		lines, semantic := current.changedSince(previous)
 		if lines != 120 || !semantic {
