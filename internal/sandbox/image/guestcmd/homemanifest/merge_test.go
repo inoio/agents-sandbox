@@ -130,20 +130,6 @@ func withMergeImageHome(t *testing.T, source string) {
 	t.Cleanup(func() { imageHomePath = original })
 }
 
-func legacyReplacementBackupName() string {
-	sum := sha256.Sum256([]byte("p"))
-	return ".home-merge-backup-" + hex.EncodeToString(sum[:16])
-}
-
-func writeTestReplacementJournal(t *testing.T, root, target, backup string) string {
-	t.Helper()
-	journalPath, err := writeReplacementJournal(root, target, backup)
-	if err != nil {
-		t.Fatalf("writeReplacementJournal(%q, %q): %v", target, backup, err)
-	}
-	return journalPath
-}
-
 func mergeMetaEntries(t *testing.T, root string) []string {
 	t.Helper()
 	entries, err := os.ReadDir(root)
@@ -411,7 +397,7 @@ func TestMergeConvergesWhenVolumeMatchesImage(t *testing.T) {
 	}
 }
 
-func TestMergeTypeConflictsKeepOursAndUpdateWhenOursEqualsBase(t *testing.T) {
+func TestMergeTypeConflictsKeepOurs(t *testing.T) {
 	t.Run("keeps user file over image directory", func(t *testing.T) {
 		base := mergeManifest(mergeFileEntry("p", "base file", 0o644))
 		volume := t.TempDir()
@@ -454,8 +440,36 @@ func TestMergeTypeConflictsKeepOursAndUpdateWhenOursEqualsBase(t *testing.T) {
 			t.Fatalf("p = %q, want user file", got)
 		}
 	})
+}
 
-	t.Run("updates base file to image directory with children", func(t *testing.T) {
+func TestMergeBaseKindChangeConflictsKeepOurs(t *testing.T) {
+	t.Run("keeps base file over image directory", func(t *testing.T) {
+		base := mergeManifest(mergeFileEntry("p", "base file", 0o644))
+		volume := t.TempDir()
+		writeMergeFile(t, volume, "p", "base file", 0o644)
+
+		source := t.TempDir()
+		makeMergeDir(t, source, "p", 0o755)
+		theirs := walkMergeTree(t, source)
+		withMergeImageHome(t, source)
+
+		result, err := Merge(volume, MergeRequest{Base: &base, Theirs: theirs})
+		if err != nil {
+			t.Fatalf("Merge: %v", err)
+		}
+		if want := []string{"p"}; !reflect.DeepEqual(result.Conflicts, want) {
+			t.Fatalf("Conflicts = %v, want %v", result.Conflicts, want)
+		}
+		if got := readMergeFile(t, volume, "p"); got != "base file" {
+			t.Fatalf("p = %q, want base file kept", got)
+		}
+		if got := mergePathMode(t, volume, "p"); got != 0o644 {
+			t.Fatalf("p mode = %#o, want kept %#o", got, 0o644)
+		}
+		assertNoMergeMetaEntries(t, volume)
+	})
+
+	t.Run("keeps base file over image directory with children", func(t *testing.T) {
 		base := mergeManifest(mergeFileEntry("p", "base file", 0o644))
 		volume := t.TempDir()
 		writeMergeFile(t, volume, "p", "base file", 0o644)
@@ -470,13 +484,16 @@ func TestMergeTypeConflictsKeepOursAndUpdateWhenOursEqualsBase(t *testing.T) {
 		if err != nil {
 			t.Fatalf("Merge: %v", err)
 		}
-		assertNoMergeConflicts(t, result)
-		if got := readMergeFile(t, volume, "p/inside.txt"); got != "inside" {
-			t.Fatalf("p/inside.txt = %q, want %q", got, "inside")
+		if want := []string{"p", "p/inside.txt"}; !reflect.DeepEqual(result.Conflicts, want) {
+			t.Fatalf("Conflicts = %v, want %v", result.Conflicts, want)
 		}
+		if got := readMergeFile(t, volume, "p"); got != "base file" {
+			t.Fatalf("p = %q, want base file kept", got)
+		}
+		assertNoMergeMetaEntries(t, volume)
 	})
 
-	t.Run("updates base directory to image file", func(t *testing.T) {
+	t.Run("keeps base directory over image file", func(t *testing.T) {
 		base := mergeManifest(mergeDirEntry("q"))
 		volume := t.TempDir()
 		makeMergeDir(t, volume, "q", 0o755)
@@ -490,13 +507,130 @@ func TestMergeTypeConflictsKeepOursAndUpdateWhenOursEqualsBase(t *testing.T) {
 		if err != nil {
 			t.Fatalf("Merge: %v", err)
 		}
-		assertNoMergeConflicts(t, result)
-		if got := readMergeFile(t, volume, "q"); got != "now a file" {
-			t.Fatalf("q = %q, want %q", got, "now a file")
+		if want := []string{"q"}; !reflect.DeepEqual(result.Conflicts, want) {
+			t.Fatalf("Conflicts = %v, want %v", result.Conflicts, want)
 		}
-		if got := mergePathMode(t, volume, "q"); got != 0o600 {
-			t.Fatalf("q mode = %#o, want %#o", got, 0o600)
+		info, err := os.Lstat(filepath.Join(volume, "q"))
+		if err != nil {
+			t.Fatalf("lstat q: %v", err)
 		}
+		if !info.IsDir() {
+			t.Fatalf("q mode = %v, want kept directory", info.Mode())
+		}
+		if got := mergePathMode(t, volume, "q"); got != 0o755 {
+			t.Fatalf("q mode = %#o, want kept %#o", got, 0o755)
+		}
+		assertNoMergeMetaEntries(t, volume)
+	})
+}
+
+func TestMergeSymlinkTypeChangeConflictsKeepOurs(t *testing.T) {
+	t.Run("keeps base file over image symlink", func(t *testing.T) {
+		base := mergeManifest(mergeFileEntry("link", "base file", 0o644))
+		volume := t.TempDir()
+		writeMergeFile(t, volume, "link", "base file", 0o644)
+
+		source := t.TempDir()
+		makeMergeSymlink(t, source, "link", "target")
+		theirs := walkMergeTree(t, source)
+		withMergeImageHome(t, source)
+
+		result, err := Merge(volume, MergeRequest{Base: &base, Theirs: theirs})
+		if err != nil {
+			t.Fatalf("Merge: %v", err)
+		}
+		if want := []string{"link"}; !reflect.DeepEqual(result.Conflicts, want) {
+			t.Fatalf("Conflicts = %v, want %v", result.Conflicts, want)
+		}
+		if got := readMergeFile(t, volume, "link"); got != "base file" {
+			t.Fatalf("link = %q, want base file kept", got)
+		}
+		assertNoMergeMetaEntries(t, volume)
+	})
+
+	t.Run("keeps base symlink over image file", func(t *testing.T) {
+		baseTree := t.TempDir()
+		makeMergeSymlink(t, baseTree, "link", "old-target")
+		base := walkMergeTree(t, baseTree)
+		volume := t.TempDir()
+		makeMergeSymlink(t, volume, "link", "old-target")
+
+		source := t.TempDir()
+		writeMergeFile(t, source, "link", "now a file", 0o600)
+		theirs := walkMergeTree(t, source)
+		withMergeImageHome(t, source)
+
+		result, err := Merge(volume, MergeRequest{Base: &base, Theirs: theirs})
+		if err != nil {
+			t.Fatalf("Merge: %v", err)
+		}
+		if want := []string{"link"}; !reflect.DeepEqual(result.Conflicts, want) {
+			t.Fatalf("Conflicts = %v, want %v", result.Conflicts, want)
+		}
+		target, err := os.Readlink(filepath.Join(volume, "link"))
+		if err != nil {
+			t.Fatalf("readlink link: %v", err)
+		}
+		if target != "old-target" {
+			t.Fatalf("link target = %q, want %q", target, "old-target")
+		}
+		assertNoMergeMetaEntries(t, volume)
+	})
+
+	t.Run("keeps base directory over image symlink", func(t *testing.T) {
+		base := mergeManifest(mergeDirEntry("p"))
+		volume := t.TempDir()
+		makeMergeDir(t, volume, "p", 0o755)
+
+		source := t.TempDir()
+		makeMergeSymlink(t, source, "p", "target")
+		theirs := walkMergeTree(t, source)
+		withMergeImageHome(t, source)
+
+		result, err := Merge(volume, MergeRequest{Base: &base, Theirs: theirs})
+		if err != nil {
+			t.Fatalf("Merge: %v", err)
+		}
+		if want := []string{"p"}; !reflect.DeepEqual(result.Conflicts, want) {
+			t.Fatalf("Conflicts = %v, want %v", result.Conflicts, want)
+		}
+		info, err := os.Lstat(filepath.Join(volume, "p"))
+		if err != nil {
+			t.Fatalf("lstat p: %v", err)
+		}
+		if !info.IsDir() {
+			t.Fatalf("p mode = %v, want kept directory", info.Mode())
+		}
+		assertNoMergeMetaEntries(t, volume)
+	})
+
+	t.Run("keeps base symlink over image directory", func(t *testing.T) {
+		baseTree := t.TempDir()
+		makeMergeSymlink(t, baseTree, "p", "old-target")
+		base := walkMergeTree(t, baseTree)
+		volume := t.TempDir()
+		makeMergeSymlink(t, volume, "p", "old-target")
+
+		source := t.TempDir()
+		makeMergeDir(t, source, "p", 0o755)
+		theirs := walkMergeTree(t, source)
+		withMergeImageHome(t, source)
+
+		result, err := Merge(volume, MergeRequest{Base: &base, Theirs: theirs})
+		if err != nil {
+			t.Fatalf("Merge: %v", err)
+		}
+		if want := []string{"p"}; !reflect.DeepEqual(result.Conflicts, want) {
+			t.Fatalf("Conflicts = %v, want %v", result.Conflicts, want)
+		}
+		target, err := os.Readlink(filepath.Join(volume, "p"))
+		if err != nil {
+			t.Fatalf("readlink p: %v", err)
+		}
+		if target != "old-target" {
+			t.Fatalf("p target = %q, want %q", target, "old-target")
+		}
+		assertNoMergeMetaEntries(t, volume)
 	})
 }
 
@@ -992,7 +1126,7 @@ func TestApplyDirRemovalsBranches(t *testing.T) {
 		root := t.TempDir()
 		plan := newMergePlan()
 		plan.dirRemovals = []string{"gone"}
-		if err := applyDirRemovals(root, &plan, map[string]struct{}{}); err != nil {
+		if err := applyDirRemovals(root, &plan); err != nil {
 			t.Fatalf("applyDirRemovals: %v", err)
 		}
 	})
@@ -1004,7 +1138,7 @@ func TestApplyDirRemovalsBranches(t *testing.T) {
 		stubHomemanifestHook(t, &lstatPath, func(string) (os.FileInfo, error) {
 			return nil, errors.New("stat boom")
 		})
-		if err := applyDirRemovals(root, &plan, map[string]struct{}{}); err == nil {
+		if err := applyDirRemovals(root, &plan); err == nil {
 			t.Fatal("applyDirRemovals succeeded, want stat error")
 		}
 	})
@@ -1016,7 +1150,7 @@ func TestApplyDirRemovalsBranches(t *testing.T) {
 		}
 		plan := newMergePlan()
 		plan.dirRemovals = []string{"target"}
-		if err := applyDirRemovals(root, &plan, map[string]struct{}{}); err != nil {
+		if err := applyDirRemovals(root, &plan); err != nil {
 			t.Fatalf("applyDirRemovals: %v", err)
 		}
 	})
@@ -1029,13 +1163,13 @@ func TestApplyDirRemovalsBranches(t *testing.T) {
 		stubHomemanifestHook(t, &removePath, func(string) error {
 			return errors.New("remove boom")
 		})
-		if err := applyDirRemovals(root, &plan, map[string]struct{}{}); err == nil {
+		if err := applyDirRemovals(root, &plan); err == nil {
 			t.Fatal("applyDirRemovals succeeded, want remove error")
 		}
 	})
 }
 
-func TestMergeSkipsRequiredDirRemovalWithUserContent(t *testing.T) {
+func TestMergeKeepsUserDirectoryWhenImageReplacesWithFile(t *testing.T) {
 	base := mergeManifest(mergeDirEntry("q"))
 	theirs := mergeManifest(mergeFileEntry("q", "now a file", 0o600))
 	source := t.TempDir()
@@ -1601,133 +1735,17 @@ func manifestWithUnknownKind() Manifest {
 	return mergeManifest(Entry{Path: "socket", Kind: Kind("socket"), Mode: 0o600})
 }
 
-func TestMergeFailureRollsBackAndRetryCompletesReplacement(t *testing.T) {
-	t.Run("directory replaced by image file", func(t *testing.T) {
-		base := mergeManifest(mergeDirEntry("p"))
-		volume := t.TempDir()
-		makeMergeDir(t, volume, "p", 0o755)
-		source := t.TempDir()
-		writeMergeFile(t, source, "p", "now a file", 0o600)
-		theirs := walkMergeTree(t, source)
-		withMergeImageHome(t, source)
-
-		originalRename := renamePath
-		failInstall := true
-		stubHomemanifestHook(t, &renamePath, func(oldPath, newPath string) error {
-			if failInstall && filepath.Base(newPath) == "p" &&
-				strings.HasPrefix(filepath.Base(oldPath), ".home-merge-") &&
-				!strings.HasPrefix(filepath.Base(oldPath), ".home-merge-backup-") {
-				return errors.New("install boom")
-			}
-			return originalRename(oldPath, newPath)
-		})
-
-		if _, err := Merge(volume, MergeRequest{Base: &base, Theirs: theirs}); err == nil {
-			t.Fatal("Merge succeeded, want install failure")
-		}
-		info, err := os.Lstat(filepath.Join(volume, "p"))
-		if err != nil {
-			t.Fatalf("lstat p after rollback: %v", err)
-		}
-		if !info.IsDir() {
-			t.Fatalf("p mode = %v, want original directory restored", info.Mode())
-		}
-		assertNoMergeMetaEntries(t, volume)
-
-		failInstall = false
-		result, err := Merge(volume, MergeRequest{Base: &base, Theirs: theirs})
-		if err != nil {
-			t.Fatalf("retry Merge: %v", err)
-		}
-		assertNoMergeConflicts(t, result)
-		if got := readMergeFile(t, volume, "p"); got != "now a file" {
-			t.Fatalf("p = %q, want replaced file", got)
-		}
-		if got := mergePathMode(t, volume, "p"); got != 0o600 {
-			t.Fatalf("p mode = %#o, want %#o", got, 0o600)
-		}
-	})
-
-	t.Run("file replaced by image directory with child", func(t *testing.T) {
-		base := mergeManifest(mergeFileEntry("p", "base file", 0o644))
-		volume := t.TempDir()
-		writeMergeFile(t, volume, "p", "base file", 0o644)
-		source := t.TempDir()
-		makeMergeDir(t, source, "p", 0o755)
-		writeMergeFile(t, source, "p/inside.txt", "inside", 0o640)
-		theirs := walkMergeTree(t, source)
-		withMergeImageHome(t, source)
-
-		originalRename := renamePath
-		failInstall := true
-		stubHomemanifestHook(t, &renamePath, func(oldPath, newPath string) error {
-			if failInstall && strings.HasSuffix(filepath.ToSlash(newPath), "p/inside.txt") {
-				return errors.New("install child boom")
-			}
-			return originalRename(oldPath, newPath)
-		})
-
-		if _, err := Merge(volume, MergeRequest{Base: &base, Theirs: theirs}); err == nil {
-			t.Fatal("Merge succeeded, want install failure")
-		}
-		if got := readMergeFile(t, volume, "p"); got != "base file" {
-			t.Fatalf("p = %q, want original file restored", got)
-		}
-
-		failInstall = false
-		result, err := Merge(volume, MergeRequest{Base: &base, Theirs: theirs})
-		if err != nil {
-			t.Fatalf("retry Merge: %v", err)
-		}
-		assertNoMergeConflicts(t, result)
-		if got := readMergeFile(t, volume, "p/inside.txt"); got != "inside" {
-			t.Fatalf("p/inside.txt = %q, want copied", got)
-		}
-		if got := mergePathMode(t, volume, "p"); got != 0o755 {
-			t.Fatalf("p mode = %#o, want directory %#o", got, 0o755)
-		}
-	})
-}
-
-func TestMergeRecoversInterruptedReplacementAfterCrash(t *testing.T) {
-	base := mergeManifest(mergeDirEntry("p"))
-	volume := t.TempDir()
-	makeMergeDir(t, volume, "p", 0o755)
-	// Simulate a crash after the old directory was journaled and set aside and
-	// before the replacement file was installed: the path is absent, the
-	// journal names the backup, and only the backup remains.
-	backup := filepath.Join(volume, ".home-merge-backup-crash")
-	writeTestReplacementJournal(t, volume, "p", backup)
-	if err := os.Rename(filepath.Join(volume, "p"), backup); err != nil {
-		t.Fatalf("simulate crash set-aside: %v", err)
-	}
-	source := t.TempDir()
-	writeMergeFile(t, source, "p", "now a file", 0o600)
-	theirs := walkMergeTree(t, source)
-	withMergeImageHome(t, source)
-
-	result, err := Merge(volume, MergeRequest{Base: &base, Theirs: theirs})
-	if err != nil {
-		t.Fatalf("Merge: %v", err)
-	}
-	assertNoMergeConflicts(t, result)
-	if got := readMergeFile(t, volume, "p"); got != "now a file" {
-		t.Fatalf("p = %q, want replacement installed", got)
-	}
-	assertNoMergeMetaEntries(t, volume)
-}
-
-func TestMergeRecoveryIgnoresUnjournaledBackupLikeUserEntries(t *testing.T) {
+func TestMergeLeavesMergeLikeUserFilesUntouched(t *testing.T) {
 	base := mergeManifest(mergeDirEntry("p"))
 	volume := t.TempDir()
 	makeMergeDir(t, volume, "p", 0o755)
 	writeMergeFile(t, volume, "p/user-data", "precious user data", 0o600)
-	// An ordinary user file that happens to carry the legacy deterministic
-	// backup name (and a journal-like user file) must never be interpreted as
-	// merge ownership.
-	legacyBackup := filepath.Join(volume, legacyReplacementBackupName())
-	writeMergeFile(t, volume, legacyReplacementBackupName(), "ordinary user file", 0o600)
-	writeMergeFile(t, volume, ".home-merge-journal-notes", "ordinary journal-like user file", 0o600)
+	// Ordinary user files that happen to carry merge-like names are never
+	// interpreted as merge artifacts.
+	backupLike := ".home-merge-backup-user"
+	journalLike := ".home-merge-journal-notes"
+	writeMergeFile(t, volume, backupLike, "ordinary user file", 0o600)
+	writeMergeFile(t, volume, journalLike, "ordinary journal-like user file", 0o600)
 	source := t.TempDir()
 	withMergeImageHome(t, source)
 
@@ -1739,680 +1757,37 @@ func TestMergeRecoveryIgnoresUnjournaledBackupLikeUserEntries(t *testing.T) {
 	if got := readMergeFile(t, volume, "p/user-data"); got != "precious user data" {
 		t.Fatalf("p/user-data = %q, want user data preserved", got)
 	}
-	if got := readMergeFile(t, volume, legacyReplacementBackupName()); got != "ordinary user file" {
-		t.Fatalf("legacy backup-like file = %q, want untouched", got)
+	if got := readMergeFile(t, volume, backupLike); got != "ordinary user file" {
+		t.Fatalf("backup-like file = %q, want untouched", got)
 	}
-	if got := readMergeFile(t, volume, ".home-merge-journal-notes"); got != "ordinary journal-like user file" {
+	if got := readMergeFile(t, volume, journalLike); got != "ordinary journal-like user file" {
 		t.Fatalf("journal-like user file = %q, want untouched", got)
 	}
-	if info, err := os.Lstat(legacyBackup); err != nil || !info.Mode().IsRegular() {
-		t.Fatalf("legacy backup-like file stat = (%v, %v), want regular user file", info, err)
-	}
 }
 
-func TestMergeReplacementDoesNotClobberBackupLikeSibling(t *testing.T) {
-	base := mergeManifest(mergeDirEntry("p"))
+func TestMergeKeepsLoopingSymlinkAncestor(t *testing.T) {
 	volume := t.TempDir()
-	makeMergeDir(t, volume, "p", 0o755)
-	legacyName := legacyReplacementBackupName()
-	writeMergeFile(t, volume, legacyName, "ordinary user file", 0o600)
-	source := t.TempDir()
-	writeMergeFile(t, source, "p", "now a file", 0o600)
-	theirs := walkMergeTree(t, source)
-	withMergeImageHome(t, source)
-
-	result, err := Merge(volume, MergeRequest{Base: &base, Theirs: theirs})
-	if err != nil {
-		t.Fatalf("Merge: %v", err)
-	}
-	assertNoMergeConflicts(t, result)
-	if got := readMergeFile(t, volume, "p"); got != "now a file" {
-		t.Fatalf("p = %q, want replacement installed", got)
-	}
-	if got := readMergeFile(t, volume, legacyName); got != "ordinary user file" {
-		t.Fatalf("backup-like sibling = %q, want untouched", got)
-	}
-	if got := mergeMetaEntries(t, volume); !reflect.DeepEqual(got, []string{legacyName}) {
-		t.Fatalf("merge entries = %v, want only the user's backup-like file", got)
-	}
-}
-
-func TestMergeReplacementAllocatesAnotherNameWhenCandidateExists(t *testing.T) {
-	base := mergeManifest(mergeDirEntry("p"))
-	volume := t.TempDir()
-	makeMergeDir(t, volume, "p", 0o755)
-	collision := ".home-merge-backup-collision"
-	writeMergeFile(t, volume, collision, "ordinary user file", 0o600)
-	suffixes := []string{"collision", "fresh"}
-	stubHomemanifestHook(t, &replacementRandomSuffix, func() string {
-		next := suffixes[0]
-		suffixes = suffixes[1:]
-		return next
-	})
-	source := t.TempDir()
-	writeMergeFile(t, source, "p", "now a file", 0o600)
-	theirs := walkMergeTree(t, source)
-	withMergeImageHome(t, source)
-
-	result, err := Merge(volume, MergeRequest{Base: &base, Theirs: theirs})
-	if err != nil {
-		t.Fatalf("Merge: %v", err)
-	}
-	assertNoMergeConflicts(t, result)
-	if got := readMergeFile(t, volume, collision); got != "ordinary user file" {
-		t.Fatalf("existing collision file = %q, want untouched", got)
-	}
-	if got := readMergeFile(t, volume, "p"); got != "now a file" {
-		t.Fatalf("p = %q, want replacement installed", got)
-	}
-	if got := mergeMetaEntries(t, volume); !reflect.DeepEqual(got, []string{collision}) {
-		t.Fatalf("merge entries = %v, want only the existing collision file", got)
-	}
-}
-
-func TestMergeRecoverySkipsBlockedAncestors(t *testing.T) {
-	t.Run("recovery skips looping symlink ancestor", func(t *testing.T) {
-		root := t.TempDir()
-		makeMergeSymlink(t, root, ".config", ".config")
-		backup := filepath.Join(root, ".config", ".home-merge-backup-test")
-		writeTestReplacementJournal(t, root, ".config/app.conf", backup)
-		if err := recoverInterruptedReplacements(root); err != nil {
-			t.Fatalf("recoverInterruptedReplacements: %v", err)
-		}
-		info, err := os.Lstat(filepath.Join(root, ".config"))
-		if err != nil {
-			t.Fatalf("lstat .config: %v", err)
-		}
-		if info.Mode()&os.ModeSymlink == 0 {
-			t.Fatal(".config symlink was replaced; want user symlink kept")
-		}
-	})
-
-	t.Run("merge keeps looping symlink ancestor", func(t *testing.T) {
-		volume := t.TempDir()
-		makeMergeSymlink(t, volume, ".config", ".config")
-		base := mergeManifest(
-			mergeDirEntry(".config"),
-			mergeFileEntry(".config/app.conf", "old", 0o644),
-		)
-		theirs := mergeManifest(
-			mergeDirEntry(".config"),
-			mergeFileEntry(".config/app.conf", "new", 0o644),
-		)
-		result, err := Merge(volume, MergeRequest{Base: &base, Theirs: theirs})
-		if err != nil {
-			t.Fatalf("Merge: %v", err)
-		}
-		assertNoMergeConflicts(t, result)
-		info, err := os.Lstat(filepath.Join(volume, ".config"))
-		if err != nil {
-			t.Fatalf("lstat .config: %v", err)
-		}
-		if info.Mode()&os.ModeSymlink == 0 {
-			t.Fatal(".config symlink was replaced; want user symlink kept")
-		}
-	})
-
-	t.Run("recovery reports blocked ancestor stat error", func(t *testing.T) {
-		root := t.TempDir()
-		backup := filepath.Join(root, ".config", ".home-merge-backup-test")
-		writeTestReplacementJournal(t, root, ".config/app.conf", backup)
-		parent := filepath.Join(root, ".config")
-		original := lstatPath
-		stubHomemanifestHook(t, &lstatPath, func(name string) (os.FileInfo, error) {
-			if name == parent {
-				return nil, errors.New("ancestor stat boom")
-			}
-			return original(name)
-		})
-		if err := recoverInterruptedReplacements(root); err == nil {
-			t.Fatal("recoverInterruptedReplacements succeeded, want ancestor stat error")
-		}
-	})
-}
-
-func TestMergeAbandonedBlockedReplacementCannotDeleteLaterUserData(t *testing.T) {
-	root := t.TempDir()
-	makeMergeDir(t, root, "a", 0o755)
-	writeMergeFile(t, root, "a/p", "base", 0o644)
-	backup := filepath.Join(root, "a", ".home-merge-backup-old")
-	if err := os.Rename(filepath.Join(root, "a/p"), backup); err != nil {
-		t.Fatalf("simulate interrupted replacement: %v", err)
-	}
-	journal := writeTestReplacementJournal(t, root, "a/p", backup)
-
-	// The user moves a aside and replaces it with a symlink, and a later image
-	// removes a. Recovery skips the blocked replacement, then the merge succeeds
-	// and advances the recorded manifest.
-	aside := filepath.Join(root, "a-aside")
-	if err := os.Rename(filepath.Join(root, "a"), aside); err != nil {
-		t.Fatalf("move a aside: %v", err)
-	}
-	makeMergeSymlink(t, root, "a", "a-aside")
-	source := t.TempDir()
-	withMergeImageHome(t, source)
+	makeMergeSymlink(t, volume, ".config", ".config")
 	base := mergeManifest(
-		mergeDirEntry("a"),
-		mergeFileEntry("a/p", "base", 0o644),
+		mergeDirEntry(".config"),
+		mergeFileEntry(".config/app.conf", "old", 0o644),
 	)
-	if _, err := Merge(root, MergeRequest{Base: &base, Theirs: mergeManifest()}); err != nil {
-		t.Fatalf("baseline Merge: %v", err)
-	}
-	if _, err := os.Lstat(journal); !errors.Is(err, fs.ErrNotExist) {
-		t.Fatalf("blocked replacement journal stat = %v, want removed", err)
-	}
-
-	// The user restores a and creates new data under a/p.
-	if err := os.Remove(filepath.Join(root, "a")); err != nil {
-		t.Fatalf("remove a symlink: %v", err)
-	}
-	if err := os.Rename(aside, filepath.Join(root, "a")); err != nil {
-		t.Fatalf("restore a: %v", err)
-	}
-	writeMergeFile(t, root, "a/p/user-data", "precious", 0o644)
-
-	// A later unrelated image merge must not revive the abandoned journal.
-	writeMergeFile(t, source, "b.txt", "new", 0o644)
-	newerBase := mergeManifest()
-	newerTheirs := mergeManifest(mergeFileEntry("b.txt", "new", 0o644))
-	result, err := Merge(root, MergeRequest{Base: &newerBase, Theirs: newerTheirs})
+	theirs := mergeManifest(
+		mergeDirEntry(".config"),
+		mergeFileEntry(".config/app.conf", "new", 0o644),
+	)
+	result, err := Merge(volume, MergeRequest{Base: &base, Theirs: theirs})
 	if err != nil {
-		t.Fatalf("later Merge: %v", err)
+		t.Fatalf("Merge: %v", err)
 	}
 	assertNoMergeConflicts(t, result)
-	if got := readMergeFile(t, root, "a/p/user-data"); got != "precious" {
-		t.Fatalf("a/p/user-data = %q, want preserved", got)
+	info, err := os.Lstat(filepath.Join(volume, ".config"))
+	if err != nil {
+		t.Fatalf("lstat .config: %v", err)
 	}
-	if got := readMergeFile(t, root, "a/.home-merge-backup-old"); got != "base" {
-		t.Fatalf("backup = %q, want preserved", got)
+	if info.Mode()&os.ModeSymlink == 0 {
+		t.Fatal(".config symlink was replaced; want user symlink kept")
 	}
-}
-
-func TestMergeRecoveryErrors(t *testing.T) {
-	t.Run("merge propagates recovery stat error", func(t *testing.T) {
-		root := t.TempDir()
-		base := mergeManifest(mergeFileEntry("x", "old", 0o644))
-		backup := filepath.Join(root, ".home-merge-backup-test")
-		writeTestReplacementJournal(t, root, "x", backup)
-		original := lstatPath
-		stubHomemanifestHook(t, &lstatPath, func(name string) (os.FileInfo, error) {
-			if name == backup {
-				return nil, errors.New("backup stat boom")
-			}
-			return original(name)
-		})
-		if _, err := Merge(root, MergeRequest{Base: &base, Theirs: base}); err == nil {
-			t.Fatal("Merge succeeded, want recovery stat error")
-		}
-	})
-
-	t.Run("apply plan dir removal error rolls back replacement", func(t *testing.T) {
-		base := mergeManifest(
-			mergeFileEntry("p", "base file", 0o644),
-			mergeDirEntry("gone"),
-		)
-		volume := t.TempDir()
-		writeMergeFile(t, volume, "p", "base file", 0o644)
-		makeMergeDir(t, volume, "gone", 0o755)
-		source := t.TempDir()
-		makeMergeDir(t, source, "p", 0o755)
-		writeMergeFile(t, source, "p/inside.txt", "inside", 0o640)
-		theirs := walkMergeTree(t, source)
-		withMergeImageHome(t, source)
-		gonePath := filepath.Join(volume, "gone")
-		original := readDirectory
-		stubHomemanifestHook(t, &readDirectory, func(path string) ([]os.DirEntry, error) {
-			if path == gonePath {
-				return nil, errors.New("dir removal read boom")
-			}
-			return original(path)
-		})
-		if _, err := Merge(volume, MergeRequest{Base: &base, Theirs: theirs}); err == nil {
-			t.Fatal("Merge succeeded, want dir removal error")
-		}
-		if got := readMergeFile(t, volume, "p"); got != "base file" {
-			t.Fatalf("p = %q, want base file restored by rollback", got)
-		}
-		assertNoMergeMetaEntries(t, volume)
-	})
-
-	t.Run("recovery removes unfinished target and restores backup", func(t *testing.T) {
-		root := t.TempDir()
-		target := filepath.Join(root, "x")
-		backup := filepath.Join(root, ".home-merge-backup-test")
-		if err := os.WriteFile(target, []byte("unfinished"), 0o600); err != nil {
-			t.Fatalf("write target: %v", err)
-		}
-		if err := os.WriteFile(backup, []byte("backup"), 0o600); err != nil {
-			t.Fatalf("write backup: %v", err)
-		}
-		writeTestReplacementJournal(t, root, "x", backup)
-		if err := recoverInterruptedReplacements(root); err != nil {
-			t.Fatalf("recoverInterruptedReplacements: %v", err)
-		}
-		if got := readMergeFile(t, root, "x"); got != "backup" {
-			t.Fatalf("x = %q, want restored backup", got)
-		}
-		assertNoMergeMetaEntries(t, root)
-	})
-
-	t.Run("recovery removes stale journal whose backup is gone", func(t *testing.T) {
-		root := t.TempDir()
-		backup := filepath.Join(root, ".home-merge-backup-test")
-		writeTestReplacementJournal(t, root, "x", backup)
-		if err := recoverInterruptedReplacements(root); err != nil {
-			t.Fatalf("recoverInterruptedReplacements: %v", err)
-		}
-		assertNoMergeMetaEntries(t, root)
-	})
-
-	t.Run("recovery ignores malformed journal file", func(t *testing.T) {
-		root := t.TempDir()
-		writeMergeFile(t, root, ".home-merge-journal-user", "not a journal", 0o600)
-		if err := recoverInterruptedReplacements(root); err != nil {
-			t.Fatalf("recoverInterruptedReplacements: %v", err)
-		}
-		if got := readMergeFile(t, root, ".home-merge-journal-user"); got != "not a journal" {
-			t.Fatalf("journal-like file = %q, want untouched", got)
-		}
-	})
-
-	t.Run("recovery ignores invalid journal record", func(t *testing.T) {
-		root := t.TempDir()
-		writeMergeFile(t, root, ".home-merge-journal-invalid", `{"v":1,"target":"x","backup":"y"}`, 0o600)
-		if err := recoverInterruptedReplacements(root); err != nil {
-			t.Fatalf("recoverInterruptedReplacements: %v", err)
-		}
-		if got := readMergeFile(t, root, ".home-merge-journal-invalid"); got != `{"v":1,"target":"x","backup":"y"}` {
-			t.Fatalf("invalid journal-like file = %q, want untouched", got)
-		}
-	})
-}
-
-func TestMergeRecoveryFailurePaths(t *testing.T) {
-	t.Run("recovery root read error", func(t *testing.T) {
-		root := t.TempDir()
-		stubHomemanifestHook(t, &readDirectory, func(string) ([]os.DirEntry, error) {
-			return nil, errors.New("root readdir boom")
-		})
-		if err := recoverInterruptedReplacements(root); err == nil ||
-			!strings.Contains(err.Error(), "read home root for replacement journals") {
-			t.Fatalf("recoverInterruptedReplacements error = %v, want root read error", err)
-		}
-	})
-
-	t.Run("recovery propagates journal read error", func(t *testing.T) {
-		root := t.TempDir()
-		writeMergeFile(t, root, ".home-merge-journal-read", "{}", 0o600)
-		stubHomemanifestHook(t, &readJournalFile, func(string) ([]byte, error) {
-			return nil, errors.New("read journal boom")
-		})
-		if err := recoverInterruptedReplacements(
-			root,
-		); err == nil ||
-			!strings.Contains(err.Error(), "read journal boom") {
-			t.Fatalf("recoverInterruptedReplacements error = %v, want journal read error", err)
-		}
-	})
-
-	t.Run("recovery blocked ancestor journal remove error", func(t *testing.T) {
-		root := t.TempDir()
-		makeMergeSymlink(t, root, ".config", ".config")
-		backup := filepath.Join(root, ".config", ".home-merge-backup-test")
-		writeTestReplacementJournal(t, root, ".config/app.conf", backup)
-		stubHomemanifestHook(t, &removePath, func(string) error {
-			return errors.New("journal remove boom")
-		})
-		if err := recoverInterruptedReplacements(
-			root,
-		); err == nil ||
-			!strings.Contains(err.Error(), "remove abandoned replacement journal") {
-			t.Fatalf("recoverInterruptedReplacements error = %v, want abandoned journal remove error", err)
-		}
-	})
-
-	t.Run("recovery stale journal remove error", func(t *testing.T) {
-		root := t.TempDir()
-		backup := filepath.Join(root, ".home-merge-backup-test")
-		writeTestReplacementJournal(t, root, "x", backup)
-		stubHomemanifestHook(t, &removePath, func(string) error {
-			return errors.New("journal remove boom")
-		})
-		if err := recoverInterruptedReplacements(
-			root,
-		); err == nil ||
-			!strings.Contains(err.Error(), "remove stale replacement journal") {
-			t.Fatalf("recoverInterruptedReplacements error = %v, want stale journal remove error", err)
-		}
-	})
-
-	t.Run("recovery journal remove error after restore", func(t *testing.T) {
-		root := t.TempDir()
-		backup := filepath.Join(root, ".home-merge-backup-test")
-		if err := os.WriteFile(backup, []byte("backup"), 0o600); err != nil {
-			t.Fatalf("write backup: %v", err)
-		}
-		writeTestReplacementJournal(t, root, "x", backup)
-		stubHomemanifestHook(t, &removePath, func(string) error {
-			return errors.New("journal remove boom")
-		})
-		if err := recoverInterruptedReplacements(
-			root,
-		); err == nil ||
-			!strings.Contains(err.Error(), "remove replacement journal") {
-			t.Fatalf("recoverInterruptedReplacements error = %v, want journal remove error", err)
-		}
-		if got := readMergeFile(t, root, "x"); got != "backup" {
-			t.Fatalf("x = %q, want restored backup", got)
-		}
-	})
-
-	t.Run("recovery target remove error", func(t *testing.T) {
-		root := t.TempDir()
-		target := filepath.Join(root, "x")
-		backup := filepath.Join(root, ".home-merge-backup-test")
-		if err := os.WriteFile(target, []byte("unfinished"), 0o600); err != nil {
-			t.Fatalf("write target: %v", err)
-		}
-		if err := os.WriteFile(backup, []byte("backup"), 0o600); err != nil {
-			t.Fatalf("write backup: %v", err)
-		}
-		writeTestReplacementJournal(t, root, "x", backup)
-		stubHomemanifestHook(t, &removeTree, func(string) error {
-			return errors.New("remove tree boom")
-		})
-		if err := recoverInterruptedReplacements(root); err == nil {
-			t.Fatal("recoverInterruptedReplacements succeeded, want remove error")
-		}
-	})
-
-	t.Run("recovery target stat error", func(t *testing.T) {
-		root := t.TempDir()
-		target := filepath.Join(root, "x")
-		backup := filepath.Join(root, ".home-merge-backup-test")
-		if err := os.WriteFile(backup, []byte("backup"), 0o600); err != nil {
-			t.Fatalf("write backup: %v", err)
-		}
-		writeTestReplacementJournal(t, root, "x", backup)
-		original := lstatPath
-		stubHomemanifestHook(t, &lstatPath, func(name string) (os.FileInfo, error) {
-			if name == target {
-				return nil, errors.New("target stat boom")
-			}
-			return original(name)
-		})
-		if err := recoverInterruptedReplacements(root); err == nil {
-			t.Fatal("recoverInterruptedReplacements succeeded, want target stat error")
-		}
-	})
-
-	t.Run("recovery restore rename error", func(t *testing.T) {
-		root := t.TempDir()
-		backup := filepath.Join(root, ".home-merge-backup-test")
-		if err := os.WriteFile(backup, []byte("backup"), 0o600); err != nil {
-			t.Fatalf("write backup: %v", err)
-		}
-		writeTestReplacementJournal(t, root, "x", backup)
-		stubHomemanifestHook(t, &renamePath, func(string, string) error {
-			return errors.New("rename boom")
-		})
-		if err := recoverInterruptedReplacements(root); err == nil {
-			t.Fatal("recoverInterruptedReplacements succeeded, want rename error")
-		}
-	})
-}
-
-func TestMergeRenameAsideErrors(t *testing.T) {
-	t.Run("rename aside missing path is a no-op", func(t *testing.T) {
-		root := t.TempDir()
-		plan := newMergePlan()
-		if err := renameAsideReplacement(root, &plan, "x", filepath.Join(root, "x")); err != nil {
-			t.Fatalf("renameAsideReplacement: %v", err)
-		}
-	})
-
-	t.Run("rename aside stat error", func(t *testing.T) {
-		root := t.TempDir()
-		plan := newMergePlan()
-		stubHomemanifestHook(t, &lstatPath, func(string) (os.FileInfo, error) {
-			return nil, errors.New("stat boom")
-		})
-		if err := renameAsideReplacement(root, &plan, "x", filepath.Join(root, "x")); err == nil {
-			t.Fatal("renameAsideReplacement succeeded, want stat error")
-		}
-	})
-
-	t.Run("rename aside rename error", func(t *testing.T) {
-		root := t.TempDir()
-		writeMergeFile(t, root, "x", "old", 0o644)
-		plan := newMergePlan()
-		stubHomemanifestHook(t, &renamePath, func(string, string) error {
-			return errors.New("rename boom")
-		})
-		if err := renameAsideReplacement(root, &plan, "x", filepath.Join(root, "x")); err == nil {
-			t.Fatal("renameAsideReplacement succeeded, want rename error")
-		}
-		assertNoMergeMetaEntries(t, root)
-	})
-
-	t.Run("rename aside candidate stat error", func(t *testing.T) {
-		root := t.TempDir()
-		writeMergeFile(t, root, "x", "old", 0o644)
-		plan := newMergePlan()
-		stubHomemanifestHook(t, &replacementRandomSuffix, func() string {
-			return "boom"
-		})
-		candidate := filepath.Join(root, replacementBackupPrefix+"boom")
-		original := lstatPath
-		stubHomemanifestHook(t, &lstatPath, func(name string) (os.FileInfo, error) {
-			if name == candidate {
-				return nil, errors.New("candidate stat boom")
-			}
-			return original(name)
-		})
-		if err := renameAsideReplacement(root, &plan, "x", filepath.Join(root, "x")); err == nil {
-			t.Fatal("renameAsideReplacement succeeded, want candidate stat error")
-		}
-	})
-
-	t.Run("rename aside rename and journal remove errors join", func(t *testing.T) {
-		root := t.TempDir()
-		writeMergeFile(t, root, "x", "old", 0o644)
-		plan := newMergePlan()
-		stubHomemanifestHook(t, &renamePath, func(string, string) error {
-			return errors.New("rename boom")
-		})
-		stubHomemanifestHook(t, &removePath, func(string) error {
-			return errors.New("journal remove boom")
-		})
-		if err := renameAsideReplacement(root, &plan, "x", filepath.Join(root, "x")); err == nil {
-			t.Fatal("renameAsideReplacement succeeded, want joined error")
-		}
-	})
-
-	t.Run("rename aside cannot allocate unique name", func(t *testing.T) {
-		root := t.TempDir()
-		writeMergeFile(t, root, "x", "old", 0o644)
-		plan := newMergePlan()
-		stubHomemanifestHook(t, &replacementRandomSuffix, func() string {
-			return "taken"
-		})
-		writeMergeFile(t, root, replacementBackupPrefix+"taken", "existing", 0o600)
-		if err := renameAsideReplacement(root, &plan, "x", filepath.Join(root, "x")); err == nil {
-			t.Fatal("renameAsideReplacement succeeded, want allocation error")
-		}
-	})
-
-	t.Run("rename aside journal create error", func(t *testing.T) {
-		root := t.TempDir()
-		writeMergeFile(t, root, "x", "old", 0o644)
-		plan := newMergePlan()
-		stubHomemanifestHook(t, &createTempFile, func(string, string) (*os.File, error) {
-			return nil, errors.New("journal create boom")
-		})
-		if err := renameAsideReplacement(root, &plan, "x", filepath.Join(root, "x")); err == nil {
-			t.Fatal("renameAsideReplacement succeeded, want journal create error")
-		}
-	})
-
-	t.Run("rename aside journal write error", func(t *testing.T) {
-		root := t.TempDir()
-		writeMergeFile(t, root, "x", "old", 0o644)
-		plan := newMergePlan()
-		stubHomemanifestHook(t, &createTempFile, func(dir, pattern string) (*os.File, error) {
-			file, err := os.CreateTemp(dir, pattern)
-			if err != nil {
-				return nil, err
-			}
-			if err := file.Close(); err != nil {
-				return nil, err
-			}
-			return file, nil
-		})
-		if err := renameAsideReplacement(root, &plan, "x", filepath.Join(root, "x")); err == nil {
-			t.Fatal("renameAsideReplacement succeeded, want journal write error")
-		}
-	})
-
-	t.Run("rename aside journal sync error", func(t *testing.T) {
-		root := t.TempDir()
-		writeMergeFile(t, root, "x", "old", 0o644)
-		plan := newMergePlan()
-		stubHomemanifestHook(t, &syncJournal, func(*os.File) error {
-			return errors.New("sync boom")
-		})
-		if err := renameAsideReplacement(root, &plan, "x", filepath.Join(root, "x")); err == nil {
-			t.Fatal("renameAsideReplacement succeeded, want journal sync error")
-		}
-	})
-
-	t.Run("rename aside journal close error", func(t *testing.T) {
-		root := t.TempDir()
-		writeMergeFile(t, root, "x", "old", 0o644)
-		plan := newMergePlan()
-		stubHomemanifestHook(t, &closeTempFile, func(*os.File) error {
-			return errors.New("close boom")
-		})
-		if err := renameAsideReplacement(root, &plan, "x", filepath.Join(root, "x")); err == nil {
-			t.Fatal("renameAsideReplacement succeeded, want journal close error")
-		}
-	})
-
-	t.Run("apply plan rename aside error joins rollback", func(t *testing.T) {
-		base := mergeManifest(mergeFileEntry("p", "base file", 0o644))
-		volume := t.TempDir()
-		writeMergeFile(t, volume, "p", "base file", 0o644)
-		source := t.TempDir()
-		makeMergeDir(t, source, "p", 0o755)
-		writeMergeFile(t, source, "p/inside.txt", "inside", 0o640)
-		theirs := walkMergeTree(t, source)
-		withMergeImageHome(t, source)
-		stubHomemanifestHook(t, &renamePath, func(string, string) error {
-			return errors.New("set aside boom")
-		})
-		if _, err := Merge(volume, MergeRequest{Base: &base, Theirs: theirs}); err == nil {
-			t.Fatal("Merge succeeded, want set-aside error")
-		}
-	})
-}
-
-func TestMergeCommitAndRollbackErrors(t *testing.T) {
-	t.Run("remove empty replacement journal is a no-op", func(t *testing.T) {
-		if err := removeReplacementJournal(""); err != nil {
-			t.Fatalf("removeReplacementJournal empty = %v, want nil", err)
-		}
-	})
-
-	t.Run("commit replacements remove error", func(t *testing.T) {
-		plan := newMergePlan()
-		plan.replacementBackups["x"] = "/backup/x"
-		stubHomemanifestHook(t, &removePath, func(string) error {
-			return errors.New("remove boom")
-		})
-		if err := commitReplacements(&plan); err == nil {
-			t.Fatal("commitReplacements succeeded, want remove error")
-		}
-	})
-
-	t.Run("commit replacements journal remove error", func(t *testing.T) {
-		plan := newMergePlan()
-		plan.replacementBackups["x"] = "/backup/x"
-		plan.replacementJournals["x"] = "/journal/x"
-		stubHomemanifestHook(t, &removePath, func(name string) error {
-			if name == "/journal/x" {
-				return errors.New("journal remove boom")
-			}
-			return nil
-		})
-		if err := commitReplacements(&plan); err == nil {
-			t.Fatal("commitReplacements succeeded, want journal remove error")
-		}
-	})
-
-	t.Run("rollback remove error", func(t *testing.T) {
-		root := t.TempDir()
-		writeMergeFile(t, root, "x", "new", 0o644)
-		plan := newMergePlan()
-		plan.replacementBackups["x"] = filepath.Join(root, ".home-merge-backup-test")
-		stubHomemanifestHook(t, &removeTree, func(string) error {
-			return errors.New("remove tree boom")
-		})
-		if err := rollbackReplacements(root, &plan); err == nil {
-			t.Fatal("rollbackReplacements succeeded, want remove error")
-		}
-	})
-
-	t.Run("rollback target stat error", func(t *testing.T) {
-		root := t.TempDir()
-		plan := newMergePlan()
-		plan.replacementBackups["x"] = filepath.Join(root, ".home-merge-backup-test")
-		original := lstatPath
-		stubHomemanifestHook(t, &lstatPath, func(name string) (os.FileInfo, error) {
-			if name == filepath.Join(root, "x") {
-				return nil, errors.New("target stat boom")
-			}
-			return original(name)
-		})
-		if err := rollbackReplacements(root, &plan); err == nil {
-			t.Fatal("rollbackReplacements succeeded, want stat error")
-		}
-	})
-
-	t.Run("rollback rename error", func(t *testing.T) {
-		root := t.TempDir()
-		plan := newMergePlan()
-		plan.replacementBackups["x"] = filepath.Join(root, ".home-merge-backup-test")
-		stubHomemanifestHook(t, &renamePath, func(string, string) error {
-			return errors.New("rename boom")
-		})
-		if err := rollbackReplacements(root, &plan); err == nil {
-			t.Fatal("rollbackReplacements succeeded, want rename error")
-		}
-	})
-
-	t.Run("rollback journal remove error", func(t *testing.T) {
-		root := t.TempDir()
-		backup := filepath.Join(root, ".home-merge-backup-test")
-		journal := filepath.Join(root, ".home-merge-journal-test")
-		if err := os.WriteFile(backup, []byte("backup"), 0o600); err != nil {
-			t.Fatalf("write backup: %v", err)
-		}
-		if err := os.WriteFile(journal, []byte("journal"), 0o600); err != nil {
-			t.Fatalf("write journal: %v", err)
-		}
-		plan := newMergePlan()
-		plan.replacementBackups["x"] = backup
-		plan.replacementJournals["x"] = journal
-		stubHomemanifestHook(t, &removePath, func(string) error {
-			return errors.New("journal remove boom")
-		})
-		if err := rollbackReplacements(root, &plan); err == nil {
-			t.Fatal("rollbackReplacements succeeded, want journal remove error")
-		}
-		if got := readMergeFile(t, root, "x"); got != "backup" {
-			t.Fatalf("x = %q, want restored backup", got)
-		}
-	})
 }
 
 func TestApplyWriteRejectsOpaqueKind(t *testing.T) {

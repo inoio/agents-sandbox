@@ -52,9 +52,10 @@ the new image manifest. Per path:
 |---|---|
 | New in image, absent in volume | Copy in |
 | In base, absent in volume, unchanged in image (user deleted it) | Leave deleted |
-| Changed in image, volume equals base | Update to image's entry |
+| Changed in image, volume equals base, same kind | Update to image's entry |
+| Type changed in image, volume equals base | Keep the user's entry; print one info line naming the path |
 | In base, removed from image, volume equals base | Remove from volume |
-| Changed in both, including a type conflict | Keep the user's entry; print one info line naming the path |
+| Changed in both | Keep the user's entry; print one info line naming the path |
 | In base, absent in volume, changed or removed in image | User's deletion wins; leave absent |
 | User-created or user-changed, image does not touch | Leave untouched |
 
@@ -70,18 +71,10 @@ removed only when the merge emptied a base directory; a non-empty directory is n
 path is not revived to hold a new image child. A symlink or other non-directory in the volume blocks writes beneath it
 instead of being followed. Pre-manifest mode does not report blocked children as conflicts; they count as kept.
 
-Type replacements (directory↔file or directory↔symlink) record a pending replacement in a collision-safe journal
-before renaming the old entry aside to a unique, non-clobbering sibling backup, then installing the new entry. The
-journal (a per-replacement `.home-merge-journal-*` file in the volume root with a versioned record naming the target
-and backup) is written and synced before the rename; the backup name is freshly allocated and checked absent, never a
-deterministic name a user entry could occupy. All backups and their journal records are removed only after every
-write succeeds. A write failure rolls the replacements back immediately. At the start of the next merge only
-journaled backups are recovered: a backup that still exists is restored over the unfinished target (or stale journal
-removed when its backup is already gone), so the retry sees the base entry again and retries the replacement instead of
-treating the absent path as a user deletion. A recovery whose target path is blocked by a non-directory ancestor is
-abandoned: its journal is removed while its backup is preserved, so a later merge cannot apply the interrupted
-replacement over user data created after the ancestor is restored. A user file that merely has a backup- or
-journal-like name is never interpreted as merge ownership, overwritten, or deleted.
+A filesystem type change at a path (file, directory, or symlink) against a volume entry equal to base is a conflict:
+the merge keeps the user's entry and reports the path once, consistent with the changed-in-both row. The merge never
+replaces one filesystem type with another, and it leaves a user file whose name merely resembles a merge artifact
+untouched.
 
 ## Pre-manifest state
 
