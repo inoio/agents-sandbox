@@ -7,9 +7,9 @@ import (
 	"testing"
 )
 
-// TestCheckDocs ports every case of the bash harness ci/test-check-docs.sh,
-// driving ci/check-docs.sh with throwaway fixture trees and asserting the same
-// exit codes and output substrings. The checker takes ROOT as $1.
+// TestCheckDocs drives `devtool check-docs` with throwaway fixture trees and
+// asserts the exit codes and output substrings of the ported documentation
+// checker. The checker takes ROOT as its positional argument.
 func TestCheckDocs(t *testing.T) {
 	t.Parallel()
 	for _, tc := range checkDocsCases {
@@ -704,16 +704,211 @@ var checkDocsCases = []checkDocsCase{
 			checkDocsAppend(
 				t,
 				checkDocsFile(root, "internal/fixture/fixture.go"),
-				"\nSectionURL(\"troubleshooting\", \"docker-not-running\")\nvar _ = docslink.SectionURL(\"troubleshooting\", \"dead-anchor\")\n",
+				"\nfunc f() {\nSectionURL(\"troubleshooting\", \"docker-not-running\")\nvar _ = docslink.SectionURL(\"troubleshooting\", \"dead-anchor\")\n}\n",
 			)
 		},
-		1, "internal/fixture/fixture.go:8: fragment 'dead-anchor'",
+		1, "internal/fixture/fixture.go:9: fragment 'dead-anchor'",
 	},
+	{
+		"markdown links in code ignored",
+		func(t *testing.T, root string) {
+			checkDocsWrite(
+				t,
+				checkDocsFile(root, "docs/code.md"),
+				"# Code\n\nInline `[x](missing.md)` and [real](#code).\n\n```md\n[Missing]({% link nope.md %})\n```\n\n~~~~\n[y](missing.md)\n~~~~\n",
+			)
+		},
+		0, "all internal links are valid",
+	},
+	{
+		"unused reference definition ignored",
+		func(t *testing.T, root string) {
+			checkDocsAppend(t, checkDocsFile(root, "docs/introduction.md"), "\n[unused]: missing.md\n")
+		},
+		0, "all internal links are valid",
+	},
+	{
+		"used reference link reports use line",
+		func(t *testing.T, root string) {
+			checkDocsAppend(
+				t,
+				checkDocsFile(root, "README.md"),
+				"\n[Commands][ref]\n\n[ref]: https://inoio.github.io/agents-sandbox/nope.html\n",
+			)
+		},
+		1, "README.md:7: docs html link 'nope.md' does not exist",
+	},
+	{
+		"heading slug uses visible inline text",
+		func(t *testing.T, root string) {
+			checkDocsAppend(
+				t,
+				checkDocsFile(root, "docs/install.md"),
+				"\n## **Bold** [Link](https://example.com) heading\n",
+			)
+			checkDocsAppend(
+				t,
+				checkDocsFile(root, "README.md"),
+				"\n[Heading](https://inoio.github.io/agents-sandbox/install.html#bold-link-heading)\n",
+			)
+		},
+		0, "all internal links are valid",
+	},
+	{
+		"go commented links ignored",
+		func(t *testing.T, root string) {
+			checkDocsWrite(
+				t,
+				checkDocsFile(root, "internal/fixture/fixture.go"),
+				"package fixture\n\n// var _ = SectionURL(\"troubleshooting\", \"dead-anchor\")\n// const url = \"https://inoio.github.io/agents-sandbox/troubleshooting.html#dead-anchor\"\n",
+			)
+		},
+		0, "all internal links are valid",
+	},
+	{
+		"go raw-string literal url dead fragment",
+		func(t *testing.T, root string) {
+			checkDocsAppend(
+				t,
+				checkDocsFile(root, "internal/fixture/fixture.go"),
+				"\nconst literal = `https://inoio.github.io/agents-sandbox/troubleshooting.html#dead-anchor`\n",
+			)
+		},
+		1, "internal/fixture/fixture.go:7: fragment 'dead-anchor' matches no heading in docs/troubleshooting.md",
+	},
+	{
+		"go parse error aborts check",
+		func(t *testing.T, root string) {
+			checkDocsWrite(t, checkDocsFile(root, "internal/fixture/bad.go"), "package fixture\n\nfunc broken(\n")
+		},
+		1, "internal/fixture/bad.go:",
+	},
+	{
+		"root jekyll link reports line",
+		func(t *testing.T, root string) {
+			checkDocsAppend(t, checkDocsFile(root, "README.md"), "\n[Install]({% link install.md %})\n")
+		},
+		1, "README.md:7: {% link %} tags only work under docs/; use a rendered docs html link",
+	},
+	{
+		"docs jekyll link reports line",
+		func(t *testing.T, root string) {
+			checkDocsAppend(t, checkDocsFile(root, "docs/introduction.md"), "\n[Missing]({% link nope.md %})\n")
+		},
+		1, "docs/introduction.md:8: {% link %} target 'nope.md' does not exist",
+	},
+
 }
 
-// checkDocsFixtureGo is the base Go fixture the bash harness wrote, reused by the
-// dead-fragment case (which rewrites the anchor) and the append cases (which
-// extend it, pinning the reported line numbers).
+// TestCheckDocsStreams pins the stdout/stderr split and exit codes of
+// `devtool check-docs`.
+func TestCheckDocsStreams(t *testing.T) {
+	t.Run("clean", func(t *testing.T) {
+		root := checkDocsFixture(t)
+		result := runCheckDocs(t, root)
+		assertStatus(t, result, 0)
+		if result.Stdout != "check-docs: all internal links are valid\n" {
+			t.Fatalf("stdout = %q", result.Stdout)
+		}
+		if result.Stderr != "" {
+			t.Fatalf("stderr = %q, want empty", result.Stderr)
+		}
+	})
+
+	t.Run("violation split", func(t *testing.T) {
+		root := checkDocsFixture(t)
+		checkDocsAppend(t, checkDocsFile(root, "README.md"), "\n[Gone](MISSING.md)\n")
+		result := runCheckDocs(t, root)
+		assertStatus(t, result, 1)
+		if result.Stdout != "check-docs: 1 violation(s) found\n" {
+			t.Fatalf("stdout = %q", result.Stdout)
+		}
+		wantStderr := "check-docs: README.md:7: link target 'MISSING.md' does not exist\n"
+		if result.Stderr != wantStderr {
+			t.Fatalf("stderr = %q, want %q", result.Stderr, wantStderr)
+		}
+	})
+}
+
+// TestCheckDocsWrapper drives the composed `devtool docs-linkcheck` command.
+func TestCheckDocsWrapper(t *testing.T) {
+	t.Run("clean prints both success lines", func(t *testing.T) {
+		root := checkDocsFixture(t)
+		checkDocsWrite(
+			t,
+			checkDocsFile(root, "docs/configuration/example.md"),
+			"<!-- doc-example: config -->\n```yaml\nports:\n  - \"3000\"\n```\n",
+		)
+		result := runDocsLinkcheck(t, root)
+		assertStatus(t, result, 0)
+		if result.Stdout != "check-docs: all internal links are valid\ndocs-examples: ok\n" {
+			t.Fatalf("stdout = %q", result.Stdout)
+		}
+		if result.Stderr != "" {
+			t.Fatalf("stderr = %q, want empty", result.Stderr)
+		}
+	})
+
+	t.Run("check-docs failure still runs examples", func(t *testing.T) {
+		root := checkDocsFixture(t)
+		checkDocsAppend(t, checkDocsFile(root, "README.md"), "\n[Gone](MISSING.md)\n")
+		result := runDocsLinkcheck(t, root)
+		assertStatus(t, result, 1)
+		if result.Stdout != "check-docs: 1 violation(s) found\ndocs-examples: ok\n" {
+			t.Fatalf("stdout = %q", result.Stdout)
+		}
+		assertContains(t, "stderr", result.Stderr, "check-docs: README.md:7: link target 'MISSING.md' does not exist")
+	})
+
+	t.Run("examples failure still reports check-docs success", func(t *testing.T) {
+		root := checkDocsFixture(t)
+		checkDocsWrite(
+			t,
+			checkDocsFile(root, "docs/configuration/example.md"),
+			"<!-- doc-example: config -->\n```yaml\nports:\n  - 3000\n```\n",
+		)
+		result := runDocsLinkcheck(t, root)
+		assertStatus(t, result, 1)
+		assertContains(t, "stdout", result.Stdout, "check-docs: all internal links are valid\n")
+		assertContains(t, "stdout", result.Stdout, "docs/configuration/example.md:2: config example:")
+		assertContains(t, "stderr", result.Stderr, "docs-examples: 1 violation(s)")
+	})
+
+	t.Run("unmarked example fails through wrapper", func(t *testing.T) {
+		root := checkDocsFixture(t)
+		checkDocsWrite(
+			t,
+			checkDocsFile(root, "docs/configuration/example.md"),
+			"```yaml\nkey: value\n```\n",
+		)
+		result := runDocsLinkcheck(t, root)
+		assertStatus(t, result, 1)
+		assertContains(t, "stdout", result.Stdout, "check-docs: all internal links are valid\n")
+		assertContains(t, "stdout", result.Stdout,
+			"docs/configuration/example.md:1: YAML example needs a <!-- doc-example: config|secret|yaml --> marker")
+		assertContains(t, "stderr", result.Stderr, "docs-examples: 1 violation(s)")
+	})
+
+	t.Run("both failures report both outputs", func(t *testing.T) {
+		root := checkDocsFixture(t)
+		checkDocsAppend(t, checkDocsFile(root, "README.md"), "\n[Gone](MISSING.md)\n")
+		checkDocsWrite(
+			t,
+			checkDocsFile(root, "docs/configuration/example.md"),
+			"<!-- doc-example: config -->\n```yaml\nports:\n  - 3000\n```\n",
+		)
+		result := runDocsLinkcheck(t, root)
+		assertStatus(t, result, 1)
+		assertContains(t, "stdout", result.Stdout, "check-docs: 1 violation(s) found")
+		assertContains(t, "stdout", result.Stdout, "docs/configuration/example.md:2: config example:")
+		assertContains(t, "stderr", result.Stderr, "check-docs: README.md:7: link target 'MISSING.md' does not exist")
+		assertContains(t, "stderr", result.Stderr, "docs-examples: 1 violation(s)")
+	})
+}
+
+// checkDocsFixtureGo is the base Go fixture reused by the dead-fragment case
+// (which rewrites the anchor) and the append cases (which extend it, pinning
+// the reported line numbers).
 const checkDocsFixtureGo = `package fixture
 
 import "github.com/inoio/agents-sandbox/internal/docslink"
@@ -754,15 +949,19 @@ See [Install]({% link install.md %}) and [Launcher]({% link configuration/launch
 	return root
 }
 
-// runCheckDocs runs ci/check-docs.sh with root as its $1 argument.
+// runCheckDocs runs `devtool check-docs` against root.
 func runCheckDocs(t *testing.T, root string) ScriptResult {
 	t.Helper()
-	script := filepath.Join(repositoryRoot(t), "ci", "check-docs.sh")
-	return RunScript(t, root, nil, script, root)
+	return RunDevtool(t, root, nil, "check-docs", root)
 }
 
-// checkDocsOutput is the checker's combined output, matching the bash harness's
-// `2>&1` capture.
+// runDocsLinkcheck runs `devtool docs-linkcheck` against root.
+func runDocsLinkcheck(t *testing.T, root string) ScriptResult {
+	t.Helper()
+	return RunDevtool(t, root, nil, "docs-linkcheck", root)
+}
+
+// checkDocsOutput combines the checker's streams for substring assertions.
 func checkDocsOutput(result ScriptResult) string {
 	return result.Stdout + result.Stderr
 }
