@@ -432,3 +432,13 @@ func TestClaudeMCPStateMemberAndWithClaudeMCPMember(t *testing.T) {
 		})
 	}
 }
+
+func TestClaudeMCPProjectionKeepsLargeNumbersExact(t *testing.T) {
+	t.Parallel()
+	hostHome := t.TempDir()
+	writeClaudeState(t, hostHome, `{"mcpServers":{"github-mcp":{"command":"npx","timeout":9007199254740993}}}`)
+
+	projection := readClaudeMCPProjection(filepath.Join(hostHome, claudeStateFile), "")
+
+	require.Contains(t, string(projection.content), `"timeout":9007199254740993`)
+}
