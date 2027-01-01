@@ -146,6 +146,13 @@ there. A changed or added native provider `settings.baseURL` still refuses the w
 identity holds a client secret. The `identity` settings of a native provider or a remote MCP server, and any
 header or key value carrying the `{identity:<id>}` placeholder, refuse all the same.
 
+The reviewed permission action names include the ones opencode2 v2.7.0 adds (`artifact_publish`, `handoff`,
+`generate_image`, `generate_video`, `machine_forward`, `opencode_api`, `opencode_list_mcp_events`, the
+`opencode_session_*` actions and `opencode_watch_mcp_event`) in both `permissions` and `permission`. `automations: false`
+switches automations off and is taken over; `automations: true` runs prompts, shell commands or code on timers or MCP
+events and is left out unless you switch it on in the import summary, and a learning session never saves a change to
+`automations`.
+
 In either form, a model that is newer than the model list built into agents-sandbox is copied when the list knows its
 provider. A `baseURL` on another host than the provider's, or with a path the list does not have, is
 [yours to choose](#provider-endpoints). Under `provider`, a path that may hold a token (a known key shape, a long id or
@@ -200,7 +207,7 @@ Leave out:
 
 You decide:
    10  spinnerTips              true or false, line 14                    not reviewed
-   11  fooPolicy                a table with 1 entry, line 15             not reviewed
+   11  fooPolicy                a table with 1 entry: `a`, line 15        not reviewed
 
 Taking over a setting that is `not reviewed` also saves its name to learn.safe-key-patterns for this repository.
 
@@ -291,9 +298,11 @@ are missing. Define needed values in the launcher's `env` or secret files; see
 [Secrets]({% link configuration/secrets.md %}).
 
 - A program the default image lacks is named. For Node (`node`, `nodejs`, `npm`, `npx`) the import offers to add it, the same way
-  as [for hooks](#claude-code-hooks). The offered lines install the Node 24 of pi's image; when the build needs an extra CA (`build-ca-certificates`,
-  or a sandbox's proxy CA) they install Debian's Node `20.x`, which may be too old for current npm tools. Answer no and the settings that need Node stay out. If the
-  import asked you about Node for your hooks, that answer applies and you are not asked again.
+  as [for hooks](#claude-code-hooks): the offered Dockerfile carries the `# agents-sandbox:node` marker, which copies the
+  Node 24 the launcher's tool stage builds into the image at its place. The copy downloads nothing, and no separate CA
+  handling is needed in the project Dockerfile: the download happens in the tool stage, which trusts the configured build
+  certificates (see [Runner Image]({% link runner-image.md %})). Answer no and the settings that need Node stay out. If
+  the import asked you about Node for your hooks, that answer applies and you are not asked again.
 - A file of your host, such as `~/bin/status.sh`, is not copied, and the command fails in the sandbox if the file is not
   there.
 - A Claude Code `statusLine` that calls one script under `~/.claude/hooks/` takes that script with it, after the checks
@@ -396,17 +405,20 @@ sourced files or other programs, and it does not look into Python and Node scrip
 can still fail.
 
 The default sandbox image has no Node.js. Hooks that call a Node script or a Node program (`node`, `nodejs`, `npm`,
-`npx`) are listed with the others and marked. If your project has no `.agents-sandbox/Dockerfile` and you choose such a hook, the import asks whether to create one
-that installs Node, and records your answer as
+`npx`) are listed with the others and marked; with agents whose image installs Node itself (`pi`) none is marked. If
+your project has no `.agents-sandbox/Dockerfile` and you choose such a hook, the import asks whether to create one with
+the `# agents-sandbox:node` marker, and records your answer as
 [approval]({% link configuration/launcher.md %}#approving-project-config-changes) of that file. The file is part of your
-project, so if you commit it, your team gets Node in the image too. The next build installs Node; with `--no-rebuild`
-the hooks fail until you rebuild. Answer no and those hooks stay out, while the other chosen hooks are imported.
+project, so if you commit it, your team gets Node in the image too. The next build copies Node 24 from the
+`agents-sandbox-node` tool stage into the image at the marker; with `--no-rebuild` the hooks fail until you rebuild. Answer
+no and those hooks stay out, while the other chosen hooks are imported.
 
 The launcher never changes a Dockerfile that exists. With one, and when you run the import from a subdirectory of the
 checkout, the chosen Node hooks are imported without a question, and the launcher shows what installs Node. If you have
-a Dockerfile and your image lacks Node, add the lines to its final stage, before a non-root `USER` instruction since
-they need root, and rebuild. If you have none, the launcher shows the whole file, with its `FROM` line, and where to
-create it.
+a Dockerfile and your image lacks Node, add the `# agents-sandbox:node` line to its final stage, before the steps that
+need node, and rebuild. If you have none, the launcher shows the whole file, with its `FROM` line, and where to create
+it. A Dockerfile an earlier version of the import wrote with a `RUN` install keeps building; replacing that block with
+the marker line is how it takes the pinned release.
 Without Node these hooks do not work, and a `PreToolUse` check among them does not block.
 
 Left out are, with the reason shown: other scripts, programs the image lacks such as `deno`, host desktop tools such as

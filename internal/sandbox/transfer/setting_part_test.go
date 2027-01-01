@@ -373,6 +373,8 @@ func TestLeavingAPartOutWarnsWhatIsThenMissing(t *testing.T) {
 		"agents":                      {opencode2PolicyName, `{"agent":{"a":{}}}`, restrictionMaybeMissing},
 		"formatters off":              {opencode2PolicyName, `{"formatter":false}`, restrictionMissing},
 		"formatters on":               {opencode2PolicyName, `{"formatter":true}`, ""},
+		"automations off":             {opencode2PolicyName, `{"automations":false}`, restrictionMissing},
+		"automations on":              {opencode2PolicyName, `{"automations":true}`, ""},
 		"formatter table that switches one off": {
 			opencode2PolicyName, `{"formatter":{"prettier":{"disabled":true}}}`, formatterMayRun,
 		},

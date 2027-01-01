@@ -541,8 +541,26 @@ credential, and request headers may carry the placeholder `{identity:<id>}` for 
 refuse as this section's helpers and references do: the identity settings refuse like the `identities` table wherever
 they appear, and `{identity:` is a reference form no declaration covers, so a header or key value holding it refuses —
 an MCP credential header behind a kept scheme prefix as `mcp-header-unsupported`, a provider key as
-`unauthorized-reference` — in the seed and the write-back alike. The reviewed version stays v2.2.5; no other 2.7.0
-setting is in scope.
+`unauthorized-reference` — in the seed and the write-back alike. The reviewed version stays v2.2.5; the other 2.7.0 changes in scope are
+the permission action names and the `automations` row below.
+
+### OpenCode 2 permission actions and automations
+
+v2.7.0 (source checked at tag v2.7.0) adds permission action names to the reviewed vocabulary:
+`artifact_publish`, `handoff`, `generate_image` (renamed from v2.2.5's `experimental_image_generate`),
+`generate_video`, `machine_forward`, `opencode_api`, `opencode_list_mcp_events`,
+`opencode_session_create`, `opencode_session_interrupt`, `opencode_session_move`,
+`opencode_session_prompt`, `opencode_session_rename`, and `opencode_watch_mcp_event`. The policy admits
+them like the v2.2.5 actions, in `permissions` and the v1 `permission` map alike; the 2.7.0
+`policies`-only actions (`websearch.use`, `experimental.tool.auto`, `experimental.permission.save`,
+`experimental.server.pair`) stay outside.
+
+v2.7.0's top-level `automations` boolean defaults to true and runs prompts, shell commands or code
+on timers or MCP events (`packages/schema/src/config.ts`, `packages/core/src/automation.ts`). The
+reviewed row admits a boolean and holds it fixed on write-back: `false` restricts ("switches
+automations off") and is recommended for taking over, so a host that disabled automations keeps them
+off in the sandbox; `true` has the `runs a program` effect and is only imported when the user
+explicitly switches it on in the import summary. The reviewed version stays v2.2.5.
 
 ### Provider key headers
 
@@ -652,9 +670,11 @@ restricts, loosens or runs a program, each but the first with a short reason. Th
   helpers; a `command` identity runs a program.
 - Plugins and hooks keep their own questions, whatever the advice for the setting is.
 - Checked against codex rust-v0.180.0, opencode2 v2.2.5 (where `share` and `lsp` are read and do nothing; its schema
-  source does not declare `identities`, which appears only in the mutable current v2 schema) and claude-code's
-  settings reference and SchemaStore schema (mutable, current on 2026-12-30, without a pinned 2.1.358 schema copy).
+  source does not declare `identities`, which appears only in the mutable current v2 schema), opencode2 v2.7.0 for the
+  permission action names and `automations` row, and claude-code's settings reference and SchemaStore schema (mutable,
+  current on 2026-12-30, without a pinned 2.1.358 schema copy).
 - The opencode2 write-back leaves changed `share` and `lsp` values out and names them; the v2.2.5 release ignores them.
+  A changed `automations` refuses the whole save, like the other fixed opencode2 rows.
 
 ### Parts of a config
 
@@ -694,7 +714,9 @@ consumers are the first-run seed (`seed_summary.go`) and the dialog (`cmd/agents
 
 - A setting the walk refuses even with every unreviewed path authorized is refused in any case and always left out. A
   refused entry inside a part, such as a provider's `headers`, refuses the whole part. A missing secret the import can
-  offer to store does not count: the setting names it instead.
+  offer to store does not count: the setting names it instead. The summary lacks a number for both and says why: the
+  refusal's meaning, the field it points at when the row's name names a setting above it, and, for the generic
+  value-outside meaning, that the user changes or removes the value on the host.
 - A file that does not parse, an ambiguous spelling, a setting split across files, and a refusal no part accounts for
   refuse the unit. A credential value that also stands in a setting, or a possible credential of a left-out setting or a
   checked-only file that does, is not a unit refusal: it is checked for the selection once every member passes, with a
@@ -728,7 +750,9 @@ What a line carries (`import_line.go`), for a setting that is not refused; a ref
 
 - The name, with a path segment that is no plain name as `entry N`, and the line, which TOML gives none of.
 - The value on the line: a program's command with its arguments (the `command` alone where a shell reads it), a
-  reviewed scalar or list, otherwise the type alone. A
+  reviewed scalar or list, otherwise the type, which names a table's entries when they are few and plain, and the
+  count alone when one entry is wider, a table holds more, or an entry name is no plain name or holds a recognised
+  secret. A
   value that cannot be shown whole (over 200 runes, unprintable characters) shows as its type. A setting whose effect
   withholds its value, such as one holding an off-list word, shows no value on the line; its whole redacted value still
   appears on request.
@@ -926,14 +950,18 @@ baseline and carried. Its rows were checked against the claude-code 2.1.358 rele
   under the lock, and a script without an answer stays out. `--yes` and a run without a terminal cannot ask, and keep
   yesterday's screening whole. A status line's script and a skill's files screen without a question, and keep yesterday's
   screen there too, except that a declined script is not copied. The default image has no node, so hooks that run a script by `node` (name or
-  shebang) or call a program of the node family (`node`, `nodejs`, `npm`, `npx`) are marked (`HookOffer.NeedsNode`), and after the selection `SeedOptions.ImportNodeHooks` decides about the
-  selected ones. The launcher creates the project Dockerfile (`image.NodeDockerfile`) only where none exists, and asks
-  first, naming the hooks; declining drops them and keeps the rest of the selection. It never edits an existing one and
-  does not read it for node. There, and where it cannot create one (no project config at the checkout root, since one
-  approval covers one dir, or a linked config dir), the hooks are imported without a question and the user is told the
-  lines to add (`image.NodeBlock`) to its final stage, before a non-root `USER`, or, where neither this run's
-  Dockerfile nor the checkout root's exists, the whole file (`image.NodeDockerfile`). With `build-ca-certificates`
-  configured or a CA discovered (`image.DiscoversBuildCA`) both are the Debian variants (`image.DebianNodeBlock`/`DebianNodeDockerfile`), with a line saying why. The file is written only after the seed admitted the hooks,
+  shebang) or call a program of the node family (`node`, `nodejs`, `npm`, `npx`) are marked (`HookOffer.NeedsNode`, kept
+  empty for a profile whose image installs node itself) and, after the selection, `SeedOptions.ImportNodeHooks` decides
+  about the selected ones. The launcher creates the project Dockerfile (`image.NodeDockerfile`, the managed base with
+  the `# agents-sandbox:node` marker) only where none exists, and asks first, naming the hooks; declining drops them and
+  keeps the rest of the selection. It never edits an existing one and does not read it for node, so a Dockerfile holding
+  the earlier offered RUN install keeps building and gets no second ask. There, and where it cannot create one (no
+  project config at the checkout root, since one approval covers one dir, or a linked config dir), the hooks are
+  imported without a question and the user is told the marker line (`image.NodeMarker`) to add to the final stage,
+  before the steps that need node, or, where neither this run's
+  Dockerfile nor the checkout root's exists, the whole file (`image.NodeDockerfile`). There is no build-CA variant: the
+  marker copies the tool stage's node install, whose download happens before the project body, so the body downloads
+  nothing for it. The file is written only after the seed admitted the hooks,
   created exclusively (and removed again if it cannot be written), so one that appeared meanwhile stays, and exactly those bytes are approved. The consent covers command and file, not content. Each script is read once, so the installed bytes
   are those of the offer. It lands in the managed scope's `hooks/` (0755), never over a different file, before the unit: if one cannot be
   written the unit is refused, and a failed install removes the scripts it created. It is not part of the write-back. Accepting prunes every handler that was not selected before the walk
