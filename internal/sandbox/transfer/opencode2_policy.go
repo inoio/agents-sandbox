@@ -876,9 +876,6 @@ func mcpLocalCommands(node *configdecode.TransferValue) (string, bool) {
 // switched-off warning. ok is false when any of it cannot be shown whole.
 func localMCPCommandLine(node *configdecode.TransferValue) (string, bool) {
 	argv := localMCPServerArgv(node)
-	if shownArgv(argv) == hiddenHook {
-		return "", false
-	}
 	cwd, cwdSet, environment, _, detailOK := localMCPServerDetail(node)
 	if !detailOK {
 		return "", false

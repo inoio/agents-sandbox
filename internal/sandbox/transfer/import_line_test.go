@@ -986,3 +986,14 @@ func TestReviewImportHidesALocalMCPEnvironmentDetailItCannotShow(t *testing.T) {
 	require.NotContains(t, setting.Shown, "SERVICE_URL")
 	require.NotContains(t, setting.Shown, "example.com")
 }
+
+func TestReviewImportShowsNoLocalMCPDetailWhenTheCommandIsNotShowable(t *testing.T) {
+	t.Parallel()
+	result := review(t, opencode2TransferPolicy(), []UnitFile{{Path: unitJSONC, Content: []byte(
+		`{"mcp":{"servers":{"everything":{"type":"local","command":["echo","run\nrm"],` +
+			`"cwd":"."}}}}`)}})
+
+	setting := namedSetting(t, result, "mcp.servers.everything")
+	require.Equal(t, "a table with 3 entries", setting.Shown)
+	require.NotContains(t, setting.Shown, "cwd")
+}

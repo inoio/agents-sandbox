@@ -3183,6 +3183,8 @@ func TestOpencode2LocalMCPServerCwdStaysInTheWorkspace(t *testing.T) {
 			"a/../b":             false,
 			"~":                  false,
 			"~/tools":            false,
+			"~other/x":           false,
+			"tools/~/x":          false,
 			"$HOME/x":            false,
 			"${HOME}/x":          false,
 			"/tmp/x":             false,
@@ -3355,6 +3357,32 @@ func TestOpencode2SandboxReferenceOnlyMatchesBraceEnv(t *testing.T) {
 		root := parsedEffect(t, document).Root
 		require.Equal(t, []string{"LITERAL"}, ReferenceNamesExcept(policy, nil, root), name)
 	}
+}
+
+func TestOpencode2SandboxReferenceMatchesOnlyLocalMCPEnvironmentPaths(t *testing.T) {
+	t.Parallel()
+	policy := opencode2Policy{}
+	for _, test := range []struct {
+		keyPath []string
+		want    bool
+	}{
+		{[]string{"mcp", "servers", "tool", "environment", "MCP_API_KEY"}, true},
+		{[]string{"mcp", "tool", "environment", "MCP_API_KEY"}, true},
+		{[]string{"mcp", "environment", "MCP_API_KEY"}, false},
+		{[]string{"mcp", "servers", "tool", "environment"}, false},
+		{[]string{"mcp", "servers", "tool", "x", "environment", "MCP_API_KEY"}, false},
+		{[]string{"provider", "tool", "environment", "MCP_API_KEY"}, false},
+		{[]string{"mcp", "servers", "tool", "other", "MCP_API_KEY"}, false},
+		{[]string{"mcp", "tool", "other", "MCP_API_KEY"}, false},
+		{nil, false},
+	} {
+		require.Equal(t, test.want, policy.sandboxReference(test.keyPath, "{env:MCP_API_KEY}"),
+			"%v", test.keyPath)
+	}
+	require.False(t, policy.sandboxReference(
+		[]string{"mcp", "servers", "tool", "environment", "MCP_API_KEY"}, "${MCP_API_KEY}"))
+	require.False(t, policy.sandboxReference(
+		[]string{"mcp", "servers", "tool", "environment", "MCP_API_KEY"}, "info"))
 }
 
 func TestOpencode2LocalMCPServerEnvironmentMustBeAnObject(t *testing.T) {

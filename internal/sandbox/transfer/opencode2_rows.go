@@ -424,16 +424,8 @@ func (p opencode2Policy) ShownSegment(keyPath []string) bool {
 // environment value that opencode2 expands from the sandbox environment: a
 // whole {env:NAME} reference. A ${NAME} value stays a dependency.
 func (opencode2Policy) sandboxReference(keyPath []string, value string) bool {
-	switch len(keyPath) {
-	case 5:
-		if keyPath[0] != keyMCP || keyPath[1] != keyMCPServers || keyPath[3] != keyEnvironment {
-			return false
-		}
-	case 4:
-		if keyPath[0] != keyMCP || keyPath[2] != keyEnvironment {
-			return false
-		}
-	default:
+	if len(keyPath) < 4 || len(keyPath) > 5 || keyPath[0] != keyMCP ||
+		keyPath[len(keyPath)-2] != keyEnvironment {
 		return false
 	}
 	return localMCPEnvironmentReference(value)

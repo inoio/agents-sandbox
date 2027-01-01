@@ -3136,3 +3136,19 @@ func TestStrictWriteBackLocalMCPEnvironmentReferenceNeedsNoSecretDeclaration(t *
 	require.NotContains(t, managed.RequiresEnvVars, "MCP_API_KEY")
 	require.NotContains(t, managed.RequiresEnvVars, "LOG_LEVEL")
 }
+
+func TestReferencedNamesKeepsEveryReferenceExceptASandboxEnvironmentOne(t *testing.T) {
+	t.Parallel()
+	policy, ok := transfer.WriteBackPolicyFor("opencode2")
+	require.True(t, ok)
+	changes := [][]string{
+		{"mcp", "servers", "tool", "environment", "MCP_API_KEY"},
+		{"provider", "p", "options", "apiKey"},
+	}
+	written := []*configdecode.TransferValue{
+		{Kind: configdecode.TransferString, Scalar: "{env:MCP_API_KEY}"},
+		{Kind: configdecode.TransferString, Scalar: "${OTHER_KEY}"},
+	}
+
+	require.Equal(t, []string{"OTHER_KEY"}, referencedNames(policy, changes, written))
+}

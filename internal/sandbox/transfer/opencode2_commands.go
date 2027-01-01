@@ -254,16 +254,13 @@ func localMCPServerDetailText(cwd string, cwdSet bool, environment []string) str
 }
 
 // localMCPServerDisplayDetail is localMCPServerDetailText for a local server
-// entry; ok is false for an entry holding a member the detail cannot show.
-func localMCPServerDisplayDetail(node *configdecode.TransferValue) (string, bool) {
+// entry, empty for another entry or one holding a member the detail cannot show.
+func localMCPServerDisplayDetail(node *configdecode.TransferValue) string {
 	if !isLocalMCPServer(node) {
-		return "", true
+		return ""
 	}
-	cwd, cwdSet, environment, _, ok := localMCPServerDetail(node)
-	if !ok {
-		return "", false
-	}
-	return localMCPServerDetailText(cwd, cwdSet, environment), true
+	cwd, cwdSet, environment, _, _ := localMCPServerDetail(node)
+	return localMCPServerDetailText(cwd, cwdSet, environment)
 }
 
 func localMCPServerCommand(src []string) string {
@@ -324,7 +321,6 @@ func reviewCommandEntry(entry mcpServerEntry, position int) Command {
 	detail := ""
 	if !detailOK {
 		reason = hookcheck.OutsideReason
-		needsNode = false
 	}
 	if reason == "" {
 		detail = localMCPServerDetailText(cwd, cwdSet, environment)
@@ -419,8 +415,7 @@ func mcpCommandsReviewable(node *configdecode.TransferValue, holds func(string) 
 		if !detailOK || slices.ContainsFunc(values, holds) {
 			return false
 		}
-		if detail := localMCPServerDetailText(cwd, cwdSet, environment); detail != "" &&
-			shownText(detail) == hiddenHook {
+		if shownText(localMCPServerDetailText(cwd, cwdSet, environment)) == hiddenHook {
 			return false
 		}
 	}
@@ -561,7 +556,7 @@ func localMCPServerEnvironmentEntryDecision(
 			decision.ChildrenDecided = true
 			return decision
 		}
-		if form, _, isReference := authorizableReference(node.Scalar); isReference && form == ReferenceDollar {
+		if _, _, isReference := authorizableReference(node.Scalar); isReference {
 			decision := refuse(ReasonUnauthorizedReference)
 			decision.Meaning = localMCPDollarReferenceMeaning
 			return decision
@@ -601,9 +596,6 @@ func localMCPServerAncestor(ctx *PolicyContext, keyPath []string) *configdecode.
 func localMCPServerAncestorNode(
 	document *configdecode.TransferDocument, keyPath []string,
 ) *configdecode.TransferValue {
-	if document == nil {
-		return nil
-	}
 	for end := len(keyPath) - 1; end >= 2; end-- {
 		entry := lookupMember(document, keyPath[:end]...)
 		if isLocalMCPServer(entry) {
