@@ -95,7 +95,6 @@ func selectPullRequests(
 			)
 			return nil, 1
 		}
-		pull.Number = number
 		pulls = append(pulls, pull)
 	}
 	return pulls, 0
@@ -166,18 +165,11 @@ func orderPullRequests(pulls []pullRequest) []pullRequest {
 	for index, pull := range pulls {
 		headIndex[pull.HeadRefName] = index
 	}
-	baseOf := func(index int) (int, bool) {
-		baseIndex, ok := headIndex[pulls[index].BaseRefName]
-		if !ok || baseIndex == index {
-			return 0, false
-		}
-		return baseIndex, true
-	}
 	dependents := make(map[int][]int, len(pulls))
 	var ready []int
-	for index := range pulls {
-		baseIndex, hasBase := baseOf(index)
-		if !hasBase {
+	for index, pull := range pulls {
+		baseIndex, hasBase := headIndex[pull.BaseRefName]
+		if !hasBase || baseIndex == index {
 			ready = append(ready, index)
 			continue
 		}
@@ -194,16 +186,9 @@ func orderPullRequests(pulls []pullRequest) []pullRequest {
 		byNumber(ready)
 		index := ready[0]
 		ready = ready[1:]
-		if placed[index] {
-			continue
-		}
 		placed[index] = true
 		ordered = append(ordered, pulls[index])
-		for _, dependent := range dependents[index] {
-			if !placed[dependent] {
-				ready = append(ready, dependent)
-			}
-		}
+		ready = append(ready, dependents[index]...)
 	}
 	var remaining []int
 	for index := range pulls {

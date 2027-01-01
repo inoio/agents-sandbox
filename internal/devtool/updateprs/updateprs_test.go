@@ -388,3 +388,131 @@ func TestOrderPullRequestsFallsBackToNumberOrderOnCycle(t *testing.T) {
 		t.Fatalf("order = %v, want %v", got, want)
 	}
 }
+
+func TestDefaultDeps(t *testing.T) {
+	deps := DefaultDeps()
+	if deps.GH == nil {
+		t.Fatal("DefaultDeps().GH = nil, want the production gh runner")
+	}
+}
+
+func TestOrderPullRequestsFollowsDependenciesBeforeNumberOrder(t *testing.T) {
+	tests := []struct {
+		name  string
+		pulls []pullRequest
+		want  []int
+	}{
+		{
+			name: "dependent has lower number than base",
+			pulls: []pullRequest{
+				{Number: 10, HeadRefName: "feat/a", BaseRefName: "feat/base"},
+				{Number: 30, HeadRefName: "feat/base", BaseRefName: "main"},
+			},
+			want: []int{30, 10},
+		},
+		{
+			name: "dependent runs before a higher-numbered independent root",
+			pulls: []pullRequest{
+				{Number: 10, HeadRefName: "feat/base", BaseRefName: "main"},
+				{Number: 5, HeadRefName: "feat/dependent", BaseRefName: "feat/base"},
+				{Number: 30, HeadRefName: "feat/other", BaseRefName: "main"},
+			},
+			want: []int{10, 5, 30},
+		},
+		{
+			name: "dependency between later-listed roots takes precedence over number order",
+			pulls: []pullRequest{
+				{Number: 10, HeadRefName: "feat/root", BaseRefName: "main"},
+				{Number: 5, HeadRefName: "feat/dependent", BaseRefName: "feat/later"},
+				{Number: 20, HeadRefName: "feat/later", BaseRefName: "main"},
+			},
+			want: []int{10, 20, 5},
+		},
+		{
+			name: "multiple dependents sorted among ready pull requests",
+			pulls: []pullRequest{
+				{Number: 10, HeadRefName: "feat/base", BaseRefName: "main"},
+				{Number: 5, HeadRefName: "feat/low", BaseRefName: "feat/base"},
+				{Number: 20, HeadRefName: "feat/high", BaseRefName: "feat/base"},
+				{Number: 30, HeadRefName: "feat/other", BaseRefName: "main"},
+			},
+			want: []int{10, 5, 20, 30},
+		},
+		{
+			name: "roots listed in descending number still sort by number",
+			pulls: []pullRequest{
+				{Number: 30, HeadRefName: "feat/later", BaseRefName: "main"},
+				{Number: 10, HeadRefName: "feat/earlier", BaseRefName: "main"},
+			},
+			want: []int{10, 30},
+		},
+		{
+			name: "self-based pull request is not its own dependency",
+			pulls: []pullRequest{
+				{Number: 10, HeadRefName: "feat/self", BaseRefName: "feat/self"},
+				{Number: 20, HeadRefName: "feat/other", BaseRefName: "main"},
+			},
+			want: []int{10, 20},
+		},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			ordered := orderPullRequests(test.pulls)
+			got := make([]int, len(ordered))
+			for index, pull := range ordered {
+				got[index] = pull.Number
+			}
+			if !slices.Equal(got, test.want) {
+				t.Fatalf("order = %v, want %v", got, test.want)
+			}
+		})
+	}
+}
+
+func TestUpdatePullRequestFailuresReportAndReturnFalse(t *testing.T) {
+	tests := []struct {
+		name       string
+		err        error
+		wantStdout string
+		wantStderr string
+	}{
+		{
+			name:       "conflict",
+			err:        &proc.Error{Stderr: "cannot update PR branch due to conflicts\n", ExitCode: 1},
+			wantStdout: "PR #10 conflict\n",
+			wantStderr: "update-prs: PR #10 cannot be updated due to conflicts\n",
+		},
+		{
+			name:       "failure stderr gets a trailing newline",
+			err:        &proc.Error{Stderr: "rate limited", ExitCode: 1},
+			wantStdout: "PR #10 failed\n",
+			wantStderr: "rate limited\nupdate-prs: PR #10 update failed: rate limited\n",
+		},
+		{
+			name:       "plain failure without captured stderr",
+			err:        errors.New("plain failure"),
+			wantStdout: "PR #10 failed\n",
+			wantStderr: "update-prs: PR #10 update failed: plain failure\n",
+		},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			runner := gh.RunnerFunc(func(_ context.Context, args ...string) (string, error) {
+				if !slices.Equal(args, []string{"pr", "update-branch", "10"}) {
+					t.Fatalf("unexpected gh call: %s", strings.Join(args, " "))
+				}
+				return "", test.err
+			})
+			var stdout, stderr bytes.Buffer
+			if updatePullRequest(context.Background(), Deps{GH: runner}, 10, &stdout, &stderr) {
+				t.Fatal("updatePullRequest = true, want false")
+			}
+			if stdout.String() != test.wantStdout {
+				t.Fatalf("stdout = %q, want %q", stdout.String(), test.wantStdout)
+			}
+			if stderr.String() != test.wantStderr {
+				t.Fatalf("stderr = %q, want %q", stderr.String(), test.wantStderr)
+			}
+		})
+	}
+}
