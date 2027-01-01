@@ -167,13 +167,9 @@ func piRefusesHeaderEnvName(ctx *PolicyContext, provider, name string) (Decision
 	if systemVariableName(name) {
 		return refuse(ReasonCredentialConflict), true
 	}
-	// The provider's own conventional key name beside its apiKey is the one
-	// credential pi derives from the entry itself; a header named api-key
-	// without an apiKey keeps the name.
-	if name == readback.DerivedEnvVarName(provider) &&
-		lookupMember(ctx.Document, piUnitProviderKey, provider, keyAPIKey) != nil {
-		return refuse(ReasonCredentialConflict), true
-	}
+	// A provider's conventional key name beside an apiKey, its own or another's,
+	// is the one credential pi derives from that entry itself; a header named
+	// api-key without an apiKey keeps the name.
 	for _, id := range piProviderIDs(ctx.Document) {
 		if name == readback.DerivedEnvVarName(id) &&
 			lookupMember(ctx.Document, piUnitProviderKey, id, keyAPIKey) != nil {
