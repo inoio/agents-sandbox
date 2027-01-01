@@ -2,6 +2,7 @@ package ciguards
 
 import (
 	"context"
+	"os"
 	"path/filepath"
 	"regexp"
 	"slices"
@@ -381,16 +382,27 @@ func changesPipes(changesBlock string) []string {
 }
 
 func (c *checker) checkWorkflowTimeouts() {
-	files, err := filepath.Glob(c.path(".github/workflows/*.yml"))
+	workflowsDir := c.path(".github/workflows")
+	entries, err := os.ReadDir(workflowsDir)
 	if err != nil {
+		c.reportf("cannot list .github/workflows: %v", err)
 		return
 	}
-	for _, file := range files {
+	for _, entry := range entries {
+		if !strings.HasSuffix(entry.Name(), ".yml") {
+			continue
+		}
+		file := filepath.Join(workflowsDir, entry.Name())
 		if !isRegularFile(file) {
 			continue
 		}
-		for _, job := range workflowMissingTimeouts(readText(file)) {
-			c.reportf("%s: '%s' is missing a job-level timeout-minutes", filepath.Base(file), job)
+		data, readErr := os.ReadFile(file)
+		if readErr != nil {
+			c.reportf("%s: cannot read workflow file: %v", entry.Name(), readErr)
+			continue
+		}
+		for _, job := range workflowMissingTimeouts(string(data)) {
+			c.reportf("%s: '%s' is missing a job-level timeout-minutes", entry.Name(), job)
 		}
 	}
 }
@@ -563,19 +575,25 @@ func (c *checker) checkNightlyMSB() {
 		c.report("msb.yml: no longer holds packages: write (the nightly is the only writer of the msb build cache)")
 	}
 	if !containsTrimmedLine(path, "fail-fast: false") {
-		c.report("msb.yml: the suite matrix is missing fail-fast: false (one suite's failure must not cancel the other)")
+		c.report(
+			"msb.yml: the suite matrix is missing fail-fast: false (one suite's failure must not cancel the other)",
+		)
 	}
 	if !containsTrimmedLine(
 		path,
 		`suite: ${{ fromJSON(inputs.suite == 'smoke' && '["smoke"]' || inputs.suite == 'journeys' && '["journeys"]' || '["smoke","journeys"]') }}`,
 	) {
-		c.report("msb.yml: the suite matrix does not pin the fromJSON fan-out (the schedule has no inputs and must run both suites)")
+		c.report(
+			"msb.yml: the suite matrix does not pin the fromJSON fan-out (the schedule has no inputs and must run both suites)",
+		)
 	}
 	if !containsTrimmedLine(path, "suite: ${{ matrix.suite }}") {
 		c.report("msb.yml: does not forward the matrix suite (suite: ${{ matrix.suite }} is missing)")
 	}
 	if !containsTrimmedLine(path, "cache-write: ${{ matrix.suite == 'smoke' }}") {
-		c.report("msb.yml: does not export the msb build cache from exactly one suite (cache-write: ${{ matrix.suite == 'smoke' }} is missing)")
+		c.report(
+			"msb.yml: does not export the msb build cache from exactly one suite (cache-write: ${{ matrix.suite == 'smoke' }} is missing)",
+		)
 	}
 }
 
@@ -597,10 +615,14 @@ func (c *checker) checkPullRequestMSB() {
 	c.checkMSBPRGating(content)
 	c.checkMSBPRScope(content)
 	if !containsTrimmedLine(path, "fail-fast: false") {
-		c.report("msb-pr.yml: the suite matrix is missing fail-fast: false (one suite's failure must not cancel the other)")
+		c.report(
+			"msb-pr.yml: the suite matrix is missing fail-fast: false (one suite's failure must not cancel the other)",
+		)
 	}
 	if !containsTrimmedLine(path, "suite: [smoke, journeys]") {
-		c.report("msb-pr.yml: the suite matrix does not pin the [smoke, journeys] fan-out (both suites must run as parallel jobs)")
+		c.report(
+			"msb-pr.yml: the suite matrix does not pin the [smoke, journeys] fan-out (both suites must run as parallel jobs)",
+		)
 	}
 	if !containsTrimmedLine(path, "suite: ${{ matrix.suite }}") {
 		c.report("msb-pr.yml: does not forward the matrix suite (suite: ${{ matrix.suite }} is missing)")

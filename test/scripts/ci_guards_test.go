@@ -375,6 +375,17 @@ func TestCIGuards(t *testing.T) {
 		ciGuardsExpect(t, f.root, 1, "pages.yml: 'build' is missing a job-level timeout-minutes")
 	})
 
+	t.Run("a workflow job missing timeout-minutes under a bracketed checkout path", func(t *testing.T) {
+		t.Parallel()
+		root := filepath.Join(t.TempDir(), "repo[1]")
+		if err := os.MkdirAll(root, 0o750); err != nil {
+			t.Fatalf("create bracketed root: %v", err)
+		}
+		f := newCIGuardsFixtureAt(t, root)
+		f.write(".github/workflows/pages.yml", ciGuardsUntimedWorkflowContent)
+		ciGuardsExpect(t, f.root, 1, "pages.yml: 'build' is missing a job-level timeout-minutes")
+	})
+
 	t.Run("a column-zero comment inside a job does not end the jobs section", func(t *testing.T) {
 		t.Parallel()
 		f := newCIGuardsFixture(t)
@@ -1079,7 +1090,11 @@ func TestCIGuards(t *testing.T) {
 			filepath.Join(root, "cmd", "devtool", "ci_guards.go"),
 		}
 		for _, path := range sources {
-			source := readText(t, path)
+			data, err := os.ReadFile(path)
+			if err != nil {
+				t.Fatalf("read %s: %v", path, err)
+			}
+			source := string(data)
 			for _, forbidden := range []string{`"os/exec"`, "exec.Command"} {
 				if strings.Contains(source, forbidden) {
 					t.Errorf(
@@ -1281,7 +1296,13 @@ type ciGuardsFixture struct {
 // newCIGuardsFixture writes the canonical fixture files into a fresh temp root.
 func newCIGuardsFixture(t *testing.T) *ciGuardsFixture {
 	t.Helper()
-	f := &ciGuardsFixture{t: t, root: t.TempDir()}
+	return newCIGuardsFixtureAt(t, t.TempDir())
+}
+
+// newCIGuardsFixtureAt writes the canonical fixture files into root.
+func newCIGuardsFixtureAt(t *testing.T, root string) *ciGuardsFixture {
+	t.Helper()
+	f := &ciGuardsFixture{t: t, root: root}
 	f.write(".github/workflows/ci.yml", ciGuardsCIContent)
 	f.write("internal/devtool/classify/rules.go", ciGuardsRulesContent)
 	f.write("internal/devtool/classify/classify.go", ciGuardsClassifyGoContent)
