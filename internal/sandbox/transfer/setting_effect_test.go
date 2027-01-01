@@ -28,6 +28,7 @@ var refusingRows = map[string][]string{
 		"env.ANTHROPIC_CUSTOM_HEADERS",
 		"apiKeyHelper|awsAuthRefresh|awsCredentialExport|gcpAuthRefresh|otelHeadersHelper|" +
 			"customHeadersHelper|proxyAuthHelper",
+		"mcpServers",
 		"mcpServers.*.headersHelper",
 		"extraKnownMarketplaces|additionalMarketplaces.*.source.headersHelper",
 		"extraKnownMarketplaces|additionalMarketplaces.*.source.plugins.headersHelper",
