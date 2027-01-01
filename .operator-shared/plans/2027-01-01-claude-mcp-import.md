@@ -88,7 +88,7 @@ accepts only HTTP/SSE servers without `${VAR}`.
    line.)
 2. **Launcher `mcp.json`.** Scope merge, write into `~/.claude.json`, base and removal, no mirroring; usable by hand,
    with docs. Tests: unit tests of the merge (foreign keys, numbers, replace, remove, invalid file, no change no write),
-   a flow test of provisioning, and one `msb` check that `claude mcp list` shows a server.
+   a flow test of provisioning, and one `msb` check that `claude mcp list` shows a server. (Built on this branch.)
 3. **Host import without header credentials.** Projection, policy rows, summary, managed `mcp.json`, menu offer and
    hash; replaces the message of step 1. Servers needing a secret are left out. Start by confirming that a projected
    document can join the claude-code walk and summary without becoming a `ConfigUnit` file; if it cannot, it gets its
@@ -123,3 +123,20 @@ switch.
   withheld.
 - The not-imported report's footer yields to a line's own advice ("unless its line already says how").
 - An import that returns an error reports no state-file note.
+
+## Decisions (review of step 2, 2027-01-01)
+
+- A launcher `mcp.json` that exists but cannot be read or decoded holds the table's merge and its base off for that
+  run; only a run whose every present launcher file was read removes or replaces. An invalid file never drops servers
+  the launcher wrote before.
+- One apply code path serves Provision and Materialize over the shared `mainConfigStore` (as the main config does),
+  and a state default's base path is derived once, when the defaults are resolved.
+
+## Decisions (adversarial review of step 2, 2027-01-01)
+
+- The launcher table reads through `projectguard.ReadFile`, so a project-scope `mcp.json` changed since the approval
+  holds the merge off like an unreadable one.
+- The owned table's base is part of the bind-mount checks, as the main config's base is: it is resolved with the
+  other provisioning paths, and a state file or its base at or beneath a mount is left untouched.
+- A launcher file with input trailing its first JSON value, or empty or whitespace-only, is invalid like an
+  undecodable one; a state file with trailing input is left alone; an empty state file is `{}`.

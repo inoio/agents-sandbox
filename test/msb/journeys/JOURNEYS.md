@@ -1047,6 +1047,8 @@ Scenario: mcp-oauth-login
   When the harness checks the MCP connection when startup is lazy
   # check
   And the harness calls the MCP server with the sign-in's token
+  # check
+  And claude mcp list shows the launcher's MCP server, only on claude-code
   When the user quits the harness and the launcher exits 0
 ```
 
