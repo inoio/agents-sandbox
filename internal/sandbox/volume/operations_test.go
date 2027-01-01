@@ -1374,6 +1374,85 @@ func TestPlanReplacementChoosesRetainedReplacementOrFresh(t *testing.T) {
 	}
 }
 
+// TestAcquireSourceVolumeLeaseReleasesLockOnFailures pins that a read-state,
+// empty-source, or replanning failure releases the source volume lock before
+// returning the error.
+func TestAcquireSourceVolumeLeaseReleasesLockOnFailures(t *testing.T) {
+	key := state.Key{Slug: "lease-failures", Agent: "opencode"}
+	ui := &termiotest.Mock{}
+	readErr := errors.New("state read failed")
+	planErr := errors.New("lookup failed")
+	cases := []struct {
+		name      string
+		readState func() (*state.HomeState, error)
+		client    *msbtest.MockMsbClient
+		reuse     bool
+		wantErr   error
+	}{
+		{
+			name: "read state fails",
+			readState: func() (*state.HomeState, error) {
+				return nil, readErr
+			},
+			client:  &msbtest.MockMsbClient{},
+			wantErr: readErr,
+		},
+		{
+			name: "refreshed source is empty",
+			readState: func() (*state.HomeState, error) {
+				return &state.HomeState{}, nil
+			},
+			client: &msbtest.MockMsbClient{},
+		},
+		{
+			name: "replanning fails",
+			readState: func() (*state.HomeState, error) {
+				return &state.HomeState{
+					HomeVolume:          "old-vol",
+					RetainedHomeVolumes: []string{"retained-vol"},
+				}, nil
+			},
+			client: func() *msbtest.MockMsbClient {
+				mock := &msbtest.MockMsbClient{}
+				mock.GetVolumeFn = func(context.Context, string) (msb.VolumeHandle, error) {
+					return nil, planErr
+				}
+				return mock
+			}(),
+			reuse:   true,
+			wantErr: planErr,
+		},
+	}
+	original := acquireVolumeWriteLock
+	t.Cleanup(func() { acquireVolumeWriteLock = original })
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			released := false
+			acquireVolumeWriteLock = func(
+				_ context.Context, _ state.Key, _ string, _ func(),
+			) (func(), error) {
+				return func() { released = true }, nil
+			}
+			lease, err := acquireSourceVolumeLease(
+				context.Background(), tc.client, key, "", "old-vol", tc.readState, tc.reuse, ui,
+			)
+			if tc.wantErr == nil {
+				if err == nil || !strings.Contains(err.Error(), "no volume to operate") {
+					t.Fatalf("acquireSourceVolumeLease error = %v, want no-volume error", err)
+				}
+			} else if !errors.Is(err, tc.wantErr) {
+				t.Fatalf("acquireSourceVolumeLease error = %v, want %v", err, tc.wantErr)
+			}
+			if lease.release != nil {
+				t.Error("acquireSourceVolumeLease returned a lease on failure")
+			}
+			if !released {
+				t.Error("acquireSourceVolumeLease did not release the source volume lock")
+			}
+		})
+	}
+}
+
 // TestLoginShellProbeTimeout pins the probe's bound to a short value in the
 // same range as the other bounded guest probes (containerProbeTimeout,
 // diskProbeTimeout), so a changed constant is caught explicitly.
