@@ -205,6 +205,91 @@ func TestPiSeedModelsProblemPinsTheManagedProviders(t *testing.T) {
 	}
 }
 
+// TestPiSeedMCPProblemPinsTheManagedServers walks piSeedMCPProblem over the
+// managed MCP servers the journey cares about: the imported remote server as
+// written, and every stray schema link, stdio server, or program it must
+// refuse.
+func TestPiSeedMCPProblemPinsTheManagedServers(t *testing.T) {
+	t.Parallel()
+	valid := map[string]any{
+		"mcpServers": map[string]any{
+			"docs": map[string]any{"type": "http", "url": piSeedMCPURL, "enabled": false},
+		},
+	}
+	for name, test := range map[string]struct {
+		managed string
+		fails   bool
+		message string
+	}{
+		"the imported remote server": {managed: mustJSON(valid)},
+		"the remote server's URL spelled otherwise": {fails: true, managed: mustJSON(map[string]any{
+			"mcpServers": map[string]any{
+				"docs": map[string]any{"url": "https://other.example/mcp", "enabled": false},
+			},
+		})},
+		"the remote server enabled": {fails: true, managed: mustJSON(map[string]any{
+			"mcpServers": map[string]any{
+				"docs": map[string]any{"url": piSeedMCPURL, "enabled": true},
+			},
+		})},
+		"the remote server's enabled flag left out": {fails: true, managed: mustJSON(map[string]any{
+			"mcpServers": map[string]any{
+				"docs": map[string]any{"url": piSeedMCPURL},
+			},
+		})},
+		"the stdio server left in": {
+			fails: true, message: "the managed MCP servers keep the stdio server",
+			managed: mustJSON(map[string]any{
+				"mcpServers": map[string]any{
+					"docs":  map[string]any{"url": piSeedMCPURL, "enabled": false},
+					"local": map[string]any{"enabled": false},
+				},
+			}),
+		},
+		"the stdio program left in": {fails: true, managed: mustJSON(map[string]any{
+			"mcpServers": map[string]any{
+				"docs":  map[string]any{"url": piSeedMCPURL, "enabled": false},
+				"docs2": map[string]any{"command": "npx"},
+			},
+		})},
+		"the schema link": {fails: true, managed: mustJSON(map[string]any{
+			"$schema": "https://pi.dev/schemas/mcp.schema.json",
+			"mcpServers": map[string]any{
+				"docs": map[string]any{"url": piSeedMCPURL, "enabled": false},
+			},
+		})},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			err := piSeedMCPProblem(test.managed)
+			if (err != nil) != test.fails {
+				t.Errorf("problem = %v, want one: %v", err, test.fails)
+			}
+			if test.message != "" && (err == nil || !strings.Contains(err.Error(), test.message)) {
+				t.Errorf("problem = %v, want it to name %q", err, test.message)
+			}
+		})
+	}
+}
+
+// TestPiSeedMCPProblemNamesItsDecodeAndServerFailures pins the two failures
+// the managed-MCP check reports itself: a document it cannot decode, with the
+// cause wrapped, and a document without a servers table.
+func TestPiSeedMCPProblemNamesItsDecodeAndServerFailures(t *testing.T) {
+	t.Parallel()
+	err := piSeedMCPProblem("not-json")
+	if err == nil || !strings.HasPrefix(err.Error(), "decode the managed settings") {
+		t.Errorf("decode error = %v, want the decode failure the managed MCP carries", err)
+	}
+	if errors.Unwrap(err) == nil {
+		t.Errorf("decode error = %v, want the decoded cause underneath", err)
+	}
+	err = piSeedMCPProblem(`{}`)
+	if err == nil || !strings.Contains(err.Error(), "want the imported MCP servers") {
+		t.Errorf("servers error = %v, want the missing servers named", err)
+	}
+}
+
 // TestPiSeedModelsProblemNamesItsDecodeAndProviderFailures pins the two
 // failures the managed-providers check reports itself: a document it cannot
 // decode, with the cause wrapped, and a document without a providers table.

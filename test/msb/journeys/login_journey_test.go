@@ -18,14 +18,19 @@ func TestMCPPersistenceWindowStartsAfterStopAndBeforeRelaunch(t *testing.T) {
 	launch := indexOf(StepLaunch(runCommand).Name)
 	restarted := indexOf(StepAssertVMRestarted().Name)
 	assertToken := indexOf(StepAssertMCPCalledWithToken().Name)
-	if stop >= reset || reset >= launch || launch >= restarted || restarted >= assertToken {
+	claudeList := indexOf(OnlyOn(claudeCodeAgentName, StepAssertClaudeMCPListShowsServer()).Name)
+	quit := indexOf(StepQuitToExit().Name)
+	if stop >= reset || reset >= launch || launch >= restarted || restarted >= assertToken ||
+		assertToken >= claudeList || claudeList >= quit {
 		t.Fatalf(
-			"step order: stop=%d reset=%d launch=%d restarted=%d token=%d",
+			"step order: stop=%d reset=%d launch=%d restarted=%d token=%d claude-list=%d quit=%d",
 			stop,
 			reset,
 			launch,
 			restarted,
 			assertToken,
+			claudeList,
+			quit,
 		)
 	}
 }

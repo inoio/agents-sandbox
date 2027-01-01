@@ -51,9 +51,9 @@ func TestConfigUnitOfStopsForAnAgentWithoutAUnit(t *testing.T) {
 }
 
 // TestPiPolicyAndProfileSupportTheSameFiles pins that the pi policy and the
-// profile read one file set: every file the policy copies is one the profile's
-// merged config supersedes, and the files pi reads beside settings.json that
-// name no providers are outside the unit.
+// profile read one file set: every file the policy copies is one the profile
+// declares in its unit, and the login store and files the profile names outside
+// the unit stay outside it.
 func TestPiPolicyAndProfileSupportTheSameFiles(t *testing.T) {
 	t.Parallel()
 	profile, ok := agent.Lookup("pi")
@@ -68,10 +68,8 @@ func TestPiPolicyAndProfileSupportTheSameFiles(t *testing.T) {
 		require.True(t, policy.UnitMember(home), home)
 	}
 	require.True(t, policy.FileSupported(unit.ManagedPath()))
-	// models.json is a unit member for its providers; mcp.json and the login
-	// store stay outside the unit, and so does one the profile names outside
-	// it.
-	for _, name := range []string{"mcp.json", "auth.json", "keybindings.json"} {
+	// The login store and keybindings stay outside the unit.
+	for _, name := range []string{"auth.json", "keybindings.json"} {
 		require.False(t, policy.FileSupported(path.Join(unit.Dir, name)), name)
 		require.False(t, policy.UnitMember(path.Join(unit.Dir, name)), name)
 	}

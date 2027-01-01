@@ -676,9 +676,9 @@ var piProjectTrustEffect = map[string]settingEffect{
 var piUnit = sync.OnceValue(func() agent.ConfigUnit { return configUnitOf(piPolicyName) })
 
 // piPolicy is the reviewed strict-transfer policy for pi's
-// ~/.pi/agent/settings.json: the rows admit the host seed and remove pi's own
-// state from the unit. It implements only the host seed: no write-back policy
-// exists until pi's reviewed save lands.
+// ~/.pi/agent/{settings,models,mcp}.json: the rows admit the host seed and
+// remove pi's own state from the unit. It implements only the host seed: no
+// write-back policy exists until pi's reviewed save lands.
 type piPolicy struct{}
 
 func piTransferPolicy() TransferPolicy { return piPolicy{} }
@@ -691,8 +691,7 @@ func (piPolicy) FileSupported(filePath string) bool {
 	return piUnit().Reads(path.Base(filePath))
 }
 
-// UnitMember admits the same file: models.json and mcp.json join the unit when
-// their reviewed rows land.
+// UnitMember admits the same files: settings.json, models.json and mcp.json.
 func (piPolicy) UnitMember(filePath string) bool {
 	return piUnit().Reads(path.Base(filePath))
 }
@@ -880,9 +879,9 @@ var piRows = []policyRow{
 // value a row decision is called with.
 func (piPolicy) table() rowTable { return piTable }
 
-// piTable is pi's rows: the settings rows and the provider rows of its model
-// file.
+// piTable is pi's rows: the settings rows, the provider rows of its model file
+// and the server rows of its MCP file.
 var piTable = rowTable{
-	rows:     slices.Concat(piRows, piModelRows),
+	rows:     slices.Concat(piRows, piModelRows, piMCPRows),
 	receiver: opencode2Policy{catalogue: nil, providers: nil},
 }

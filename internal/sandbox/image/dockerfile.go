@@ -307,11 +307,26 @@ const (
 // dockerMarker and dockerComposeMarker are the comment lines a project
 // Dockerfile can place in its final stage. The first recognized one controls
 // where the thin docker copy/adopt block runs; the Compose marker additionally
-// requests the Compose capability.
+// requests the Compose capability. NodeMarker is the comment line that controls
+// where the pinned node tool tree is copied into the final stage; it follows the
+// same mechanics without a capability that config can turn off.
 const (
 	dockerMarker        = "# agents-sandbox:docker"
 	dockerComposeMarker = "# agents-sandbox:docker-compose"
 )
+
+// markerKind reports whether line, ignoring surrounding whitespace, is a
+// recognized injection marker (Docker, Compose, or node), returning the matched
+// marker. It is the single place the exact marker comparison lives, shared by
+// the diagnostic scan and scanFinalMarkers so the two cannot drift.
+func markerKind(line string) (string, bool) {
+	marker := strings.TrimSpace(line)
+	switch marker {
+	case dockerMarker, dockerComposeMarker, NodeMarker:
+		return marker, true
+	}
+	return "", false
+}
 
 // DockerfileDiagnostics is the classified result for one project Dockerfile:
 // the effective capabilities, their sources, and the capability lines, resolver
@@ -338,15 +353,15 @@ func DiagnoseDockerfile(project []byte, setting options.DockerSetting) Dockerfil
 // injection marker but is not an exact recognized marker: a comment naming the
 // sandbox namespace and docker/dind. The "dind" token also catches the removed
 // legacy marker, so a stale "# agents-sandbox:dind" warns instead of being
-// silently ignored. Compose-marker lines are left to nearMissDockerComposeMarker
-// so a Compose case variant does not produce a second, wrong advice message.
+// silently ignored. Compose- and node-marker lines are left to their own kinds
+// so a case variant does not produce a second, wrong advice message.
 // Exact match enables (case-sensitive); lenient detection warns
 // (case-insensitive), so a case variant is still surfaced.
 func nearMissDockerMarker(line string) bool {
 	if !strings.HasPrefix(line, "#") {
 		return false
 	}
-	if _, ok := dockerMarkerKind(line); ok {
+	if _, ok := markerKind(line); ok {
 		return false
 	}
 	lower := strings.ToLower(line)
@@ -386,48 +401,54 @@ func EmitProjectDockerfileDiagnostics(ui termio.Logger, project []byte, setting 
 	EmitDockerfileDiagnostics(ui, DiagnoseDockerfile(project, setting))
 }
 
-// dockerMarkerKind reports whether line, ignoring surrounding whitespace, is a
-// recognized injection marker (Docker or Compose), returning the matched
-// marker. It is the single place the exact marker comparison lives, shared by
-// the diagnostic scan and finalStageMarkers so the two cannot drift.
-func dockerMarkerKind(line string) (string, bool) {
-	marker := strings.TrimSpace(line)
-	if marker == dockerMarker || marker == dockerComposeMarker {
-		return marker, true
-	}
-	return "", false
+// finalMarkers is the recognized marker content of the final-stage body: the
+// position in the body's lines of the first docker/compose marker (the block
+// the injector places, -1 when none) and of the first node marker, with which
+// kinds the stage carries.
+type finalMarkers struct {
+	dockerAt   int
+	nodeAt     int
+	hasDocker  bool
+	hasCompose bool
+	hasNode    bool
 }
 
-// finalStageMarkers scans the top-level lines at or after bodyStart and returns
-// the index in the final-stage body's lines of the first recognized marker, or
-// -1, together with which recognized marker kinds the final stage carries.
-// Heredoc bodies are skipped, so marker text copied into a file is not read as
-// a marker. It reads the one shared walk's top-level indices instead of
-// re-lexing the body, translating the marker's file index into the body's line
-// space (body line i is file line bodyStart+i).
-func finalStageMarkers(lines [][]byte, topLevelLines []int, bodyStart int) (int, bool, bool) {
-	firstAt := -1
-	hasDocker := false
-	hasCompose := false
+// scanFinalMarkers scans the top-level lines at or after bodyStart and returns
+// the positions above. Heredoc bodies are skipped, so marker text copied into a
+// file is not read as a marker. It reads the one shared walk's top-level
+// indices instead of re-lexing the body, translating each marker's file index
+// into the body's line space (body line i is file line bodyStart+i).
+func scanFinalMarkers(lines [][]byte, topLevelLines []int, bodyStart int) finalMarkers {
+	found := finalMarkers{
+		dockerAt: -1, nodeAt: -1, hasDocker: false, hasCompose: false, hasNode: false,
+	}
 	for _, i := range topLevelLines {
 		if i < bodyStart {
 			continue
 		}
-		marker, ok := dockerMarkerKind(lineText(lines[i]))
+		marker, ok := markerKind(lineText(lines[i]))
 		if !ok {
 			continue
 		}
-		if firstAt < 0 {
-			firstAt = i - bodyStart
-		}
 		switch marker {
 		case dockerMarker:
-			hasDocker = true
+			if found.dockerAt < 0 {
+				found.dockerAt = i - bodyStart
+			}
+			found.hasDocker = true
 		case dockerComposeMarker:
-			hasCompose = true
+			if found.dockerAt < 0 {
+				found.dockerAt = i - bodyStart
+			}
+			found.hasCompose = true
+		case NodeMarker:
+			if found.nodeAt < 0 {
+				found.nodeAt = i - bodyStart
+			}
+			found.hasNode = true
 		}
 	}
-	return firstAt, hasDocker, hasCompose
+	return found
 }
 
 // RenderDockerfile composes the per-project runner Dockerfile from a project
@@ -512,8 +533,14 @@ ENV SSL_CERT_FILE=/etc/ssl/certs/ca-certificates.crt \
 // nodeStage renders the Node.js tool stage on the tool base. It installs Node
 // into toolDir unconditionally: the fixed tool base never carries node, and a
 // base-provided node is handled by the runner's PATH precedence and recorded by
-// adoption. The pinned version is the ARG default so a bump changes the rendered
-// content and invalidates this stage.
+// adoption. The tarball provides node, npm, and npx; the stage links nodejs to
+// node beside them, so the tree also offers the nodejs name the host import
+// lists as a Node program. It is emitted when the agent needs node, or when the
+// project's final stage asks for it with the NodeMarker, and is never part of
+// the runner's lineage: the runner copies the tree from it only through the
+// agent tool tree, or at the marker through nodeMergeBlock. The pinned version
+// is the ARG default so a bump changes the rendered content and invalidates this
+// stage.
 func nodeStage() string {
 	return fmt.Sprintf(`FROM %s AS %s
 USER root
@@ -525,9 +552,10 @@ RUN mkdir -p %s && \
       *) echo "error: unsupported architecture: $(uname -m)" >&2; exit 1 ;; \
     esac; \
     curl -fsSL "https://nodejs.org/dist/${NODE_VERSION}/node-${NODE_VERSION}-linux-${NODE_ARCH}.tar.gz" \
-      | tar -xz -C %s --strip-components=1
+      | tar -xz -C %s --strip-components=1 && \
+    ln -s node %s/nodejs
 ENV PATH="%s:${PATH}"
-`, toolbaseStageAlias, nodeStageAlias, nodeVersion, toolDir, toolDir, toolBin)
+`, toolbaseStageAlias, nodeStageAlias, nodeVersion, toolDir, toolDir, toolBin, toolBin)
 }
 
 // agentStage renders the agent tool stage on parentAlias (the node stage when
@@ -787,18 +815,30 @@ RUN set -e; for d in %s; do \
 		guest.HelperPath, guest.HelperPath)
 }
 
-// injectDockerBlock replaces the first top-level docker marker line in the
-// final-stage body with the thin docker copy/adopt block, or leaves the body
-// untouched when there is no marker. markerAt is that marker's index in
-// bodyLines (see parsedProjectDockerfile), or -1 when none. A marker inside a
-// heredoc body is never markerAt and is left untouched. It reports whether the
-// block was injected at a marker.
-func injectDockerBlock(bodyLines [][]byte, markerAt int, docker, compose bool) (string, bool) {
-	if !docker || markerAt < 0 {
-		return string(bytes.Join(bodyLines, nil)), false
+// injectMarkerBlock replaces the marker line at index in bodyLines with block
+// when want, and otherwise leaves the bodyLines untouched. index is that
+// marker's position in bodyLines (see finalMarkers), or -1 when none; a marker
+// inside a heredoc body is never index and is left untouched. It reports
+// whether the block was injected at a marker.
+func injectMarkerBlock(bodyLines [][]byte, index int, block string, want bool) ([][]byte, bool) {
+	if !want || index < 0 {
+		return bodyLines, false
 	}
-	block := dockerMergeBlock(compose)
-	return string(bytes.Join(bodyLines[:markerAt], nil)) + block + string(bytes.Join(bodyLines[markerAt+1:], nil)), true
+	// Appended, so no length or capacity hint: only the elements' order matters,
+	// and a spliced copy grows as it fills.
+	var spliced [][]byte
+	spliced = append(spliced, bodyLines[:index]...)
+	spliced = append(spliced, []byte(block))
+	spliced = append(spliced, bodyLines[index+1:]...)
+	return spliced, true
+}
+
+// nodeMergeBlock copies the pinned node tool tree (node, npm, npx, and nodejs)
+// from the node stage into the final stage at the marker's place. It is the same
+// root copy the agent tool tree uses; the runner's PATH already exposes toolBin,
+// so steps after the marker see node, npm, npx, and nodejs.
+func nodeMergeBlock() string {
+	return fmt.Sprintf("COPY --from=%s %s %s\n", nodeStageAlias, toolDir, toolDir)
 }
 
 // dockerMergeBlock installs the protected guest helper, copies the docker tool

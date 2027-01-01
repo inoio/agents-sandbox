@@ -195,6 +195,9 @@ func runRootPreflight(
 			return refuseErr
 		}
 	}
+	if socketErr := refuseLongSocketPath(cmd); socketErr != nil {
+		return socketErr
+	}
 	if gateErr := gateProjectConfig(cmd, ui, identity, projectPaths); gateErr != nil {
 		return gateErr
 	}
@@ -305,6 +308,18 @@ func ensureWorkspaceBind(
 }
 
 var prepareMSBRuntime = msbruntime.PrepareRuntime
+
+var checkRuntimeSocketPath = msbruntime.CheckSocketPathLength
+
+// refuseLongSocketPath fails a command that would create a sandbox when none can
+// start, before it asks anything. Dry runs create no sandbox and stay usable, as
+// do the other commands.
+func refuseLongSocketPath(cmd *cobra.Command) error {
+	if !commandRefreshesImageCache(cmd) || runoptions.ResolveMode(cmd).SkipsVM() {
+		return nil
+	}
+	return checkRuntimeSocketPath()
+}
 
 // applyPreviewHome is the preview path's home redirection, a seam so a test can
 // drive its error branch.

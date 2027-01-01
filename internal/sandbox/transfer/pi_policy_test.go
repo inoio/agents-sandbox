@@ -14,6 +14,7 @@ import (
 const (
 	piSettingsPath = ".pi/agent/settings.json"
 	piModelsPath   = ".pi/agent/models.json"
+	piMCPPath      = ".pi/agent/mcp.json"
 
 	// piSeedTokenProviderID is a token-shaped provider value the reviewed
 	// selector and note tests must keep out of every printed warning.
@@ -44,8 +45,8 @@ func piRefusalTexts(result TransferResult) []string {
 }
 
 // TestPiPolicyIsRegisteredForItsUnit pins the pi registration: the policy reads
-// its settings file and, since the providers arrive, its models file beside it,
-// and reads no file pi keeps outside the unit.
+// its settings, provider and MCP files together, and reads no file pi keeps
+// outside the unit.
 func TestPiPolicyIsRegisteredForItsUnit(t *testing.T) {
 	t.Parallel()
 	policy, ok := PolicyFor(piPolicyName)
@@ -57,7 +58,8 @@ func TestPiPolicyIsRegisteredForItsUnit(t *testing.T) {
 	require.True(t, policy.UnitMember(piSettingsPath))
 	require.True(t, policy.FileSupported(piModelsPath))
 	require.True(t, policy.UnitMember(piModelsPath))
-	require.False(t, policy.UnitMember(".pi/agent/mcp.json"))
+	require.True(t, policy.FileSupported(piMCPPath))
+	require.True(t, policy.UnitMember(piMCPPath))
 	require.False(t, policy.UnitMember(".pi/agent/auth.json"))
 	require.False(t, policy.UnitMember(".pi/agent/keybindings.json"))
 }

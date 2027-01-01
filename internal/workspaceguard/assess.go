@@ -154,7 +154,7 @@ func addLauncherDirectories(
 	addAbsolute(dataDir, "launcher data directory")
 	addAbsolute(stateDir, "launcher state directory")
 	addAbsolute(cacheDir, "launcher cache directory")
-	addAbsolute(filepath.Join(dataDir, "msb"), "microsandbox runtime home")
+	addAbsolute(configpaths.MSBHome(), "microsandbox runtime home")
 	addXDGBase := func(dir, reason string) {
 		base := filepath.Dir(dir)
 		if !filepath.IsAbs(base) {

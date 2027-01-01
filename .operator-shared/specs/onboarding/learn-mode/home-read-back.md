@@ -87,7 +87,9 @@ name, so these files have their own walk in place of the provider walk above:
 - In a models file, `apiKey` and every `headers` table below a provider (models and override maps included) are
   classified, scoped to the nearest `baseUrl` above them. In `mcp.json`, a server's `headers` and `env` are scoped to
   its `url` host; a stdio server has none. `oauth.clientSecret` goes to a token endpoint that only fetched metadata
-  names, so it is never proposed and only refuses copies.
+  names, so it is never proposed and only refuses copies. A credential header's derived name carries the pair tag of
+  its exact (provider or server, header) pair (`DerivedPiHeaderEnvVarName`, `DerivedPiMCPHeaderEnvVarName`) so folding
+  names keep apart.
 - oh-my-pi's `models.yml` also gets every provider-walk credential at a path its own walk did not classify (a short
   `apiKey`, an entry's `env` table).
 - A literal header value is a credential unless the header is on a short plain list; an `env` entry follows the

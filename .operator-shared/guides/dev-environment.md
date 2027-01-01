@@ -110,7 +110,9 @@ filesystem for one.
   **project Dockerfile body** or `docker run` that reaches HTTPS still fails certificate verification
   and needs a derived CA-trusting base — see `docs/recipes/docker-ca-trust.md`.
 - The launcher's private runtime home is `~/.local/share/agents-sandbox/msb`
-  (`$XDG_DATA_HOME/agents-sandbox/msb`). microsandbox refuses a storage root that
+  (`$XDG_DATA_HOME/agents-sandbox/msb`), or the shortened `~/.asb/msb` when the
+  default path is too long for sandbox sockets and `XDG_DATA_HOME` is unset.
+  microsandbox refuses a storage root that
   has a group- or other-writable ancestor, and this VM runs with `umask 002`, so
   `~/.local/share` can be group-writable and the launcher then fails with
   `catalog ancestor ... permits path substitution`. Fix with
@@ -123,7 +125,8 @@ filesystem for one.
   default home and the `/opt/asb-reuse` suite roots alike. The suites are unaffected — they drive the
   built launcher, which links the pinned SDK — and so is the launcher's own home, which it opens
   through the SDK rather than the CLI. The launcher's commands are no substitute for reading those
-  other catalogs, though: they resolve the private home (`~/.local/share/agents-sandbox/msb`), so
+  other catalogs, though: they resolve the private home (`~/.local/share/agents-sandbox/msb`, or
+  `~/.asb/msb` when shortened), so
   `agents-sandbox sandbox list` reports the launcher's sandboxes, not the ones under `~/.microsandbox`
   or a suite root. The CLI does select a catalog, through `MSB_HOME` (not `XDG_DATA_HOME`):
   `MSB_HOME=<root>/smoke/data/agents-sandbox/msb msb sandbox list` reads a suite root's runtime home.
