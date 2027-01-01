@@ -78,14 +78,10 @@ var (
 
 // piModelTerm matches the model reference pi starts up with: the id or glob
 // shapes --models bears (exact ids, fuzzy matches, case-insensitive globs),
-// optionally behind a reviewed thinking suffix.
-var piModelTermPattern = regexp.MustCompile(
-	`^[A-Za-z0-9.?*~][A-Za-z0-9._~*/?-]{0,127}(:(off|minimal|low|medium|high|xhigh|max))?$`,
-)
-
-// piModelID matches a per-model settings key: the model id without a glob and
-// without a thinking suffix, which a key carries none.
-var piModelID = regexp.MustCompile(`^[A-Za-z0-9.~][A-Za-z0-9._~/-]{0,127}$`)
+// behind a thinking suffix when one stands there. The colon itself is part of
+// the ids, so the grammar is piProviderModelID's beside the glob characters,
+// and a suffix of one id adds no second form.
+var piModelTermPattern = regexp.MustCompile(`^[A-Za-z0-9.?*~][A-Za-z0-9._~*/:?-]{0,127}$`)
 
 // piModelGlob reports whether a term carries the glob characters pi's model
 // patterns resolve with (minimatch `*` and `?` case-insensitively,
@@ -100,7 +96,7 @@ func piModelGlob(term string) bool {
 // Whether the provider behind it is reviewed decides the piModelThinking
 // rows, so the setting follows the providers import.
 func piReviewModelKey(key string) bool {
-	return piModelID.MatchString(key) && !piTokenShapedModel(key)
+	return piProviderModelID.MatchString(key) && !piTokenShapedModel(key)
 }
 
 // piModelThinkingDecision judges a per-model thinking-level key by the value

@@ -137,6 +137,10 @@ func TestPiSeedAdmitsTheSettingsItReviews(t *testing.T) {
 			content: `{"defaultModel":"anthropic/claude-opus-4-6:high",` +
 				`"enabledModels":["anthropic/claude-haiku-4-5:low"]}`,
 		},
+		"model ids behind colons": {
+			document: `{"defaultModel":"qwen3:8b","modelThinkingLevels":{"qwen3:8b":"high"}}`,
+			content:  `{"defaultModel":"qwen3:8b","modelThinkingLevels":{"qwen3:8b":"high"}}`,
+		},
 		"numbers at their reviewed lower bounds": {
 			document: `{"editorPaddingX":0,"autocompleteMaxVisible":3,"outputPad":0,"fullscreenWheelScrollLines":1,` +
 				`"httpIdleTimeoutMs":0,"branchSummary":{"reserveTokens":0},` +
@@ -343,7 +347,7 @@ func TestPiSeedRefusesTheHostSettingsThatRunOrLeak(t *testing.T) {
 			},
 		},
 		"model entries of the wrong shape": {
-			document: `{"enabledModels":["gpt-5:crazy"]}`,
+			document: `{"enabledModels":["corp/model@latest"]}`,
 			refusals: []string{"enabledModels: value-outside-domain"},
 		},
 		"a list entry without a provider segment": {
@@ -822,7 +826,9 @@ func TestPiPolicyHelpersJudgeTheValuesTheWalkMayHandThem(t *testing.T) {
 	}
 
 	require.True(t, piDropsEntries(entries()), "an empty tools list drops pi's tools")
-	require.False(t, piReviewModelKey("corp/stub:high"), "a thinking key carries no suffix")
+	require.True(t, piReviewModelKey("qwen3:8b"), "a colon id is one key pi reads per model")
+	require.True(t, piReviewModelKey("corp/qwen3:8b"), "a provider file's colon id names a key too")
+	require.False(t, piReviewModelKey("corp/model*"), "a thinking key carries no glob")
 	require.False(t, piReviewModelKey("a1b2c3d4e5f6a1b2c3d4e5f6a1b2c3d4"), "a token-shaped key is no model id")
 
 	require.Equal(t, undecided, piSkillsEffect(nil, wrongKind, nil))

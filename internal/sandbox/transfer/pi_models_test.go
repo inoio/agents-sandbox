@@ -632,6 +632,10 @@ func TestPiRowsRefuseWrongKindsAndBounds(t *testing.T) {
 			document: `{"providers":{"corp":{"models":7}}}`,
 			refusals: []string{"providers.corp.models: value-outside-domain"},
 		},
+		"a models table instead of a list": {
+			document: `{"providers":{"corp":{"models":{"id":"m"}}}}`,
+			refusals: []string{"providers.corp.models: value-outside-domain"},
+		},
 		"a wrong kind of model entry": {
 			document: `{"providers":{"corp":{"models":[5]}}}`,
 			refusals: []string{"providers.corp.models: value-outside-domain"},
@@ -644,8 +648,16 @@ func TestPiRowsRefuseWrongKindsAndBounds(t *testing.T) {
 			document: `{"providers":{"corp":{"models":[{"id":"m","input":7}]}}}`,
 			refusals: []string{"providers.corp.models.input: value-outside-domain"},
 		},
+		"a string input instead of a list": {
+			document: `{"providers":{"corp":{"models":[{"id":"m","input":"text"}]}}}`,
+			refusals: []string{"providers.corp.models.input: value-outside-domain"},
+		},
 		"an input modality pi does not take": {
 			document: `{"providers":{"corp":{"models":[{"id":"m","input":["audio"]}]}}}`,
+			refusals: []string{"providers.corp.models.input: value-outside-domain"},
+		},
+		"a nested input list": {
+			document: `{"providers":{"corp":{"models":[{"id":"m","input":[["text"]]}]}}}`,
 			refusals: []string{"providers.corp.models.input: value-outside-domain"},
 		},
 		"a wrong kind of authHeader": {
@@ -895,6 +907,20 @@ func TestPiSelectorsFollowTheProvidersTheUnitTakesOver(t *testing.T) {
 		},
 		"enabledModels entry": {
 			settings: `{"enabledModels":["corp/model"]}`, element: "corp/model",
+			path: []string{"enabledModels"},
+			with: allow(), without: unreviewed(),
+		},
+		"defaultModel of a colon id": {
+			settings: `{"defaultProvider":"corp","defaultModel":"qwen3:8b"}`, path: []string{"defaultModel"},
+			with: allow(), without: unreviewed(),
+		},
+		"modelThinkingLevels of a colon id": {
+			settings: `{"modelThinkingLevels":{"corp/qwen3:8b":"high"}}`,
+			path:     []string{"modelThinkingLevels", "corp/qwen3:8b"},
+			with:     allow(), without: unreviewed(),
+		},
+		"enabledModels entry of a colon id": {
+			settings: `{"enabledModels":["corp/qwen3:8b"]}`, element: "corp/qwen3:8b",
 			path: []string{"enabledModels"},
 			with: allow(), without: unreviewed(),
 		},

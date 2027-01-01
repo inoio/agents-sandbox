@@ -102,9 +102,9 @@ var piProviderIDPattern = regexp.MustCompile(`^[a-z][a-z0-9_-]{0,49}$`)
 // when all of its segments fit the spelling and none reads as a token.
 var piAPIPathSegment = regexp.MustCompile(`^[A-Za-z0-9._~-]{1,256}$`)
 
-// piProviderModelID is the id of one pi chat model in the provider file: the
-// same spelling pi's settings keys read, with the colon pi's own ids carry
-// (qwen2.5-coder:7b), which a thinking suffix behind it renders.
+// piProviderModelID is the id of one pi chat model: the same spelling pi's
+// model terms and per-model settings keys read, with the colon pi's own ids
+// carry (qwen2.5-coder:7b), which a thinking suffix behind it renders.
 var piProviderModelID = regexp.MustCompile(`^[A-Za-z0-9.~][A-Za-z0-9._~/:-]{0,127}$`)
 
 // piEndpointKind is what a provider endpoint host names, as reached from the
@@ -405,16 +405,18 @@ func piEntryEndpoint(ctx *PolicyContext, id string) (*url.URL, piEndpointKind, b
 	return nil, piEndpointRemote, false
 }
 
-// piModelEntryDecision judges the models array and one of its entries: an
-// entry is pi's own addition to the provider, a chat model by its absent or
-// chat type, and an image or classifier entry leaves the whole array out with
-// its reason. An array element shares the array's path, so the kinds say
-// which one the walk handed the row.
-func piModelEntryDecision(_ []string, node *configdecode.TransferValue, _ *PolicyContext) Decision {
-	if node.Kind != configdecode.TransferArray {
-		return piModelEntry(node)
+// piModelEntryDecision judges the models array and one of its entries: the
+// array's own member is the list, and an element the walk hands beside it
+// decides as one entry. An element shares the array's path, but it is not the
+// document's member at it, which tells the visit kinds apart.
+func piModelEntryDecision(keyPath []string, node *configdecode.TransferValue, ctx *PolicyContext) Decision {
+	if node == lookupMember(ctx.Document, keyPath...) {
+		if node.Kind != configdecode.TransferArray {
+			return refuse(ReasonValueOutsideDomain)
+		}
+		return allow()
 	}
-	return allow()
+	return piModelEntry(node)
 }
 
 // piModelEntry separates the entry kinds pi's models carry: a chat model by
@@ -457,25 +459,35 @@ func piModelIDDecision(node *configdecode.TransferValue) Decision {
 	return allow()
 }
 
-// piModelInputsDecision judges a chat model's input modalities: the list of
-// the words pi reads, and an element one of them. Wrong kinds and off-list
-// entries refuse. An element shares the array's path, so the kinds say which
-// one the walk handed the row.
-func piModelInputsDecision(_ []string, node *configdecode.TransferValue, _ *PolicyContext) Decision {
-	// The walk hands the row a list, one of its string elements, and nothing
-	// else, so every remaining kind is a wrong kind of input too.
-	//exhaustive:ignore
-	switch node.Kind {
-	case configdecode.TransferArray:
-		return allow()
-	case configdecode.TransferString:
-		if !slices.Contains(piModalities, node.Scalar) {
+// piModelInputsDecision judges a chat model's input modalities: the field's
+// own member is a list, an element the walk hands beside it is one of the
+// words pi reads, and wrong kinds on either refuse. An element shares the
+// field's path, so the document's chat models name the member it is.
+func piModelInputsDecision(keyPath []string, node *configdecode.TransferValue, ctx *PolicyContext) Decision {
+	if piModelInputField(ctx, keyPath, node) {
+		if node.Kind != configdecode.TransferArray {
 			return refuse(ReasonValueOutsideDomain)
 		}
 		return allow()
-	default:
+	}
+	if node.Kind != configdecode.TransferString || !slices.Contains(piModalities, node.Scalar) {
 		return refuse(ReasonValueOutsideDomain)
 	}
+	return allow()
+}
+
+// piModelInputField reports whether node is the input member of one chat model
+// entry the document's models list declares, rather than an element shared
+// into the same path: the list lives below the array, so its member is named
+// by the entries.
+func piModelInputField(
+	ctx *PolicyContext, keyPath []string, node *configdecode.TransferValue,
+) bool {
+	models := lookupMember(ctx.Document, keyPath[:len(keyPath)-1]...)
+	return models != nil && slices.ContainsFunc(models.Elements,
+		func(model *configdecode.TransferValue) bool {
+			return lookupChild(model, keyPath[len(keyPath)-1]) == node
+		})
 }
 
 // piModelTypeRow admits the chat spelling of a models entry's type; the
