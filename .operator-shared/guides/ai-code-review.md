@@ -115,7 +115,8 @@ CodeRabbit checks, and triggers from any account newer than max(head, now-3600s)
 CodeRabbit's own comments; an older trigger stays retryable. Preference is labelled PRs, then the
 highest preference score (lower stack depth, functional changes, semantic changes since the last
 review, larger diff since the last review), then oldest head, then lowest PR number; `--list` shows
-each score's breakdown. It labels every unlabelled candidate `review-ready`, comments
+each score's breakdown. A stacked PR with a prior review keeps the since-review semantic and diff
+components neutral because its review-time base cannot be reconstructed. It labels every unlabelled candidate `review-ready`, comments
 `@coderabbitai review` on an already-labelled PR, and re-reads the head and landing state
 before writing; a PR that becomes queued, auto-merged, merged, or closed in between prints a nothing
 line and exits 0.
