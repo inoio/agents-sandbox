@@ -16,6 +16,7 @@ func policyTables() map[string]rowTable {
 		claudeCodePolicyName: claudeCodeTable,
 		codexPolicyName:      codexTable,
 		opencode2PolicyName:  opencode2TransferPolicy().(opencode2Policy).table(),
+		piPolicyName:         piTable,
 	}
 }
 
@@ -59,6 +60,18 @@ var refusingRows = map[string][]string{
 		"mcp.*.environment",
 		"mcp.servers.*.identity",
 		"mcp.*.identity",
+	},
+	piPolicyName: {
+		"packages",
+		"httpProxy",
+		"apiKeys",
+		"sessionDir",
+		"externalEditor",
+		"shellPath",
+		"shellCommandPrefix",
+		"npmCommand|selfUpdateCommand",
+		"prompts",
+		"themes",
 	},
 }
 

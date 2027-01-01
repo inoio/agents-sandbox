@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"syscall"
 
 	"github.com/inoio/agents-sandbox/internal/agent"
@@ -75,6 +76,13 @@ func ManagedConfigFindings(f ManagedConfigFacts) ([]Finding, error) {
 	if policy, strict := transfer.WriteBackPolicyFor(f.Agent); strict && f.StrictTransfer {
 		return strictManagedConfigFindings(f, policy)
 	}
+	if f.StrictTransfer {
+		if policy, reviewed := transfer.PolicyFor(f.Agent); reviewed {
+			if _, writeBack := transfer.WriteBackPolicyFor(f.Agent); !writeBack {
+				return strictSeedOnlyFindings(f, policy)
+			}
+		}
+	}
 	credentialsBySource := staticCredentialsBySource(f.ReadBack.Static)
 	conflicted := conflictedEnvVars(f.ReadBack)
 	indirectionKey := agent.NativeEnvIndirectionKey(f.Agent)
@@ -139,6 +147,28 @@ func ManagedConfigFindings(f ManagedConfigFacts) ([]Finding, error) {
 		))
 	}
 	return findings, nil
+}
+
+// strictSeedOnlyFindings reports a strict transfer whose reviewed policy holds
+// no write-back policy: a changed unit member is named once and moved to the
+// launcher's own config, and no heuristic copy covers what the seed declined to
+// install, so no baseline is recorded and no findings are proposed.
+func strictSeedOnlyFindings(f ManagedConfigFacts, policy transfer.TransferPolicy) ([]Finding, error) {
+	var changed []string
+	for _, configPath := range f.ReadBack.Changed {
+		if policy.UnitMember(configPath) {
+			changed = append(changed, configPath)
+		}
+	}
+	if len(changed) == 0 {
+		return nil, nil
+	}
+	f.warnf(
+		"Did not save changed %s: the strict transfer for %s does not save changes yet. "+
+			"Set them in your agents-sandbox config instead.",
+		strings.Join(changed, ", "), f.Agent,
+	)
+	return nil, nil
 }
 
 // stringSet indexes values for membership, or an empty set when none are given.

@@ -135,10 +135,11 @@ func TestStepAssertFirstRunRecorded(t *testing.T) {
 }
 
 // A harness without a reviewed policy asks nothing; a reviewed one has its
-// summary accepted and then the stub's endpoint taken over.
+// summary accepted and then the stub's endpoint taken over. oh-my-pi is pi's
+// family fork, which gains no strict policy here (#1461).
 func TestStepAnswerStrictImport(t *testing.T) {
 	t.Parallel()
-	if err := StepAnswerStrictImport().Run(&Context{Agent: piAgentName}); err != nil {
+	if err := StepAnswerStrictImport().Run(&Context{Agent: ohMyPiAgentName}); err != nil {
 		t.Errorf("a harness without a policy: %v", err)
 	}
 	if err := StepAnswerStrictImport().Run(&Context{Agent: opencode2AgentName}); err == nil ||

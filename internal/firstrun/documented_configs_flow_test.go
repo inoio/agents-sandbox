@@ -24,6 +24,7 @@ var documentedHostFiles = map[string]string{
 	"claude-code": ".claude/settings.json",
 	"codex":       ".codex/config.toml",
 	"opencode2":   ".config/opencode/opencode.jsonc",
+	"pi":          ".pi/agent/settings.json",
 }
 
 // documentedOutcome is what a user gets who accepts every question of the seed.
@@ -580,6 +581,46 @@ var documentedConfigs = []documentedConfig{
 		takes: []string{
 			"$schema",
 			"providers.anthropic.settings.baseURL",
+		},
+	},
+	{
+		fixture: "pi/settings.json",
+		source:  "https://pi.dev/docs/latest/settings",
+		outcome: documentedAsked,
+		refused: []string{
+			"queueMode: unsupported-path",
+			"showCacheMissNotices: unsupported-path",
+			"sessionShareDestination: excluded-path",
+			"packages: value-outside-domain",
+			"httpProxy: value-outside-domain",
+		},
+		asked: []string{
+			"decide queueMode",
+			"decide showCacheMissNotices",
+			"leave out sessionShareDestination",
+			"leave out packages",
+			"leave out httpProxy",
+		},
+		takes: []string{
+			"cacheWarming",
+			"codemode.inlineBudget",
+			"codemode.mode",
+			"compaction.enabled",
+			"compaction.reserveTokens",
+			"defaultModel",
+			"defaultProjectTrust",
+			"defaultThinkingLevel",
+			"defaultTools",
+			"images.autoResize",
+			"images.blockImages",
+			"notices.cacheMisses",
+			"queueMode",
+			"quietStartup",
+			"showCacheMissNotices",
+			"theme",
+			"thinkingBudgets.low",
+			"transport",
+			"warnings.anthropicExtraUsage",
 		},
 	},
 }

@@ -400,7 +400,7 @@ func TestPolicyForReturnsOnlyAReviewedHarness(t *testing.T) {
 	policy, ok := PolicyFor("opencode2")
 	require.True(t, ok)
 	require.Equal(t, "opencode2", policy.Name())
-	for _, agentName := range []string{"opencode", "pi", ""} {
+	for _, agentName := range []string{"opencode", "oh-my-pi", ""} {
 		_, ok := PolicyFor(agentName)
 		require.False(t, ok, agentName)
 	}

@@ -285,6 +285,7 @@ var transferPolicies = map[string]func() TransferPolicy{
 	"opencode2":   opencode2TransferPolicy,
 	"claude-code": claudeCodeTransferPolicy,
 	"codex":       codexTransferPolicy,
+	"pi":          piTransferPolicy,
 }
 
 // PolicyFor returns the reviewed transfer policy for a harness.

@@ -1,0 +1,646 @@
+package transfer
+
+// gomutants:disable-regexp ^\s*return\s(allow\(\)|CompareNone)$ RETURN_ZERO reason="allow() is the zero Decision and CompareNone the zero CompareMode, so RETURN_ZERO compiles to the identical value"
+
+import (
+	"math"
+	"path"
+	"regexp"
+	"slices"
+	"strings"
+	"sync"
+
+	"github.com/inoio/agents-sandbox/internal/agent"
+	"github.com/inoio/agents-sandbox/internal/configdecode"
+	"github.com/inoio/agents-sandbox/internal/sandbox/transfer/versions"
+)
+
+// piPolicyName is pi's registry name in the transfer policy table.
+const piPolicyName = "pi"
+
+// The words pi's lists carry beside the other policies' lists, so the rows
+// share one spelling and the tables stay data.
+const (
+	piLevelHigh   = "high"
+	piLevelLow    = "low"
+	piLevelMedium = "medium"
+	piLevelOff    = "off"
+	piToolBash    = "bash"
+	piIDOpenAI    = "openai"
+)
+
+// piBuiltinProviders pins getBuiltinProviders()'s sorted ids at
+// @earendil-works/pi-ai@1.12.0: the keys of MODELS in its dist/models.generated.js.
+// A settings row that names any other id asks about the import, never refuses.
+var piBuiltinProviders = []string{
+	"amazon-bedrock", "ant-ling", "anthropic", "azure", "baseten", "cerebras",
+	"cloudflare-ai-gateway", "cloudflare-workers-ai", "deepseek", "fireworks",
+	"github-copilot", "google", "google-ai-ultra", "google-vertex", "groq",
+	"huggingface", "kimi-coding", "meta", "minimax", "minimax-cn", "mistral",
+	"moonshotai", "moonshotai-cn", "nvidia", piIDOpenAI, "openai-codex", "opencode",
+	"opencode-go", "openrouter", "qwen-token-plan", "qwen-token-plan-cn",
+	"qwen-token-plan-individual", "qwen-token-plan-individual-cn", "radius",
+	"together", "typesafe", "vercel-ai-gateway", "xai", "xiaomi",
+	"xiaomi-token-plan-ams", "xiaomi-token-plan-cn", "xiaomi-token-plan-sgp",
+	"zai", "zai-coding-cn",
+}
+
+// maxPiJSONInt is 2^53-1, the largest integer value the pinned pi schema bounds
+// the compaction tables carry.
+const maxPiJSONInt = 9_007_199_254_740_991.0
+
+var (
+	// piThinkingLevels is $defs/ModelThinkingLevel from the pinned pi schema,
+	// sorted.
+	piThinkingLevels = []string{piLevelOff, "minimal", piLevelLow, piLevelMedium, piLevelHigh, "xhigh", "max"}
+	// piBuiltinExtensions are pi's built-in extension ids (pi's customization
+	// docs: builtin:mcp, builtin:llama.cpp, builtin:codemode,
+	// builtin:tool-search), sorted.
+	piBuiltinExtensions = []string{
+		"builtin:codemode", "builtin:llama.cpp", "builtin:mcp", "builtin:tool-search",
+	}
+	// piBuiltInToolNames are pi's own tools plus the tool names its built-in
+	// extensions register inactive: allToolNames in pi-coding-agent 1.12.0
+	// dist/core/tools/index.js (bash, powershell, edit, write, grep, find, ls,
+	// read), CODEMODE_TOOL_NAME (dist/extensions/codemode/tool.js) and
+	// TOOL_SEARCH_TOOL_NAME (dist/extensions/tool-search/tool.js), sorted.
+	piBuiltInToolNames = []string{
+		piToolBash, "codemode", "edit", "find", "grep", "ls", "powershell", "read", "tool_search", "write",
+	}
+	// piState is what pi records in its settings about its own use, which the
+	// walk removes from the unit before it decides anything.
+	piState = [][]string{
+		{"lastChangelogVersion"}, {"radiusIntroShown"}, {"extensionChangelogVersions"}, {"deviceId"}, {"trackingId"},
+	}
+)
+
+// piModelTerm matches the model reference pi starts up with: the id or glob
+// shapes --models bears (exact ids, fuzzy matches, case-insensitive globs),
+// optionally behind a reviewed thinking suffix.
+var piModelTermPattern = regexp.MustCompile(
+	`^[A-Za-z0-9.?*~][A-Za-z0-9._~*/?-]{0,127}(:(off|minimal|low|medium|high|xhigh|max))?$`,
+)
+
+// piModelID matches a per-model settings key: the model id without a glob and
+// without a thinking suffix, which a key carries none.
+var piModelID = regexp.MustCompile(`^[A-Za-z0-9.~][A-Za-z0-9._~/-]{0,127}$`)
+
+// piReviewModelKey matches a per-model thinking key: a model id whose provider
+// pi builds in. The thinking level of a model another provider supplies is not
+// reviewed until that provider's own file imports.
+func piReviewModelKey(key string) bool {
+	if !piModelID.MatchString(key) || piTokenShapedModel(key) || strings.Contains(key, ":") {
+		return false
+	}
+	provider, _, qualified := piModelProviderOf(key)
+	return !qualified || slices.Contains(piBuiltinProviders, provider)
+}
+
+// piThemeName matches a theme id pi may startup with: the built-in system,
+// dark, and light themes and the custom theme files of the user tree spell it
+// the same way.
+var piThemeName = regexp.MustCompile(`^[a-z][a-z0-9._-]{0,63}$`)
+
+// piNonNegativeNumber admits whole and fractional non-negative numbers, the
+// schema's unbounded number without a meaningful boun.
+var piNonNegativeNumber = numberRow(0, math.MaxFloat64, false)
+
+// piBuiltinTool reports whether name names a reviewed tool pi registers itself,
+// as defaultTools carries it: the built-in name unchanged, or behind +name.
+func piBuiltinTool(name string) bool {
+	return slices.Contains(piBuiltInToolNames, strings.TrimPrefix(name, "+"))
+}
+
+// piBuiltinExtension reports whether name loads a built-in extension in the
+// +builtin:<id> form pi's resources carry.
+func piBuiltinExtension(name string) bool {
+	return strings.HasPrefix(name, "+") && slices.Contains(piBuiltinExtensions, name[1:])
+}
+
+// piRemovesTool reports whether an entry of the tools or resources list removes
+// or excludes instead of adding: a -name or a !pattern.
+func piRemovesTool(entry string) bool {
+	return strings.HasPrefix(entry, "-") || strings.HasPrefix(entry, "!")
+}
+
+// piCustomProviderNote is the warning a provider outside the pinned allowlist
+// brings: agents-sandbox reviews pi's custom providers only when models.json
+// joins the unit, so nothing here imports one.
+func piCustomProviderNote() settingEffect {
+	return chosenEveryTime(
+		"names a provider pi does not build in; agents-sandbox does not review pi's custom providers yet",
+	)
+}
+
+// piBoolOrWordRow admits a boolean or one of words, leaves any other plain
+// string to the user tier, and refuses wrong kinds and references.
+func piBoolOrWordRow(words ...string) rowDecision {
+	return valueRow(func(node *configdecode.TransferValue) Decision {
+		if node.Kind == configdecode.TransferBool {
+			return allow()
+		}
+		if node.Kind == configdecode.TransferString {
+			return wordIn(node, slices.Contains(words, node.Scalar))
+		}
+		return refuseNonString(node)
+	})
+}
+
+// piBoolFalseOrWordRow admits only the boolean false or one of words, for the
+// settings pi reads as either kind.
+func piBoolFalseOrWordRow(words ...string) rowDecision {
+	return valueRow(func(node *configdecode.TransferValue) Decision {
+		if node.Kind == configdecode.TransferBool {
+			if node.Scalar == jsonFalse {
+				return allow()
+			}
+			return refuse(ReasonValueOutsideDomain)
+		}
+		if node.Kind == configdecode.TransferString {
+			return wordIn(node, slices.Contains(words, node.Scalar))
+		}
+		return refuseNonString(node)
+	})
+}
+
+// piNumberOrWordRow admits a number in low..high, or one of words, leaves any
+// other plain string to the user tier, and refuses wrong kinds and references.
+func piNumberOrWordRow(low, high float64, integer bool, words ...string) rowDecision {
+	return valueRow(func(node *configdecode.TransferValue) Decision {
+		if node.Kind == configdecode.TransferNumber {
+			return numberIn(node, low, high, integer)
+		}
+		if node.Kind == configdecode.TransferString {
+			return wordIn(node, slices.Contains(words, node.Scalar))
+		}
+		return refuseNonString(node)
+	})
+}
+
+// piPlainStringRow admits one plain string without a reference, for settings
+// whose domain is the string itself and carries no meaning pi reads beyond it.
+var piPlainStringRow = valueRow(func(node *configdecode.TransferValue) Decision {
+	if node.Kind == configdecode.TransferString && !holdsReference(node.Scalar) {
+		return allow()
+	}
+	return refuseNonString(node)
+})
+
+// piProviderDecision admits the pinned built-in provider ids.
+func piProviderDecision(node *configdecode.TransferValue) Decision {
+	if node.Kind == configdecode.TransferString && slices.Contains(piBuiltinProviders, node.Scalar) {
+		return allow()
+	}
+	if node.Kind == configdecode.TransferString {
+		return unreviewed()
+	}
+	return refuseNonString(node)
+}
+
+// piProviderEffect asks about a provider outside the allowlist and takes pi's
+// own ones over.
+func piProviderEffect(_ []string, node *configdecode.TransferValue, _ *configdecode.TransferDocument) settingEffect {
+	if node.Kind != configdecode.TransferString || slices.Contains(piBuiltinProviders, node.Scalar) {
+		return undecided
+	}
+	return piCustomProviderNote()
+}
+
+// piModelProviderOf splits a model reference into its provider prefix and the
+// term after it; qualified reports a slash.
+func piModelProviderOf(reference string) (string, string, bool) {
+	before, after, has := strings.Cut(reference, "/")
+	if !has {
+		return "", reference, false
+	}
+	return before, after, true
+}
+
+// piTokenShapedModel reports whether any segment of term is a long
+// separator-free run, a raw credential rather than a model id.
+func piTokenShapedModel(term string) bool {
+	base, _, _ := strings.Cut(term, ":")
+	return slices.ContainsFunc(strings.Split(base, "/"), func(piece string) bool {
+		return opaqueModelName.MatchString(piece)
+	})
+}
+
+// piModelTermDecision admits the model terms whose provider pi builds in or
+// that name none, leaves an off-allowlist provider to the user tier, and
+// refuses wrong sorts of model terms.
+func piModelTermDecision(node *configdecode.TransferValue) Decision {
+	if node.Kind != configdecode.TransferString {
+		return refuseNonString(node)
+	}
+	return piModelTerm(node.Scalar)
+}
+
+// piModelTerm decides one model reference as a string.
+func piModelTerm(reference string) Decision {
+	provider, term, qualified := piModelProviderOf(reference)
+	if !piModelTermPattern.MatchString(term) || piTokenShapedModel(term) || (qualified && provider == "") {
+		return refuse(ReasonValueOutsideDomain)
+	}
+	if qualified && !slices.Contains(piBuiltinProviders, provider) {
+		return unreviewed()
+	}
+	return allow()
+}
+
+// piModelTermEffect asks about a model term that names a provider outside
+// the allowlist and takes pi's own terms over.
+func piModelTermEffect(_ []string, node *configdecode.TransferValue, _ *configdecode.TransferDocument) settingEffect {
+	if node.Kind == configdecode.TransferString {
+		provider, _, qualified := piModelProviderOf(node.Scalar)
+		if qualified && !slices.Contains(piBuiltinProviders, provider) {
+			return piCustomProviderNote()
+		}
+	}
+	return harmless
+}
+
+// piModelTermEntry is piModelTerm for a list's entry.
+func piModelTermEntry(entry string) Decision { return piModelTerm(entry) }
+
+// piModelsDecision judges pi's model lists: the list entry by entry, one of
+// its entries alone. One refused or asked entry takes the list with it.
+func piModelsDecision(keyPath []string, node *configdecode.TransferValue, ctx *PolicyContext) Decision {
+	return piListDecision(keyPath, node, ctx, piModelTermEntry)
+}
+
+// piEnabledModelsEffect asks about a custom provider among the entries and
+// takes pi's own models over.
+func piEnabledModelsEffect(
+	_ []string,
+	node *configdecode.TransferValue,
+	_ *configdecode.TransferDocument,
+) settingEffect {
+	if node.Kind == configdecode.TransferArray && piAsksProviderOf(node) {
+		return piCustomProviderNote()
+	}
+	return harmless
+}
+
+// piAsksProviderOf reports whether any element of the array names a provider
+// outside the pinned allowlist.
+func piAsksProviderOf(node *configdecode.TransferValue) bool {
+	return slices.ContainsFunc(node.Elements, func(element *configdecode.TransferValue) bool {
+		if element.Kind != configdecode.TransferString {
+			return false
+		}
+		provider, _, qualified := piModelProviderOf(element.Scalar)
+		return qualified && !slices.Contains(piBuiltinProviders, provider)
+	})
+}
+
+// piEntryList judges every entry of a list with decide, refusing or asking the
+// whole list at its first question, and refuses wrong kinds. The whole decision
+// travels unchanged, so its reason and meaning hold. enabledModels' elements
+// share one part.
+func piEntryList(node *configdecode.TransferValue, decide func(string) Decision) Decision {
+	if node.Kind != configdecode.TransferArray {
+		return refuseNonString(node)
+	}
+	for _, element := range node.Elements {
+		if element.Kind != configdecode.TransferString {
+			return refuse(ReasonValueOutsideDomain)
+		}
+		if decision := decide(element.Scalar); decision.Disposition != Allow {
+			return decision
+		}
+	}
+	return allow()
+}
+
+// piDefaultToolsEntry judges one defaultTools entry: a reviewed tool name keeps
+// or adds it, a removal only drops one, a name without a reviewed owner asks.
+func piDefaultToolsEntry(entry string) Decision {
+	if piRemovesTool(entry) || piBuiltinTool(entry) {
+		return allow()
+	}
+	return unreviewed()
+}
+
+// piDefaultToolsDecision judges pi's initial tool selection: the list entry by
+// entry, one of its entries alone.
+func piDefaultToolsDecision(keyPath []string, node *configdecode.TransferValue, ctx *PolicyContext) Decision {
+	return piListDecision(keyPath, node, ctx, piDefaultToolsEntry)
+}
+
+// piListDecision decides a reviewed list and, walking, one of its elements,
+// which shares the list's path: a value that is the document's own string
+// refuses as a wrong type, a leaf element decides as an entry.
+func piListDecision(
+	keyPath []string, node *configdecode.TransferValue, ctx *PolicyContext, entry func(string) Decision,
+) Decision {
+	if node != lookupMember(ctx.Document, keyPath...) {
+		if node.Kind != configdecode.TransferString {
+			return refuse(ReasonValueOutsideDomain)
+		}
+		return entry(node.Scalar)
+	}
+	return piEntryList(node, entry)
+}
+
+// piDefaultToolsEffect restricts the import when pi drops startup tools, and is
+// harmless when it keeps or adds them.
+func piDefaultToolsEffect(
+	_ []string,
+	node *configdecode.TransferValue,
+	_ *configdecode.TransferDocument,
+) settingEffect {
+	if node.Kind != configdecode.TransferArray || !piDropsEntries(node) {
+		return harmless
+	}
+	return restricts("pi drops tools from the set it starts with")
+}
+
+// piExtensionEntry judges one extensions entry: the +builtin:<id> form loads
+// one extension pi ships itself, removals only disable or exclude, and any
+// other form loads code nobody reviewed, so the entry refuses the list.
+func piExtensionEntry(entry string) Decision {
+	if piBuiltinExtension(entry) || piRemovesTool(entry) {
+		return allow()
+	}
+	decision := refuse(ReasonValueOutsideDomain)
+	decision.Meaning = "loads extension code nobody reviewed; add it in the sandbox"
+	return decision
+}
+
+// piExtensionsDecision judges pi's extensions list: the list entry by entry,
+// one of its entries alone.
+func piExtensionsDecision(keyPath []string, node *configdecode.TransferValue, ctx *PolicyContext) Decision {
+	return piListDecision(keyPath, node, ctx, piExtensionEntry)
+}
+
+// piExtensionsEffect restricts the import when pi switches one of its resource
+// entries out, and is harmless when it only adds pi's own ones.
+func piExtensionsEffect(_ []string, node *configdecode.TransferValue, _ *configdecode.TransferDocument) settingEffect {
+	if node.Kind != configdecode.TransferArray || !piDropsEntries(node) {
+		return harmless
+	}
+	return restricts("pi leaves out built-in extensions it would otherwise load")
+}
+
+// piDropsEntries reports whether any element of the list removes or excludes.
+func piDropsEntries(node *configdecode.TransferValue) bool {
+	if len(node.Elements) == 0 {
+		return true
+	}
+	return slices.ContainsFunc(node.Elements, func(element *configdecode.TransferValue) bool {
+		return element.Kind == configdecode.TransferString && piRemovesTool(element.Scalar)
+	})
+}
+
+// piSkillsDecision judges pi's skills setting: the legacy table form asks, the
+// array names host skill paths, and anything else has no reviewed shape.
+func piSkillsDecision(node *configdecode.TransferValue) Decision {
+	//exhaustive:ignore
+	switch node.Kind {
+	case configdecode.TransferObject:
+		return unreviewed()
+	case configdecode.TransferArray:
+		decision := refuse(ReasonValueOutsideDomain)
+		decision.Meaning = "names host skill paths; agents-sandbox copies the skill tree itself"
+		return decision
+	default:
+		return refuseNonString(node)
+	}
+}
+
+// piSkillsEffect leaves the legacy table to the user; the refused array sorts
+// out without an effect.
+func piSkillsEffect(_ []string, node *configdecode.TransferValue, _ *configdecode.TransferDocument) settingEffect {
+	if node.Kind != configdecode.TransferObject {
+		return undecided
+	}
+	return chosenEveryTime("is the legacy table pi still reads")
+}
+
+// piThemeDecision admits a theme id and leaves any other plain string to the
+// user tier; wrong kinds and references refuse.
+func piThemeDecision(node *configdecode.TransferValue) Decision {
+	if node.Kind == configdecode.TransferString {
+		return wordIn(node, piThemeName.MatchString(node.Scalar))
+	}
+	return refuseNonString(node)
+}
+
+func piFixedOutRow(meaning string, names ...string) policyRow {
+	return row(func(_ opencode2Policy, _ []string, _ *configdecode.TransferValue, _ *PolicyContext) Decision {
+		decision := refuse(ReasonValueOutsideDomain)
+		decision.Meaning = meaning
+		return decision
+	}, named(names...))
+}
+
+// piProjectTrustEffect judges pi's fallback project-trust value against pi's
+// own default, ask.
+var piProjectTrustEffect = map[string]settingEffect{
+	"ask": harmless,
+	"always": loosens("project extensions and packages load without asking").
+		otherwise("pi asks before it trusts a project directory"),
+	"never": restricts("pi never trusts a project directory").
+		otherwise("pi asks before it trusts a project directory"),
+}
+
+// piUnit is the profile's statement of the file pi reads together; the policy
+// only decides what to do with each.
+var piUnit = sync.OnceValue(func() agent.ConfigUnit { return configUnitOf(piPolicyName) })
+
+// piPolicy is the reviewed strict-transfer policy for pi's
+// ~/.pi/agent/settings.json: the rows admit the host seed and remove pi's own
+// state from the unit. It implements only the host seed: no write-back policy
+// exists until pi's reviewed save lands.
+type piPolicy struct{}
+
+func piTransferPolicy() TransferPolicy { return piPolicy{} }
+
+func (piPolicy) Name() string           { return piPolicyName }
+func (piPolicy) HarnessVersion() string { return versions.Reviewed[piPolicyName] }
+
+// FileSupported admits the file the profile's unit says the transfer copies.
+func (piPolicy) FileSupported(filePath string) bool {
+	return piUnit().Reads(path.Base(filePath))
+}
+
+// UnitMember admits the same file: models.json and mcp.json join the unit when
+// their reviewed rows land.
+func (piPolicy) UnitMember(filePath string) bool {
+	return piUnit().Reads(path.Base(filePath))
+}
+
+// SpellingPairs is empty: settings.json has no second spelling of a setting.
+func (piPolicy) SpellingPairs() [][2]string { return nil }
+
+// Compare is the row's comparison of keyPath.
+func (piPolicy) Compare(keyPath []string) CompareMode { return piTable.compareMode(keyPath) }
+
+// StaticSegment reports whether a row spells the last segment of keyPath.
+func (piPolicy) StaticSegment(keyPath []string) bool { return piTable.staticSegment(keyPath) }
+
+// Decides finds the first row that decides keyPath; a path no row matches is
+// unreviewed.
+func (piPolicy) Decides(keyPath []string, node *configdecode.TransferValue, ctx *PolicyContext) Decision {
+	return piTable.decide(keyPath, node, ctx)
+}
+
+// DropState removes pi's analytics and state from the unit first and reports
+// the state the walk dropped; the schema link stays off the copy without being
+// reported, since it is no setting pi reads.
+func (piPolicy) DropState(document *configdecode.TransferDocument) [][]string {
+	removeMember(document, []string{keySchema})
+	var dropped [][]string
+	for _, path := range piState {
+		if removeMember(document, path) {
+			dropped = append(dropped, path)
+		}
+	}
+	return dropped
+}
+
+// piRows is the reviewed pi policy: model selectors, restrictions, the
+// preferences of pi's own docs, the legacy keys pi migrates, and the settings a
+// host copy may run code or leak keys through, which stay out. Every path no
+// row decides stays unreviewed.
+var piRows = []policyRow{
+	// Model selectors: everything pi names a provider or a model through is
+	// pi's own choice, and a provider outside the pinned allowlist asks.
+	row(valueRow(piProviderDecision), named("defaultProvider")).havingEffect(piProviderEffect),
+	row(wordRow(piThinkingLevels...), named("defaultThinkingLevel")).
+		havingWordList(piThinkingLevels, harmless),
+	row(valueRow(piModelTermDecision), named("defaultModel")).havingEffect(piModelTermEffect),
+	row(pathRow(piModelsDecision), named("enabledModels")).havingEffect(piEnabledModelsEffect),
+	row(objectRow, named("modelThinkingLevels")).having(harmless),
+	row(wordRow(piThinkingLevels...), named("modelThinkingLevels"), matching(piReviewModelKey)).
+		havingWordList(piThinkingLevels, harmless),
+
+	// Restrictions: what narrows pi travels with the copy; leaving one out
+	// warns the restriction is then missing in the sandbox.
+	row(wordRow("ask", "always", "never"), named("defaultProjectTrust")).
+		havingWordValues(piProjectTrustEffect, undecided),
+	row(pathRow(piDefaultToolsDecision), named("defaultTools")).
+		havingEffect(piDefaultToolsEffect),
+	row(pathRow(piExtensionsDecision), named("extensions")).
+		havingEffect(piExtensionsEffect),
+	row(boolRow, named("images"), named("blockImages")).havingByValue(map[string]settingEffect{
+		jsonTrue:  restricts("pi sends no images to the models"),
+		jsonFalse: harmless,
+	}, undecided),
+
+	// Harmless preferences from pi's own settings reference.
+	row(piBoolOrWordRow("header"), named("quietStartup")).havingWordList([]string{"header"}, harmless),
+	row(boolRow, named(
+		"hideThinkingBlock", "collapseChangelog", "enableSkillCommands", "showHardwareCursor",
+		"fullscreenCopyOnSelect",
+	)).having(harmless),
+	row(piBoolOrWordRow("regular", "fullscreen"), named("tuiMode")).
+		havingWordList([]string{"regular", "fullscreen"}, harmless),
+	row(piBoolOrWordRow("transcript", "resume-hint"), named("fullscreenExitOutput")).
+		havingWordList([]string{"transcript", "resume-hint"}, harmless),
+	row(piBoolOrWordRow(claudeAutoMode, "always", "hidden"), named("fullscreenScrollbar")).
+		havingWordList([]string{claudeAutoMode, "always", "hidden"}, harmless),
+	row(numberRow(0, 1, true), named("outputPad")).having(harmless),
+	row(numberRow(0, 3, false), named("editorPaddingX")).having(harmless),
+	row(numberRow(3, 20, false), named("autocompleteMaxVisible")).having(harmless),
+	row(piNumberOrWordRow(1, 100, false, claudeAutoMode), named("fullscreenWheelScrollLines")).
+		havingWordList([]string{claudeAutoMode}, harmless),
+	row(piNumberOrWordRow(0, math.MaxFloat64, false, "disabled"),
+		named("httpIdleTimeoutMs", "websocketConnectTimeoutMs")).
+		havingWordList([]string{"disabled"}, harmless),
+	row(wordRow(claudeAutoMode, "sse", "websocket", "websocket-cached"), named("transport")).
+		havingWordList([]string{claudeAutoMode, "sse", "websocket", "websocket-cached"}, harmless),
+	row(wordRow("off", "streaming", "idle"), named("cacheWarming")).
+		havingWordList([]string{"off", "streaming", "idle"}, harmless),
+	row(boolRow, named("enableAnalytics")).havingByValue(map[string]settingEffect{
+		jsonTrue:  loosens("sends pi's usage data"),
+		jsonFalse: harmless,
+	}, undecided),
+	row(valueRow(piThemeDecision), named("theme")).havingWordKnown(
+		func(word string, _ *configdecode.TransferDocument) bool {
+			return piThemeName.MatchString(word)
+		}, harmless),
+
+	row(objectRow, named("images")).having(harmless),
+	row(boolRow, named("images"), named("autoResize")).having(harmless),
+
+	row(objectRow, named("compaction")).having(harmless),
+	row(boolRow, named("compaction"), named("enabled")).having(harmless),
+	row(numberRow(0, maxPiJSONInt, true),
+		named("compaction"), named("reserveTokens", "keepRecentTokens")).having(harmless),
+	row(objectRow, named("compaction"), named("modelOverrides")).having(harmless),
+	row(objectRow, named("compaction"), named("modelOverrides"), matching(piModelID.MatchString)).having(harmless),
+	row(numberRow(0, maxPiJSONInt, true), named("compaction"), named("modelOverrides"),
+		matching(piModelID.MatchString), named("reserveTokens", "keepRecentTokens")).having(harmless),
+
+	row(objectRow, named("branchSummary")).having(harmless),
+	row(piNonNegativeNumber, named("branchSummary"), named("reserveTokens")).having(harmless),
+	row(boolRow, named("branchSummary"), named("skipPrompt")).having(harmless),
+
+	row(objectRow, named("retry")).having(harmless),
+	row(boolRow, named("retry"), named("enabled")).having(harmless),
+	row(piNonNegativeNumber,
+		named("retry"), named("maxRetries", "baseDelayMs", "maxAgentDelayMs")).having(harmless),
+	row(objectRow, named("retry"), named("provider")).having(harmless),
+	row(piNonNegativeNumber, named("retry"), named("provider"),
+		named("timeoutMs", "maxRetries", "maxRetryDelayMs")).having(harmless),
+
+	row(objectRow, named("terminal")).having(harmless),
+	row(boolRow,
+		named("terminal"), named("showImages", "clearOnShrink", "showTerminalProgress")).having(harmless),
+	row(piNonNegativeNumber, named("terminal"), named("imageWidthCells")).having(harmless),
+	row(piBoolFalseOrWordRow("kitty", "iterm2", claudeAutoMode), named("terminal"), named("images")).
+		havingWordList([]string{"kitty", "iterm2", claudeAutoMode}, harmless),
+	row(piBoolOrWordRow(claudeAutoMode), named("terminal"), named("hyperlinks", "trueColor")).
+		havingWordList([]string{claudeAutoMode}, harmless),
+
+	row(objectRow, named("markdown")).having(harmless),
+	row(piPlainStringRow, named("markdown"), named("codeBlockIndent")).having(harmless),
+	row(wordRow("off", "final", "streaming"), named("markdown"), named("mermaid")).
+		havingWordList([]string{"off", "final", "streaming"}, harmless),
+	row(boolRow, named("markdown"), named("showLinkUrls")).having(harmless),
+
+	row(objectRow, named("codemode")).having(harmless),
+	row(wordRow("on", "only"), named("codemode"), named("mode")).
+		havingWordList([]string{"on", "only"}, harmless),
+	row(piNonNegativeNumber, named("codemode"), named("inlineBudget")).having(harmless),
+
+	row(objectRow, named("notices", "warnings")).having(harmless),
+	row(boolRow,
+		named("notices"), named("cacheMisses", "cacheWarming", "compactionCosts", "reasoningDrops")).
+		having(harmless),
+	row(boolRow, named("warnings"), named("anthropicExtraUsage")).having(harmless),
+
+	row(objectRow, named("thinkingBudgets")).having(harmless),
+	row(piNonNegativeNumber, named("thinkingBudgets"), named("minimal", "low", "medium", "high")).
+		having(harmless),
+
+	// The keys pi migrates on load stay their pi 1.12.0 spellings: asked, and
+	// never taken by a decision the user did not make.
+	unreviewedRow(named("queueMode")).having(chosenEveryTime("turns into steeringMode when pi loads it")),
+	unreviewedRow(named("websockets")).having(chosenEveryTime("turns into transport when pi loads it")),
+	unreviewedRow(named("showCacheMissNotices")).having(chosenEveryTime("turns into notices when pi loads it")),
+	unreviewedRow(named("retry"), named("maxDelayMs")).
+		having(chosenEveryTime("turns into retry.provider.maxRetryDelayMs when pi loads it")),
+	// /share stays unreviewed until a run pins where pi sends its sessions.
+	unreviewedRow(named("sessionShareDestination")).having(unknownWordEffect()),
+
+	row(valueRow(piSkillsDecision), named("skills")).havingEffect(piSkillsEffect),
+	piFixedOutRow("runs pi packages; install them in the sandbox", "packages"),
+	piFixedOutRow("sends model requests and keys through a proxy", "httpProxy"),
+	piFixedOutRow("store keys as secrets, not in settings", "apiKeys"),
+	piFixedOutRow("points sessions at a host path", "sessionDir"),
+	piFixedOutRow("opens an editor on your host; set it in the sandbox", "externalEditor"),
+	piFixedOutRow("runs a host shell binary; set it in the sandbox", "shellPath"),
+	piFixedOutRow("prepends it to every shell command; set it in the sandbox", "shellCommandPrefix"),
+	piFixedOutRow("runs a host npm program; set it in the sandbox", "npmCommand", "selfUpdateCommand"),
+	piFixedOutRow("names host paths; agents-sandbox copies the prompt tree itself", "prompts"),
+	piFixedOutRow("names host paths; agents-sandbox copies the theme tree itself", "themes"),
+}
+
+// table is pi's rows; the decisions read nothing from the opencode2 policy
+// value a row decision is called with.
+func (piPolicy) table() rowTable { return piTable }
+
+// piTable is pi's rows.
+var piTable = rowTable{rows: piRows, receiver: opencode2Policy{catalogue: nil, providers: nil}}

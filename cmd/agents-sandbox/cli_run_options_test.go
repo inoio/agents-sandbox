@@ -554,6 +554,76 @@ func TestRunFirstRunMenuSeedsFromHostAndStartsLearning(t *testing.T) {
 	}
 }
 
+// TestRunFirstRunMenuSeedsPiSettingsAndStartsLearning drives the production
+// seam for pi's settings-only unit: the menu choice seeds the per-slug managed
+// scope, pi's own state stays out of the copy, and the settings a host copy
+// may run are named in the left-out report. The learning session starts like
+// for every harness the strict transfer seeds.
+func TestRunFirstRunMenuSeedsPiSettingsAndStartsLearning(t *testing.T) {
+	initTestProjectDir(t)
+	enableLearnMode(t)
+	enableStrictConfigTransfer(t)
+
+	captured := captureSessionRun(t)
+	root, ui := setupRunMocks(t, &msbtest.MockMsbClient{}, &msbtest.MockSandbox{}, cmdRun, "--agent", "pi")
+
+	paths := configpaths.Get()
+	hostHome, err := paths.UserHomeDir()
+	if err != nil {
+		t.Fatalf("UserHomeDir: %v", err)
+	}
+	hostConfigDir := filepath.Join(hostHome, ".pi", "agent")
+	if err := os.MkdirAll(hostConfigDir, 0o755); err != nil {
+		t.Fatalf("create host config dir: %v", err)
+	}
+	testutil.WriteFile(t, hostConfigDir, "settings.json", `{
+		"theme": "dark",
+		"quietStartup": true,
+		"lastChangelogVersion": "1.12.0",
+		"packages": ["npm:@example/pi-tools@1.0.0"],
+		"httpProxy": "http://proxy.example:8080"
+	}`)
+
+	slug := effectiveConfigSlugForTest(t, mustIdentity(t, "."))
+
+	ui.IsInteractiveResult = true
+	ui.SelectFn = learnFromHostAndAccept
+
+	if err := root.Execute(); err != nil {
+		t.Fatalf("run: %v", err)
+	}
+
+	seeded := filepath.Join(paths.UserSlugConfigDir(slug), "pi", "settings.json")
+	content, err := os.ReadFile(seeded)
+	if err != nil {
+		t.Fatalf("the host-seed choice must write the per-slug managed config %s: %v", seeded, err)
+	}
+	for _, want := range []string{`"theme": "dark"`, `"quietStartup": true`} {
+		if !strings.Contains(string(content), want) {
+			t.Errorf("managed settings = %s, want %s", content, want)
+		}
+	}
+	for _, absent := range []string{"lastChangelogVersion", "packages", "httpProxy"} {
+		if strings.Contains(string(content), absent) {
+			t.Errorf("managed settings = %s, want no %s", content, absent)
+		}
+	}
+
+	wantInfos := []string{
+		"first-run setup: left out packages of your host config; it is not part of the import",
+		"first-run setup: left out httpProxy of your host config; it is not part of the import",
+		"first-run setup: left out what pi recorded about its own use on your host: lastChangelogVersion",
+	}
+	for _, want := range wantInfos {
+		if !slices.Contains(ui.InfoCalls, want) {
+			t.Errorf("info messages = %q, want %q", ui.InfoCalls, want)
+		}
+	}
+	if !captured().Learn {
+		t.Error("session.Run did not see opts.Learn for the host-seed choice")
+	}
+}
+
 func TestRunLearningSkipsTheFirstRunMenu(t *testing.T) {
 	for _, learningMode := range []string{"explicit", "continued"} {
 		t.Run(learningMode, func(t *testing.T) {
