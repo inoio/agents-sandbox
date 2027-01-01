@@ -205,6 +205,74 @@ func TestPiSeedModelsProblemPinsTheManagedProviders(t *testing.T) {
 	}
 }
 
+// TestPiSeedMCPProblemPinsTheManagedServers walks piSeedMCPProblem over the
+// managed MCP servers the journey cares about: the imported remote server as
+// written, and every stray schema link, stdio server, or program it must
+// refuse.
+func TestPiSeedMCPProblemPinsTheManagedServers(t *testing.T) {
+	t.Parallel()
+	valid := map[string]any{
+		"mcpServers": map[string]any{
+			"docs": map[string]any{"type": "http", "url": piSeedMCPURL, "enabled": false},
+		},
+	}
+	for name, test := range map[string]struct {
+		managed string
+		fails   bool
+	}{
+		"the imported remote server": {managed: mustJSON(valid)},
+		"the remote server's URL spelled otherwise": {fails: true, managed: mustJSON(map[string]any{
+			"mcpServers": map[string]any{
+				"docs": map[string]any{"url": "https://other.example/mcp", "enabled": false},
+			},
+		})},
+		"the remote server enabled": {fails: true, managed: mustJSON(map[string]any{
+			"mcpServers": map[string]any{
+				"docs": map[string]any{"url": piSeedMCPURL, "enabled": true},
+			},
+		})},
+		"the stdio server left in": {fails: true, managed: mustJSON(map[string]any{
+			"mcpServers": map[string]any{
+				"docs":  map[string]any{"url": piSeedMCPURL, "enabled": false},
+				"local": map[string]any{"enabled": false},
+			},
+		})},
+		"the stdio program left in": {fails: true, managed: mustJSON(map[string]any{
+			"mcpServers": map[string]any{
+				"docs":  map[string]any{"url": piSeedMCPURL, "enabled": false},
+				"docs2": map[string]any{"command": "npx"},
+			},
+		})},
+		"the schema link": {fails: true, managed: mustJSON(map[string]any{
+			"$schema": "https://pi.dev/schemas/mcp.schema.json",
+			"mcpServers": map[string]any{
+				"docs": map[string]any{"url": piSeedMCPURL, "enabled": false},
+			},
+		})},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			err := piSeedMCPProblem(test.managed)
+			if (err != nil) != test.fails {
+				t.Errorf("problem = %v, want one: %v", err, test.fails)
+			}
+		})
+	}
+}
+
+// TestPiSeedMCPProblemNamesItsDecodeFailure pins that an undecodeable managed
+// MCP file reports the decode failure with its cause wrapped.
+func TestPiSeedMCPProblemNamesItsDecodeFailure(t *testing.T) {
+	t.Parallel()
+	err := piSeedMCPProblem("not-json")
+	if err == nil || !strings.HasPrefix(err.Error(), "decode the managed settings") {
+		t.Errorf("decode error = %v, want the decode failure the managed MCP carries", err)
+	}
+	if errors.Unwrap(err) == nil {
+		t.Errorf("decode error = %v, want the decoded cause underneath", err)
+	}
+}
+
 // TestPiSeedModelsProblemNamesItsDecodeAndProviderFailures pins the two
 // failures the managed-providers check reports itself: a document it cannot
 // decode, with the cause wrapped, and a document without a providers table.

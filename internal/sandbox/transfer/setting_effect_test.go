@@ -79,6 +79,13 @@ var refusingRows = map[string][]string{
 		"providers.*.modelOverrides.*.samplingParams|samplingParamsByThinkingLevel",
 		"providers.*.modelOverrides.*.baseUrl",
 		"providers.*.modelOverrides.*.cost.tiers",
+		"mcpServers.*.oauth.clientSecret",
+		"mcpServers.*.oauth.authServerMetadataUrl",
+		"mcpServers.*.auth.provider",
+		"mcpServers.*.command",
+		"mcpServers.*.args",
+		"mcpServers.*.cwd",
+		"mcpServers.*.env",
 	},
 }
 

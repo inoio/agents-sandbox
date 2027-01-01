@@ -420,6 +420,28 @@ A provider key is scoped to the host of its `baseURL`, which must be written wit
 A pattern host (`*`, `*.com`) refuses the key as `credential-unclassified` on seed and write-back, and the read-back's
 endpoint-host fallback names no host for it, so no secret scope widens from a configured URL.
 
+### pi MCP servers
+
+`mcp.json` is part of the pi unit and its servers walk the strict seed; raw provisioning still does not copy it, and
+`mcp-auth.json` never travels, so the user signs in inside the sandbox. A plain remote server with only `url` imports.
+The server name grammar is `^[A-Za-z0-9_-]+$`; the reviewed server fields are `type` (`http`, `streamable-http`, or
+absent; `stdio` is fixed left out with the `runs a program` reason), `url`, `headers`, `enabled`, `exposure`,
+`toolExposure`, `description`, `timeout`, and `protocol`. `url` reuses pi's endpoint rules: remote `https` without
+userinfo, query, fragment, or an unreviewed path; the VM loopback and plain `http` to another host leave it out with
+their notes; the explicit host gateway is accepted with its network note. A reviewed remote URL is harmless.
+
+A server header reuses the pi header rules: a plain header on `readback.IsPlainPiHeaderName` travels as written, while
+any other is a credential for the server's endpoint host, limited to that header, and refuses an endpoint that is not
+remote `https` itself; on a port other than 443 it refuses a literal or an undeclared reference. `Cookie`,
+`Set-Cookie`, `Proxy-Authorization`, `Host`, and a name that is no HTTP token are never copied, and unsupported value
+shapes refuse. A literal or a whole `$NAME`/`${NAME}` behind the optional scheme is taken as for a
+[pi provider header](#pi-provider-headers); the literal stores as `MCP_<SERVER>_<TOKEN|API_KEY|HEADER>_<pair tag>`,
+with `TOKEN` for `Authorization`, `API_KEY` for `X-API-Key`, and the upper-cased header otherwise, and the pair tag the
+upper-case hex of the exact (server name, header name) pair so folding server or header names keep apart. A reference
+keeps the name its declaration or offer names. A server with `oauth.clientSecret`, `oauth.authServerMetadataUrl`, or
+`auth.provider` is left out (the secret goes to a metadata-selected or provider-credential endpoint); stdio servers'
+`command`, `args`, `cwd`, and `env` are fixed left out with the `runs a program` reason. `$schema` drops.
+
 ### Model names and endpoint paths
 
 - opencode2's `model` and `small_model` name a model the unit or the catalogue declares, or any model of a catalogued

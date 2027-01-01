@@ -22,6 +22,8 @@ import (
 const (
 	piSeedSettingsRelPath = ".pi/agent/settings.json"
 	piSeedModelsRelPath   = piModelsPath
+	piSeedMCPRelPath      = piMCPConfigPath
+	piSeedMCPURL          = "https://mcp.journeys.example/mcp"
 	piSeedPackage         = "npm:@example/pi-tools@1.0.0"
 	piSeedProxy           = "http://proxy.example:8080"
 	piSeedPrompt          = "journeys pi strict-seed turn"
@@ -117,7 +119,25 @@ func piSeedModelsDocument(addr string) string {
 }`
 }
 
-// piSeedHostConfig is the settings and providers the journey's host holds.
+// piSeedMCPDocument is the host mcp.json of the journey: one remote HTTP
+// server the import takes over and one stdio server whose program stays out.
+var piSeedMCPDocument = mustJSON(map[string]any{
+	"$schema": "https://pi.dev/schemas/mcp.schema.json",
+	"mcpServers": map[string]any{
+		"docs": map[string]any{
+			"type":    "http",
+			"url":     piSeedMCPURL,
+			"enabled": false,
+		},
+		"local": map[string]any{
+			"command": "npx",
+			"args":    []string{"-y", "@example/journeys-mcp"},
+		},
+	},
+})
+
+// piSeedHostConfig is the settings, providers and MCP servers the journey's
+// host holds.
 func piSeedHostConfig(c *Context) (map[string]string, error) {
 	if c.Stub == nil {
 		return nil, errors.New("no stub provider on the context; seed it first")
@@ -125,6 +145,7 @@ func piSeedHostConfig(c *Context) (map[string]string, error) {
 	return map[string]string{
 		piSeedSettingsRelPath: piSeedSettingsDocument,
 		piSeedModelsRelPath:   piSeedModelsDocument(c.Stub.Addr()),
+		piSeedMCPRelPath:      piSeedMCPDocument,
 	}, nil
 }
 
@@ -174,8 +195,11 @@ var strictPiSeedJourney = Journey{
 			"providers.ollama-local.baseUrl",
 			"providers.ollama-local.apiKey",
 			"providers.ollama-local.models",
+			"mcpServers.docs",
+			"mcpServers.local",
 			"packages",
 			"httpProxy",
+			"runs a program",
 			"runs pi packages; install them in the sandbox",
 			"sends model requests and keys through a proxy",
 		)),
@@ -309,7 +333,14 @@ func StepAssertPiSeedScope() Step {
 			if modelsErr != nil {
 				return fmt.Errorf("read the managed models: %w", modelsErr)
 			}
-			return piSeedModelsProblem(string(models))
+			if problem := piSeedModelsProblem(string(models)); problem != nil {
+				return problem
+			}
+			mcp, mcpErr := os.ReadFile(filepath.Join(scope.AgentConfigDir(piAgentName), "mcp.json"))
+			if mcpErr != nil {
+				return fmt.Errorf("read the managed mcp: %w", mcpErr)
+			}
+			return piSeedMCPProblem(string(mcp))
 		},
 	})
 }
@@ -383,6 +414,37 @@ func piSeedModelsProblem(managed string) error {
 	} {
 		if strings.Contains(managed, token) {
 			return fmt.Errorf("the managed models hold %q:\n%s", token, managed)
+		}
+	}
+	return nil
+}
+
+// piSeedMCPProblem names what the managed MCP file holds: the imported remote
+// server as written, and none of the host's schema link, stdio server or
+// program.
+func piSeedMCPProblem(managed string) error {
+	mcp, err := decodeJSONSettings(managed)
+	if err != nil {
+		return err
+	}
+	servers, _ := mcp["mcpServers"].(map[string]any)
+	if servers == nil {
+		return fmt.Errorf("want the imported MCP servers:\n%s", managed)
+	}
+	docs, _ := servers["docs"].(map[string]any)
+	url, _ := docs["url"].(string)
+	if url != piSeedMCPURL {
+		return fmt.Errorf("want the imported remote server's URL, got %q:\n%s", url, managed)
+	}
+	if enabled, found := docs["enabled"]; !found || enabled != false {
+		return fmt.Errorf("want the imported remote server disabled as written:\n%s", managed)
+	}
+	if _, found := servers["local"]; found {
+		return fmt.Errorf("the managed MCP servers keep the stdio server:\n%s", managed)
+	}
+	for _, token := range []string{"$schema", `"local"`, `"command"`, `"args"`, "npx"} {
+		if strings.Contains(managed, token) {
+			return fmt.Errorf("the managed MCP servers hold %q:\n%s", token, managed)
 		}
 	}
 	return nil
