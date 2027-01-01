@@ -225,12 +225,13 @@ func stepTakeOverUndecidedSetting(name string) Step {
 }
 
 // stepTakeOverGatewayEndpoints answers the host-gateway endpoint questions the
-// import asks one by one, in the review's order: each ask shows the gateway
-// warning fresh, so every provider's wait reads only the output its answer
-// leaves out. The wait's starting point is taken before the answer goes, so a
-// question pi already shows beside it stays inside the next wait's window.
-// The wait needs the warning and not the provider's line, because the summary
-// already shows the line.
+// import asks one by one, in the review's order. The warning appears only in
+// the ask, so the first wait reads the whole session output: the answer that
+// triggers the question went in the preceding step, and the question can be on
+// screen before this step starts. Each following wait starts before its answer
+// goes, so it sees only the next question's warning. The wait needs the
+// warning and not the provider's line, because the summary already shows the
+// line.
 func stepTakeOverGatewayEndpoints(providers ...string) Step {
 	return Step{
 		Name: "the user takes over the host-gateway endpoints of " + strings.Join(providers, ", "),
@@ -239,7 +240,7 @@ func stepTakeOverGatewayEndpoints(providers ...string) Step {
 			if err != nil {
 				return err
 			}
-			read := len(ses.Output())
+			read := 0
 			for _, provider := range providers {
 				if err := waitFreshMarker(
 					ses,

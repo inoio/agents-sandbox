@@ -478,3 +478,8 @@ suite's root lock both serialize the spine's invocation against any other run. T
 - The driver's own `TestMain` must install its acyclic fail-fast mocks, like every test package.
 - A journey under load must not become a host-dependent flake (no fixed wall-clock against a real
   VM; reuse the readiness/quit-tap pattern).
+- A wait that fails on a reaped session drains the pty read loop first (`journeys/wait.go`'s
+  `outputDrainGrace`): the reap can land before the reader has taken the output written just
+  before the exit, and a drain-less exit report turns a printed marker into `the session exited
+  before …` — the home-volume-offer settle wait's CI flake. The driver's marker waits drain
+  identically.
