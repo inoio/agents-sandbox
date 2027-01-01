@@ -34,6 +34,7 @@ func acquireHomeVolumeWriteLock(
 var acquireVolumeWriteLock = acquireHomeVolumeWriteLock
 
 // acquireProjectVMLock is the seam for the exclusive project-VM lifecycle lock
-// a writable volume edit holds before its source-volume write lock; tests
-// replace it to simulate acquisition failure.
-var acquireProjectVMLock = state.AcquireProjectVMLock
+// a writable volume edit holds before its source-volume write lock; its wait
+// ends when the operation's context does. Tests replace it to simulate
+// acquisition failure.
+var acquireProjectVMLock = state.AcquireProjectVMLockContext

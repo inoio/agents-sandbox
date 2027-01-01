@@ -1,12 +1,14 @@
 package hostlock
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
 	"syscall"
 	"testing"
+	"time"
 )
 
 func TestAcquireExclusiveCreatesPrivateDirAndFile(t *testing.T) {
@@ -294,4 +296,62 @@ func TestAcquireWithTakesTheLockItIsGiven(t *testing.T) {
 		t.Fatalf("AcquireWith(ExclusiveNonBlocking) on a free lock: %v", err)
 	}
 	second()
+}
+
+func TestAcquireExclusiveContextOpenError(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.Mkdir(filepath.Join(dir, "test.lock"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+
+	if _, err := AcquireExclusiveContext(context.Background(), dir, "test.lock"); err == nil {
+		t.Fatal("AcquireExclusiveContext() error = nil, want an open failure")
+	}
+}
+
+func TestAcquireExclusiveContextFlockError(t *testing.T) {
+	wantErr := errors.New("flock failed")
+	original := flock
+	flock = func(int, int) error { return wantErr }
+	t.Cleanup(func() { flock = original })
+
+	if _, err := AcquireExclusiveContext(context.Background(), t.TempDir(), "test.lock"); !errors.Is(err, wantErr) {
+		t.Fatalf("AcquireExclusiveContext() error = %v, want %v", err, wantErr)
+	}
+}
+
+func TestAcquireExclusiveContextCancelsWait(t *testing.T) {
+	dir := t.TempDir()
+	release, err := AcquireExclusive(dir, "test.lock")
+	if err != nil {
+		t.Fatalf("AcquireExclusive: %v", err)
+	}
+	defer release()
+
+	ctx, cancel := context.WithCancel(context.Background())
+	result := make(chan error, 1)
+	go func() {
+		acquired, acquireErr := AcquireExclusiveContext(ctx, dir, "test.lock")
+		if acquireErr == nil {
+			acquired()
+		}
+		result <- acquireErr
+	}()
+	time.Sleep(20 * time.Millisecond) //testenv:allow let the waiter goroutine block on the lock before cancelling
+	cancel()
+	select {
+	case err := <-result:
+		if !errors.Is(err, context.Canceled) {
+			t.Fatalf("AcquireExclusiveContext error = %v, want context.Canceled", err)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("cancelling the context did not stop AcquireExclusiveContext")
+	}
+
+	release()
+	acquired, err := AcquireExclusiveContext(context.Background(), dir, "test.lock")
+	if err != nil {
+		t.Fatalf("AcquireExclusiveContext after release: %v", err)
+	}
+	acquired()
 }

@@ -1,6 +1,7 @@
 package state
 
 import (
+	"context"
 	"errors"
 	"os"
 	"path/filepath"
@@ -505,4 +506,64 @@ func TestLockProjectVMForDestroy(t *testing.T) {
 			}
 		}
 	})
+}
+
+func TestAcquireProjectVMLockContextCancelsWaitWithoutTakingTheLock(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	k := testKey()
+
+	held, err := AcquireProjectVMLock(k)
+	if err != nil {
+		t.Fatalf("AcquireProjectVMLock: %v", err)
+	}
+	heldReleased := false
+	t.Cleanup(func() {
+		if !heldReleased {
+			held()
+		}
+	})
+
+	ctx, cancel := context.WithCancel(context.Background())
+	result := make(chan error, 1)
+	go func() {
+		release, acquireErr := AcquireProjectVMLockContext(ctx, k)
+		if acquireErr == nil {
+			release()
+		}
+		result <- acquireErr
+	}()
+	time.Sleep(20 * time.Millisecond) //testenv:allow let the waiter goroutine block on the lock before cancelling
+	cancel()
+
+	select {
+	case err := <-result:
+		if !errors.Is(err, context.Canceled) {
+			t.Fatalf("AcquireProjectVMLockContext error = %v, want context.Canceled", err)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("cancelling the context did not stop AcquireProjectVMLockContext")
+	}
+
+	held()
+	heldReleased = true
+	release, ok, err := TryProjectVMLock(k)
+	if err != nil || !ok {
+		t.Fatalf("TryProjectVMLock after the cancelled wait = (ok %v, %v), want the free lock", ok, err)
+	}
+	release()
+}
+
+// TestAcquireProjectVMLockContextRejectsARelativeStateRoot keeps the context
+// variant on the same absolute-root guard as the other project-VM lock routes.
+func TestAcquireProjectVMLockContextRejectsARelativeStateRoot(t *testing.T) {
+	withRelativeStateRoot(t)
+
+	release, err := AcquireProjectVMLockContext(context.Background(), testKey())
+	if err == nil {
+		release()
+		t.Fatal("AcquireProjectVMLockContext with a relative state root = nil error, want a rejection")
+	}
+	if release != nil {
+		t.Fatal("a rejected AcquireProjectVMLockContext returned a release")
+	}
 }

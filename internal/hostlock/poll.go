@@ -5,6 +5,8 @@ import (
 	"time"
 )
 
+const defaultPollInterval = 50 * time.Millisecond
+
 // PollAcquire calls try until it acquires the lock, returns an error, or ctx
 // ends. Between failed attempts it waits interval; a non-positive interval
 // falls back to a minimal delay so a caller cannot busy-loop. A context end

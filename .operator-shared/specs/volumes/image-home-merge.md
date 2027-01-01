@@ -95,8 +95,9 @@ for the whole operation, including its interactive `/src` session, and the keep 
 the final manifest record. A keep merge holds the key's project-VM lock while it takes and holds this lock; a
 writable `volume edit` session takes the same exclusive project-VM lock first, rechecks that no project VM is active
 under it, then waits for the volume lock and holds both for the whole operation, so a keep merge that recreated or
-started the project VM while the edit waited is refused instead of mutating a mounted home. A keep merge that finds
-the lock held waits (announcing the wait) rather than racing saves in the edit session; cancellation or a failed
+started the project VM while the edit waited is refused instead of mutating a mounted home. The edit's wait for the
+project-VM lock ends with the operation's context, returning a context error without taking either lock. A keep
+merge that finds the lock held waits (announcing the wait) rather than racing saves in the edit session; cancellation or a failed
 acquire returns an actionable error naming the volume and the edit session. After acquiring the volume lock, a volume
 operation re-reads state and re-runs its source/replacement plan; if the current home changed while it waited, it
 releases the stale lock, reacquires the lock for the new source, and re-plans before opening any session. Dry runs and

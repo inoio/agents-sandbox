@@ -4,6 +4,7 @@
 package hostlock
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"os"
@@ -20,6 +21,33 @@ var flock = syscall.Flock
 // releases the lock.
 func AcquireExclusive(dir, name string) (func(), error) {
 	return acquire(dir, name, Exclusive)
+}
+
+// AcquireExclusiveContext creates dir (0700) if needed, opens dir/name (0600)
+// and waits for an exclusive flock on it until ctx ends. The returned function
+// releases the lock; cancellation or a deadline ends the wait with ctx.Err()
+// wrapped.
+func AcquireExclusiveContext(ctx context.Context, dir, name string) (func(), error) {
+	f, path, err := openLockFile(dir, name)
+	if err != nil {
+		return nil, err
+	}
+	release := func() { _ = f.Close() }
+	acquiredRelease, _, err := PollAcquire(ctx, defaultPollInterval, func() (func(), bool, error) {
+		lockErr := ExclusiveNonBlocking(f)
+		if lockErr == nil {
+			return release, true, nil
+		}
+		if IsContention(lockErr) {
+			return nil, false, nil
+		}
+		return nil, false, lockErr
+	})
+	if err != nil {
+		release()
+		return nil, fmt.Errorf("flock %s: %w", path, err)
+	}
+	return acquiredRelease, nil
 }
 
 // AcquireShared is AcquireExclusive with a shared flock: any number of shared
@@ -50,19 +78,27 @@ func TryAcquireExclusive(dir, name string) (func(), bool, error) {
 }
 
 func acquire(dir, name string, lock func(*os.File) error) (func(), error) {
-	if err := os.MkdirAll(dir, 0o700); err != nil {
-		return nil, fmt.Errorf("create lock dir: %w", err)
-	}
-	path := filepath.Join(dir, name)
-	f, err := os.OpenFile(path, os.O_CREATE|os.O_RDWR, 0o600)
+	f, path, err := openLockFile(dir, name)
 	if err != nil {
-		return nil, fmt.Errorf("open lock %s: %w", path, err)
+		return nil, err
 	}
 	if err := lock(f); err != nil {
 		_ = f.Close()
 		return nil, fmt.Errorf("flock %s: %w", path, err)
 	}
 	return func() { _ = f.Close() }, nil
+}
+
+func openLockFile(dir, name string) (*os.File, string, error) {
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return nil, "", fmt.Errorf("create lock dir: %w", err)
+	}
+	path := filepath.Join(dir, name)
+	f, err := os.OpenFile(path, os.O_CREATE|os.O_RDWR, 0o600)
+	if err != nil {
+		return nil, "", fmt.Errorf("open lock %s: %w", path, err)
+	}
+	return f, path, nil
 }
 
 // Exclusive blocks until it holds an exclusive flock on f.

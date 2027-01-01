@@ -457,7 +457,7 @@ func acquireWritableSourceLease(
 	reuse bool,
 	ui OpsUI,
 ) (sourceVolumeLease, error) {
-	releaseProjectVM, err := acquireProjectVMLock(k)
+	releaseProjectVM, err := acquireProjectVMLock(ctx, k)
 	if err != nil {
 		return sourceVolumeLease{}, fmt.Errorf("acquire project-VM lock for volume edit: %w", err)
 	}
