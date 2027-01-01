@@ -235,9 +235,9 @@ var opencode2Rows = func() []policyRow {
 		} {
 			rows = append(
 				rows,
-				row(valueRow(reviewed.decision), server...).asMCPServer(reviewedEntryEffect(reviewed)),
+				row(reviewedOrLocalEntryDecision(reviewed), server...).asMCPServer(reviewedEntryEffect(reviewed)),
 				rowAndBelow(
-					reviewedScalarRow(configdecode.TransferString, remoteServerType),
+					valueRow(reviewedOrLocalTypeDecision),
 					under(server, named("type"))...).
 					havingByValue(onlyHarmless(remoteServerType), undecided),
 				rowAndBelow(
@@ -245,21 +245,53 @@ var opencode2Rows = func() []policyRow {
 					under(server, named("url"))...).
 					havingByValue(onlyHarmless(reviewed.endpoints...), undecided),
 				rowAndBelow(pathRow(falseOnly), under(server, named(keyOAuth))...).having(harmless),
-				rowAndBelow(pathRow(unsupportedSetting), under(server, named(keyEnvironment))...),
-				// Spelled so a refusal below them can name them.
-				unreviewedRowAndBelow(under(server, named("command", "cwd"))...),
+				row(pathRow(localMCPServerEnvironmentDecision), under(server, named(keyEnvironment))...).
+					havingEffect(localMCPServerEnvironmentEffect),
+				row(
+					pathRow(localMCPServerEnvironmentEntryDecision),
+					under(server, named(keyEnvironment), anyKey)...).
+					havingEffect(localMCPServerEnvironmentEffect),
+				row(pathRow(localMCPServerCommandDecision), under(server, named(keyCommand))...).
+					havingEffect(localMCPServerCommandEffect),
+				row(pathRow(localMCPServerCwdDecision), under(server, named(keyCwd))...).
+					havingEffect(localMCPServerCwdEffect),
+				row(pathRow(localMCPServerBoolDecision), under(server, named(keyDisabled, keyEnabled))...).
+					having(harmless),
 			)
 		}
+	}
+	for _, server := range [][]segment{
+		{named(keyMCP), named(keyMCPServers), mcpServerKey(nil)},
+		{named(keyMCP), mcpServerKey(legacyServerName)},
+	} {
+		rows = append(
+			rows,
+			row(pathRow(localMCPServerMemberTypeDecision), under(server, named("type"))...).having(harmless),
+			row(pathRow(localMCPServerCommandDecision), under(server, named(keyCommand))...).
+				havingEffect(localMCPServerCommandEffect),
+			row(pathRow(localMCPServerBoolDecision), under(server, named(keyDisabled, keyEnabled))...).
+				having(harmless),
+			row(pathRow(localMCPServerEnvironmentDecision), under(server, named(keyEnvironment))...).
+				havingEffect(localMCPServerEnvironmentEffect),
+			row(
+				pathRow(localMCPServerEnvironmentEntryDecision),
+				under(server, named(keyEnvironment), anyKey)...).
+				havingEffect(localMCPServerEnvironmentEffect),
+			row(pathRow(localMCPServerCwdDecision), under(server, named(keyCwd))...).
+				havingEffect(localMCPServerCwdEffect),
+		)
 	}
 	rows = append(rows, opencode2NativeProviderRows()...)
 	return append(
 		rows,
 		rowAndBelow(pathRow(falseOnly), named(keyMCP), named(keyMCPServers), anyKey, named(keyOAuth)).having(harmless),
 		rowAndBelow(pathRow(falseOnly), named(keyMCP), matching(legacyServerName), named(keyOAuth)).having(harmless),
-		rowAndBelow(pathRow(unsupportedSetting), named(keyMCP), named(keyMCPServers), anyKey, named(keyEnvironment)),
-		row(pathRow(mcpNameDecision), named(keyMCP), named(keyMCPServers), anyKey).asMCPServer(mcpServerEffect),
-		row(pathRow(mcpNameDecision), named(keyMCP), anyKey).asMCPServer(mcpServerEffect),
-		rowAndBelow(pathRow(unsupportedSetting), named(keyMCP), anyKey, named(keyEnvironment)),
+		rowAndBelow(pathRow(unsupportedSetting), named(keyMCP), named(keyMCPServers), anyKey, named(keyEnvironment)).
+			havingEffect(localMCPServerEnvironmentEffect),
+		row(pathRow(mcpServerEntryDecision), named(keyMCP), named(keyMCPServers), anyKey).asMCPServer(mcpServerEffect),
+		row(pathRow(mcpServerEntryDecision), named(keyMCP), anyKey).asMCPServer(mcpServerEffect),
+		rowAndBelow(pathRow(unsupportedSetting), named(keyMCP), anyKey, named(keyEnvironment)).
+			havingEffect(localMCPServerEnvironmentEffect),
 		row(numberRow(1, maxMCPTimeoutMillis, true), named(keyMCP), anyKey, named("timeout")).having(harmless),
 		unreviewedRow(named(keyMCP), anyKey, named("type", "url", "enabled", "command")),
 		rowAndBelow(pathRow(pluginSelectorAllowed), named(keyPlugin, keyPlugins)).
@@ -386,6 +418,17 @@ func (p opencode2Policy) Dependencies([]string) [][]string { return nil }
 // still judge the key, as for any unnamed one.
 func (p opencode2Policy) ShownSegment(keyPath []string) bool {
 	return !secretshape.LooksLikeSecretValue(keyPath[len(keyPath)-1]) && p.table().shownSegment(keyPath)
+}
+
+// sandboxReference reports whether keyPath holds a local MCP server
+// environment value that opencode2 expands from the sandbox environment: a
+// whole {env:NAME} reference. A ${NAME} value stays a dependency.
+func (opencode2Policy) sandboxReference(keyPath []string, value string) bool {
+	if len(keyPath) < 4 || len(keyPath) > 5 || keyPath[0] != keyMCP ||
+		keyPath[len(keyPath)-2] != keyEnvironment {
+		return false
+	}
+	return localMCPEnvironmentReference(value)
 }
 
 // OmittableEntries names the whole entries an import may leave out: the MCP

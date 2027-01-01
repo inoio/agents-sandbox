@@ -1234,6 +1234,8 @@ func TestCmdEditFailsClosedWhenTheRetainedLookupFails(t *testing.T) {
 // discarded with a warning and the retried edit creates a fresh replacement
 // whose commit clears the record.
 func TestCmdEditDiscardsAStaleRetainedRecordAndCreates(t *testing.T) {
+	// The expected name is derived after the run, so the clock must not move.
+	withFakeHomeVolumeClock(t)
 	mock, ui := setupVolumeOpsFixtures(t)
 	k := state.Key{Slug: "testproj-editStaleRetained", Agent: "opencode"}
 	stale := "agents-sandbox-home-testproj-editStaleRetained-opencode-20260814T132349"

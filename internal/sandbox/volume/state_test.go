@@ -69,6 +69,7 @@ func TestEnsureNewHome_NameCollisionRetries(t *testing.T) {
 // prefill, so it must neither create the volume nor record it in the state;
 // otherwise a later real run reuses a never-prefilled home.
 func TestEnsureNewHome_SkipVM_CreatesNothing(t *testing.T) {
+	withFakeHomeVolumeClock(t)
 	configpathstest.WithMockConfigPaths(t)
 
 	mock := &msbtest.MockMsbClient{

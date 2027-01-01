@@ -188,6 +188,71 @@ func TestManagedConfigRefusesAQwenNestedEnvCredential(t *testing.T) {
 	require.Empty(t, findings)
 }
 
+// The strict transfer for pi seeds only: the session's changed settings.json is
+// named once and no finding copies it, so whatever the seed imported holds.
+func TestManagedConfigNamesPiChangedSettingsAndProposesNothing(t *testing.T) {
+	home := t.TempDir()
+	writeManagedConfig(t, home, ".pi/agent/settings.json", `{"theme":"dark","quietStartup":true}`)
+	ui := &termiotest.Mock{}
+
+	findings, err := ManagedConfigFindings(ManagedConfigFacts{
+		Home: home, Agent: "pi", StrictTransfer: true,
+		ReadBack: changedConfigBack(".pi/agent/settings.json"), Logger: ui,
+	})
+	require.NoError(t, err)
+	require.Empty(t, findings)
+	require.Equal(t, []string{
+		"Did not save changed .pi/agent/settings.json: the strict transfer for pi does not save changes yet. " +
+			"Set them in your agents-sandbox config instead.",
+	}, ui.WarnCalls, "the warning names the changed unit member once, never a value")
+}
+
+// A changed file pi's unit does not read is not pi's settings change: neither a
+// finding nor the settings warning names it.
+func TestManagedConfigWarnsNothingButChangedPiUnitMembers(t *testing.T) {
+	home := t.TempDir()
+	writeManagedConfig(t, home, ".pi/agent/models.json", `{"providers":{"stub":{"apiKey":"sk-stub-key"}}}`)
+	ui := &termiotest.Mock{}
+
+	findings, err := ManagedConfigFindings(ManagedConfigFacts{
+		Home: home, Agent: "pi", StrictTransfer: true,
+		ReadBack: changedConfigBack(".pi/agent/models.json"), Logger: ui,
+	})
+	require.NoError(t, err)
+	require.Empty(t, findings)
+	require.Empty(t, ui.WarnCalls)
+}
+
+// An unchanged pi settings.json needs no warning even under the strict switch.
+func TestManagedConfigWarnsNothingForAnUnchangedPiSettings(t *testing.T) {
+	home := t.TempDir()
+	writeManagedConfig(t, home, ".pi/agent/settings.json", `{"theme":"dark"}`)
+	ui := &termiotest.Mock{}
+
+	findings, err := ManagedConfigFindings(ManagedConfigFacts{
+		Home: home, Agent: "pi", StrictTransfer: true,
+		ReadBack: readback.ReadBack{ConfigPaths: []string{".pi/agent/settings.json"}, Changed: nil},
+		Logger:   ui,
+	})
+	require.NoError(t, err)
+	require.Empty(t, findings)
+	require.Empty(t, ui.WarnCalls)
+}
+
+// With the strict switch off, pi keeps the heuristic write-back: a changed
+// settings.json without credentials still proposes the managed copy.
+func TestManagedConfigCopiesTheFileOfAnAgentWithoutAWriteBackPolicyOffTheSwitch(t *testing.T) {
+	home := t.TempDir()
+	writeManagedConfig(t, home, ".pi/agent/settings.json", `{"theme":"dark","quietStartup":true}`)
+
+	findings := managedConfigFindings(t, ManagedConfigFacts{
+		Home: home, Agent: "pi", ReadBack: changedConfigBack(".pi/agent/settings.json"),
+	})
+
+	require.Len(t, findings, 1)
+	require.Contains(t, string(findings[0].Writes[0].ManagedConfig().Content), `"theme":"dark"`)
+}
+
 // TestManagedConfigSubstitutesAnUnboundTopLevelEnvKey: a top-level env key no
 // entry binds (an envKey without an endpoint) is substituted like a bound one
 // whenever its name is among the proposed secrets. This pins the finder's rule

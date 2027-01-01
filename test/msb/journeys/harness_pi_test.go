@@ -73,9 +73,10 @@ func TestPiJourneyDisablesTheRadiusIntro(t *testing.T) {
 	}
 }
 
-// pi's host setup is its settings file, which carries the intro setting; its
-// provider stays in models.json, which the seed never copies, so the managed
-// config cannot hold the credential.
+// pi's host setup is its settings file, whose preferences the strict import
+// takes over and whose intro heading it drops; its provider stays in
+// models.json, which the seed never imports, so the managed config cannot
+// hold the credential.
 func TestPiLearnFactsSeedSettingsAndALoginStoreWithoutValues(t *testing.T) {
 	t.Parallel()
 	learn := Harnesses[piAgentName].Learn
@@ -83,11 +84,11 @@ func TestPiLearnFactsSeedSettingsAndALoginStoreWithoutValues(t *testing.T) {
 		t.Fatal("pi declares no learn facts")
 	}
 	config := learn.HostConfig("http://stub.test:1")
-	if config[piConfigPath] != piSettingsDocument || len(config) != 1 {
+	if config[piConfigPath] != piHostSettingsDocument || len(config) != 1 {
 		t.Errorf("HostConfig = %v, want only the settings file", config)
 	}
 	for _, key := range learn.ManagedConfigKeys {
-		if !strings.Contains(piSettingsDocument, key) {
+		if !strings.Contains(piHostSettingsDocument, key) {
 			t.Errorf("ManagedConfigKeys holds %q, which the host settings lack", key)
 		}
 	}

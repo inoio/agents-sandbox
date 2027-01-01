@@ -301,8 +301,8 @@ func TestJourneysSummary(t *testing.T) {
 				name:    "suite",
 				fixture: "suite.jsonl",
 				expected: "journeys: 6 cells: 2 passed, 2 failed, 2 skipped in 18m 13s\n" +
-					"journeys: fail uc1-learn-by-using/oh-my-pi: Then the learned scope holds the key\n" +
-					"journeys: fail harness-login/codex: Then the authorization link reaches the fake browser\n",
+					"journeys: fail harness-login/codex: Then the authorization link reaches the fake browser\n" +
+					"journeys: fail uc1-learn-by-using/oh-my-pi: Then the learned scope holds the key\n",
 			},
 			{
 				name:     "single cell",
@@ -314,8 +314,8 @@ func TestJourneysSummary(t *testing.T) {
 				fixture: "interrupted.jsonl",
 				expected: "journeys: 5 cells: 2 passed, 1 failed, 1 skipped, 1 no result\n" +
 					"journeys: warning: the suite did not report a complete result\n" +
-					"journeys: fail uc1-learn-by-using/oh-my-pi: Then the learned scope holds the key\n" +
-					"journeys: no result harness-login/opencode2\n",
+					"journeys: no result harness-login/opencode2\n" +
+					"journeys: fail uc1-learn-by-using/oh-my-pi: Then the learned scope holds the key\n",
 			},
 			{
 				name:    "build failure",
@@ -470,19 +470,12 @@ const suiteReport = `## Harness journeys
 **6 cells: 2 passed, 2 failed, 2 skipped** in 18m 13s
 
 
-### uc1-learn-by-using
-
-| Harness | Result | Duration | Detail |
-| --- | --- | --- | --- |
-| opencode2 | ✅ passed | 2m 3s |  |
-| oh-my-pi | ❌ failed | 3m 22s | Then the learned scope holds the key |
-
 ### core-session
 
 | Harness | Result | Duration | Detail |
 | --- | --- | --- | --- |
-| opencode2 | ✅ passed | 12m 2s |  |
 | claude-code | ⏭️ skipped | 250ms | learn mode on this harness waits for the product |
+| opencode2 | ✅ passed | 12m 2s |  |
 
 ### harness-login
 
@@ -496,8 +489,26 @@ const suiteReport = `## Harness journeys
 | --- | --- | --- | --- |
 | opencode2 | ⏭️ skipped | 350ms | set AGENTS_SANDBOX_JOURNEYS_SECRET_SPIKE=1 to run it: the host-gateway HTTPS route completes turns but delivers the unchanged secret placeholder; see #794 |
 
+### uc1-learn-by-using
+
+| Harness | Result | Duration | Detail |
+| --- | --- | --- | --- |
+| oh-my-pi | ❌ failed | 3m 22s | Then the learned scope holds the key |
+| opencode2 | ✅ passed | 2m 3s |  |
+
 ### Failures
 
+
+<details>
+<summary><b>harness-login / codex</b> - Then the authorization link reaches the fake browser</summary>
+
+~~~~
+journey "harness-login": Then the authorization link reaches the fake browser: the opener recorded no link
+    launcher session 1 of 1 (active) output:
+    no xdg-open on PATH
+~~~~
+
+</details>
 
 <details>
 <summary><b>uc1-learn-by-using / oh-my-pi</b> - Then the learned scope holds the key</summary>
@@ -507,17 +518,6 @@ journey "uc1-learn-by-using": Then the learned scope holds the key: the scope ha
     launcher session 2 of 2 (active) output:
     2026-12-12 02:10:11 WARN learn: no managed config layer
     stub-reply-1 shown
-~~~~
-
-</details>
-
-<details>
-<summary><b>harness-login / codex</b> - Then the authorization link reaches the fake browser</summary>
-
-~~~~
-journey "harness-login": Then the authorization link reaches the fake browser: the opener recorded no link
-    launcher session 1 of 1 (active) output:
-    no xdg-open on PATH
 ~~~~
 
 </details>
@@ -547,19 +547,12 @@ const interruptedReport = `## Harness journeys
 > ⚠️ The suite did not report a complete result (an interrupted or timed-out run), so the report may be missing what came after.
 
 
-### uc1-learn-by-using
-
-| Harness | Result | Duration | Detail |
-| --- | --- | --- | --- |
-| opencode2 | ✅ passed | 2m 3s |  |
-| oh-my-pi | ❌ failed | 3m 22s | Then the learned scope holds the key |
-
 ### core-session
 
 | Harness | Result | Duration | Detail |
 | --- | --- | --- | --- |
-| opencode2 | ✅ passed | 12m 2s |  |
 | claude-code | ⏭️ skipped | 250ms | learn mode on this harness waits for the product |
+| opencode2 | ✅ passed | 12m 2s |  |
 
 ### harness-login
 
@@ -567,8 +560,25 @@ const interruptedReport = `## Harness journeys
 | --- | --- | --- | --- |
 | opencode2 | ⚠️ no result | - |  |
 
+### uc1-learn-by-using
+
+| Harness | Result | Duration | Detail |
+| --- | --- | --- | --- |
+| oh-my-pi | ❌ failed | 3m 22s | Then the learned scope holds the key |
+| opencode2 | ✅ passed | 2m 3s |  |
+
 ### Failures
 
+
+<details>
+<summary><b>harness-login / opencode2</b> - ⚠️ no result</summary>
+
+~~~~
+Scenario: harness-login (opencode2)
+  Given the fake host opener is first on PATH
+~~~~
+
+</details>
 
 <details>
 <summary><b>uc1-learn-by-using / oh-my-pi</b> - Then the learned scope holds the key</summary>
@@ -578,16 +588,6 @@ journey "uc1-learn-by-using": Then the learned scope holds the key: the scope ha
     launcher session 2 of 2 (active) output:
     2026-12-12 02:10:11 WARN learn: no managed config layer
     stub-reply-1 shown
-~~~~
-
-</details>
-
-<details>
-<summary><b>harness-login / opencode2</b> - ⚠️ no result</summary>
-
-~~~~
-Scenario: harness-login (opencode2)
-  Given the fake host opener is first on PATH
 ~~~~
 
 </details>

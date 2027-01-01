@@ -23,7 +23,8 @@ import (
 // harness at it; it refuses to run after them.
 func StepStartStubOAuthServer() Step {
 	return Step{
-		Name: "an MCP server behind an OAuth authorization server is declared for the harness",
+		Name:         "an MCP server behind an OAuth authorization server is declared for the harness",
+		hostCallback: true,
 		Run: func(c *Context) error {
 			mcp, err := mcpFacts(c)
 			if err != nil {
@@ -160,17 +161,21 @@ func mcpFacts(c *Context) (MCPFacts, error) {
 // the adapter's MCP.LoginArgs under `agents-sandbox run`, or its
 // MCP.LoginCommand typed into `agents-sandbox shell`.
 func StepLaunchMCPLogin() Step {
-	return Step{Name: "the user signs the harness in to the MCP server", Run: func(c *Context) error {
-		mcp, err := mcpFacts(c)
-		if err != nil {
-			return err
-		}
-		if mcp.LoginCommand == nil {
-			launchClient(c, []string{runCommand}, mcp.LoginArgs(stubMCPServerName))
-			return nil
-		}
-		return launchShellCommand(c, mcp.LoginCommand(stubMCPServerName))
-	}}
+	return Step{
+		Name:         "the user signs the harness in to the MCP server",
+		hostCallback: true,
+		Run: func(c *Context) error {
+			mcp, err := mcpFacts(c)
+			if err != nil {
+				return err
+			}
+			if mcp.LoginCommand == nil {
+				launchClient(c, []string{runCommand}, mcp.LoginArgs(stubMCPServerName))
+				return nil
+			}
+			return launchShellCommand(c, mcp.LoginCommand(stubMCPServerName))
+		},
+	}
 }
 
 // shellPromptTimeout bounds the wait for the shell prompt, which includes a
@@ -186,29 +191,33 @@ const shellPromptMarker = "dev@"
 // command exited 0 and the stub's token endpoint issued a token, which it does
 // only for a code whose PKCE verifier matches.
 func StepAssertMCPLoginCompleted() Step {
-	return Step{Name: "the MCP sign-in completes with a token exchange in the VM", Run: func(c *Context) error {
-		if c.OAuth == nil {
-			return errors.New("no stub authorization server on the context")
-		}
-		ses, err := session(c)
-		if err != nil {
-			return err
-		}
-		code, err := ses.WaitExit(c.scaled(loginExitTimeout))
-		if err != nil {
-			return err
-		}
-		if code != 0 {
-			return fmt.Errorf("the MCP sign-in exited %d; output: %s", code, ses.OutputTail())
-		}
-		if len(c.OAuth.Issued()) == 0 {
-			return fmt.Errorf("the stub issued no token (requests: %+v)", c.OAuth.Requests())
-		}
-		// Keep the sign-in's token identities; the request history is reset
-		// after the VM has stopped, before testing their persisted use.
-		c.SignInTokens = c.OAuth.Issued()
-		return nil
-	}}
+	return Step{
+		Name:         "the MCP sign-in completes with a token exchange in the VM",
+		hostCallback: true,
+		Run: func(c *Context) error {
+			if c.OAuth == nil {
+				return errors.New("no stub authorization server on the context")
+			}
+			ses, err := session(c)
+			if err != nil {
+				return err
+			}
+			code, err := ses.WaitExit(c.scaled(loginExitTimeout))
+			if err != nil {
+				return err
+			}
+			if code != 0 {
+				return fmt.Errorf("the MCP sign-in exited %d; output: %s", code, ses.OutputTail())
+			}
+			if len(c.OAuth.Issued()) == 0 {
+				return fmt.Errorf("the stub issued no token (requests: %+v)", c.OAuth.Requests())
+			}
+			// Keep the sign-in's token identities; the request history is reset
+			// after the VM has stopped, before testing their persisted use.
+			c.SignInTokens = c.OAuth.Issued()
+			return nil
+		},
+	}
 }
 
 // StepResetMCPCalls runs after stopping the VM, so neither the login itself nor
@@ -243,7 +252,7 @@ func StepCallMCPServer() Step {
 		if err != nil {
 			return err
 		}
-		if err = typeUntilEchoed(
+		if err = typeForSubmit(
 			ses,
 			mcp.CallPrompt(stubMCPServerName),
 			promptTypeAttempts,

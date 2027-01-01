@@ -26,24 +26,149 @@ type slotAcquirer interface {
 	Acquire() (release func(), err error)
 }
 
-// runHarnessCell schedules one harness within its journey: it takes a slot from
-// the memory-gated pool, so a cell only starts a VM when the host can hold it.
-// A serial journey finishes each cell, including its subtest cleanup, before
-// the next starts, and the cell holds its slot for its whole life: the release
-// is registered before the cell's body, so the body's own cleanups (a launcher
-// close, image and worktree cleanup) run first under cleanups' last-in-first-out
-// order, and only then does the slot free.
-func runHarnessCell(journey Journey, parallel func(), slots slotAcquirer, tb journeyTB, run func()) {
-	if !journey.SerialHarnesses {
-		parallel()
-	}
+// cellDurationLogPrefix labels the runner's per-cell duration line, which the
+// journeys report reads instead of go test's elapsed time so the duration
+// excludes the wait for a predecessor or a VM slot.
+const cellDurationLogPrefix = "journey cell duration"
+
+// runHarnessCell takes a slot from the memory-gated pool, so a cell only starts
+// a VM when the host can hold it. The cell holds its slot for its whole life:
+// the release is registered before the cell's body, so the body's own cleanups
+// (a launcher close, image and worktree cleanup) run first under cleanups'
+// last-in-first-out order, and only then does the slot free. The duration is
+// measured once the slot is held and logged by the cell's last cleanup.
+func runHarnessCell(slots slotAcquirer, tb journeyTB, now func() time.Time, run func()) {
 	release, err := slots.Acquire()
+	started := now()
+	tb.Cleanup(func() {
+		tb.Logf("%s: %s", cellDurationLogPrefix, now().Sub(started).Round(time.Millisecond))
+	})
 	if err != nil {
 		tb.Fatalf("acquire a harness slot: %v", err)
 		return
 	}
 	tb.Cleanup(release)
 	run()
+}
+
+// journeyCell is one TestHarnessJourneys/<journey>/<harness> cell and the
+// earlier cells it must follow: every earlier cell on the same project (the
+// shared VM home volume) and every earlier login/OAuth callback cell (the fixed
+// host callback ports).
+type journeyCell struct {
+	journey      Journey
+	harness      string
+	project      string
+	hostCallback bool
+	predecessors []int
+}
+
+// scheduleJourneyCells flattens the journey table into cells in table order and
+// links each cell to its predecessors, so a cell waits for them before it runs
+// or takes a VM slot.
+func scheduleJourneyCells(journeys []Journey) []journeyCell {
+	var cells []journeyCell
+	for _, journey := range journeys {
+		for _, harness := range journey.Harnesses {
+			cells = append(cells, journeyCell{
+				journey:      journey,
+				harness:      harness,
+				project:      journeyProjectKey(journey, harness),
+				hostCallback: journeyUsesHostCallback(journey),
+			})
+		}
+	}
+	lastProject := map[string]int{}
+	// gomutants:disable-next-line INTEGER_INCREMENT reason="-1 and -2 are both negative sentinels; the only read is the >= 0 check, and only a cell index is ever stored"
+	lastCallback := -1
+	for index := range cells {
+		if previous, ok := lastProject[cells[index].project]; ok {
+			cells[index].predecessors = append(cells[index].predecessors, previous)
+		}
+		if cells[index].hostCallback && lastCallback >= 0 &&
+			!slices.Contains(cells[index].predecessors, lastCallback) {
+			cells[index].predecessors = append(cells[index].predecessors, lastCallback)
+		}
+		lastProject[cells[index].project] = index
+		if cells[index].hostCallback {
+			lastCallback = index
+		}
+	}
+	return cells
+}
+
+// journeyProjectKey is the project directory identity a cell runs in: the
+// harness's shared project unless a project-selection step gives it its own.
+func journeyProjectKey(journey Journey, harness string) string {
+	for _, step := range journey.Steps {
+		if step.projectLabel == "" {
+			continue
+		}
+		if step.projectForProviderConfig && !providerConfigInVM(harness) {
+			continue
+		}
+		return harness + "-" + step.projectLabel
+	}
+	return harness
+}
+
+func providerConfigInVM(harness string) bool {
+	adapter := Harnesses[harness]
+	return adapter.Learn != nil && adapter.Learn.ProviderConfigInVM
+}
+
+// journeyUsesHostCallback reports whether a journey's cells use fixed host
+// callback ports, either through SerialHarnesses or a login/OAuth callback step.
+func journeyUsesHostCallback(journey Journey) bool {
+	if journey.SerialHarnesses {
+		return true
+	}
+	return slices.ContainsFunc(journey.Steps, func(step Step) bool {
+		return step.hostCallback
+	})
+}
+
+// runScheduledCells starts ready cells in table order, at most concurrency at
+// once, so a ready cell waits in the runner's queue rather than in its slot
+// pool's Acquire timeout. A cell waiting for a predecessor takes no place in
+// the queue, and an omitted cell (a -run filter makes its subtest return
+// without running) frees its place through start returning, so its successors
+// still run. Cells do not call t.Parallel, so -parallel does not bound them.
+func runScheduledCells(cells []journeyCell, concurrency int, start func(journeyCell)) {
+	concurrency = max(concurrency, 1)
+	done := make([]bool, len(cells))
+	started := make([]bool, len(cells))
+	finished := make(chan int, len(cells))
+	running, completed := 0, 0
+	predecessorsFinished := func(cell journeyCell) bool {
+		for _, predecessor := range cell.predecessors {
+			if !done[predecessor] {
+				return false
+			}
+		}
+		return true
+	}
+	for completed < len(cells) {
+		for index := range cells {
+			if running >= concurrency {
+				// gomutants:disable-next-line INVERT_LOOP_CTRL reason="the scan cannot start a cell while running >= concurrency, so continuing it changes no state; the break only ends a scan that would find nothing"
+				break
+			}
+			if started[index] || !predecessorsFinished(cells[index]) {
+				continue
+			}
+			started[index] = true
+			running++
+			go func(index int) {
+				start(cells[index])
+				finished <- index
+			}(index)
+		}
+		index := <-finished
+		running--
+		done[index] = true
+		completed++
+	}
 }
 
 // skipJourneyError is the error a step returns to skip the rest of its journey,

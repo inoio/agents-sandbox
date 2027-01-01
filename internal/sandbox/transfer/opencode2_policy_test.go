@@ -1,6 +1,7 @@
 package transfer
 
 import (
+	"fmt"
 	"strconv"
 	"strings"
 	"testing"
@@ -422,9 +423,8 @@ func TestOpencode2UnreviewedPaths(t *testing.T) {
 		`{"provider":{"p":{"models":{"m":{"options":{"reasoningEffort":"high"}}}}}}`,
 		`{"provider":{"p":{"settings":{}}}}`,
 		`{"plugins":["opencode-plugin@1.2.3"]}`,
-		`{"mcp":{"local":{"type":"local","command":["npx","server"]}}}`,
 		`{"mcp":{"remote":{"type":"remote","url":"https://mcp.example.com/mcp"}}}`,
-		`{"mcp":{"oauth":{"type":"local"}}}`,
+		`{"mcp":{"oauth":{"type":"remote"}}}`,
 		`{"agent":{"reviewer":{"prompt":"x"}}}`,
 		`{"command":{"test":{"template":"x"}}}`,
 		`{"instructions":["AGENTS.md"]}`,
@@ -1211,7 +1211,8 @@ func TestOpencode2ToolRowsRefuseAValueOfTheWrongShape(t *testing.T) {
 		{`{"mcp":"x"}`, "mcp", outside},
 		{`{"mcp":{"` + strings.Repeat("s", 64) + `":{}}}`, "mcp." + strings.Repeat("s", 64), unreviewedAt},
 		{`{"mcp":{"` + strings.Repeat("s", 65) + `":{}}}`, "mcp." + strings.Repeat("s", 65), outside},
-		{`{"mcp":{"s":{"type":"local"}}}`, "mcp.s.type", unreviewedAt},
+		{`{"mcp":{"s":{"type":"local","command":["echo"]}}}`, "mcp.s.type", allowed},
+		{`{"mcp":{"s":{"type":"local","command":[]}}}`, "mcp.s.command", outside},
 		{
 			`{"mcp":{"s":{"identity":"acme"}}}`, "mcp.s.identity",
 			Decision{Disposition: Refuse, Reason: ReasonExcludedPath, CredentialHelper: true},
@@ -1529,7 +1530,7 @@ func TestOpencode2PermissionsIsAFlatListOfRules(t *testing.T) {
 func TestOpencode2ApprovesOnlyTheUserAuthorizedContainer(t *testing.T) {
 	t.Parallel()
 
-	result := opencode2Seed(t, `{"mcp":{"srv":{"type":"local"},"srv-other":{}}}`, "mcp.srv.**")
+	result := opencode2Seed(t, `{"mcp":{"srv":{"type":"remote"},"srv-other":{}}}`, "mcp.srv.**")
 
 	require.Equal(t, []TransferReason{ReasonUnsupportedPath}, reasons(result.Refusals),
 		"a sibling sharing the container's prefix stays unreviewed")
@@ -3128,5 +3129,301 @@ func TestOpencode2VocabularyRowsRefuseWrongTypesAndReferences(t *testing.T) {
 			t.Parallel()
 			require.Equal(t, []TransferReason{test.reason}, reasons(opencode2Seed(t, test.document).Refusals))
 		})
+	}
+}
+
+func TestMcpLocalCommandsNamesCommandsAndEndpointsAndRefusesTheRest(t *testing.T) {
+	t.Parallel()
+	mcp := func(content string) *configdecode.TransferValue {
+		t.Helper()
+		return lookupMember(parsedEffect(t, content), "mcp")
+	}
+	commands, ok := mcpLocalCommands(mcp(
+		`{"mcp":{"servers":{"sleep":{"type":"local","command":["sleep","60"]},` +
+			`"context7":{"type":"remote","url":"https://mcp.context7.com/mcp","oauth":false}}}}`))
+	require.True(t, ok)
+	require.Equal(t, "sleep 60, https://mcp.context7.com/mcp", commands)
+
+	commands, ok = mcpLocalCommands(mcp(
+		`{"mcp":{"servers":{"off":{"type":"local","command":["echo","off"],"disabled":true}}}}`))
+	require.True(t, ok)
+	require.Equal(t, "echo off ("+mcpSwitchedOffConsent+")", commands)
+
+	commands, ok = mcpLocalCommands(mcp(
+		`{"mcp":{"servers":{"tool":{"type":"local","command":["echo","` +
+			strings.Repeat("x", 201) + `"]}}}}`))
+	require.False(t, ok)
+	require.Empty(t, commands)
+
+	_, ok = mcpLocalCommands(mcp(
+		`{"mcp":{"servers":{"context7":{"type":"remote","url":"https://mcp.context7.com/mcp","oauth":false}}}}`))
+	require.False(t, ok)
+
+	_, ok = mcpLocalCommands(mcp(
+		`{"mcp":{"servers":{"local":{"type":"local","command":["echo"]},` +
+			`"other":{"type":"remote","url":"https://other.example/mcp","oauth":false}}}}`))
+	require.False(t, ok)
+}
+
+func TestOpencode2LocalMCPServerCwdStaysInTheWorkspace(t *testing.T) {
+	t.Parallel()
+	for name, documentFormat := range map[string]string{
+		"native": `{"mcp":{"servers":{"tool":%s}}}`,
+		"legacy": `{"mcp":{"tool":%s}}`,
+	} {
+		for cwd, admitted := range map[string]bool{
+			".":                  true,
+			"./x":                true,
+			"tools/x":            true,
+			"/workspace":         true,
+			"/workspace/tools":   true,
+			"":                   true,
+			"..":                 false,
+			"x/..":               false,
+			"a/../b":             false,
+			"~":                  false,
+			"~/tools":            false,
+			"~other/x":           false,
+			"tools/~/x":          false,
+			"$HOME/x":            false,
+			"${HOME}/x":          false,
+			"/tmp/x":             false,
+			"/etc":               false,
+			"/workspace/../etc":  false,
+			"/workspace-other/x": false,
+		} {
+			entry := `{"type":"local","command":["echo"],"cwd":` + strconv.Quote(cwd) + `}`
+			document := fmt.Sprintf(documentFormat, entry)
+			result := opencode2Seed(t, document)
+			if admitted {
+				require.Empty(t, result.Refusals, "%s %q", name, cwd)
+				require.NotNil(t, result.Content, "%s %q", name, cwd)
+				continue
+			}
+			require.Equal(t, []TransferReason{ReasonValueOutsideDomain}, reasons(result.Refusals), "%s %q", name, cwd)
+			require.Equal(t, "names a file outside the sandbox", result.Refusals[0].Meaning, "%s %q", name, cwd)
+		}
+	}
+}
+
+func TestOpencode2LocalMCPServerEnvironmentUsesTheEnvTableRule(t *testing.T) {
+	t.Parallel()
+	for name, documentFormat := range map[string]string{
+		"native": `{"mcp":{"servers":{"tool":%s}}}`,
+		"legacy": `{"mcp":{"tool":%s}}`,
+	} {
+		for environment, wantReason := range map[string]TransferReason{
+			`{}`:                                            "",
+			`{"LOG_LEVEL":"info"}`:                          "",
+			`{"MCP_API_KEY":"{env:MCP_API_KEY}"}`:           "",
+			`{"MCP_API_KEY":"${MCP_API_KEY}"}`:              ReasonUnauthorizedReference,
+			`{"LOG_LEVEL":"${LOG_LEVEL}"}`:                  ReasonUnauthorizedReference,
+			`{"SSH_KEY_FILE":"/home/dev/.ssh/id_ed25519"}`:  "",
+			`{"EMPTY":""}`:                                  "",
+			`{"PATH":"/usr/bin"}`:                           "",
+			`{"LD_LIBRARY_PATH":"/usr/lib"}`:                "",
+			`{"NODE_OPTIONS":"--require ./x.js"}`:           "",
+			`{"LD_PRELOAD":"/lib/libfoo.so"}`:               "",
+			`{"npm_config_script_shell":"/bin/sh"}`:         "",
+			`{"MCP_API_KEY":"sk-live-abc123def456"}`:        ReasonExcludedPath,
+			`{"GREETING":"q7Rk2mVx9TzLp4Ws"}`:               ReasonExcludedPath,
+			`{"NODE_OPTIONS":"sk-live-abc123def456"}`:       ReasonExcludedPath,
+			`{"npm_config_foo":"bar"}`:                      ReasonExcludedPath,
+			`{"MCP_API_KEY":"{file:/etc/key}"}`:             ReasonUnauthorizedReference,
+			`{"MCP_API_KEY":"a=${MCP_API_KEY},b=abcdefgh"}`: ReasonUnauthorizedReference,
+			`{"LOG_LEVEL":5}`:                               ReasonValueOutsideDomain,
+			`{"MCP_API_KEY":84736251}`:                      ReasonExcludedPath,
+		} {
+			entry := `{"type":"local","command":["echo"],"environment":` + environment + `}`
+			document := fmt.Sprintf(documentFormat, entry)
+			result := opencode2Seed(t, document)
+			if wantReason == "" {
+				require.Empty(t, result.Refusals, "%s %s", name, environment)
+				require.NotNil(t, result.Content, "%s %s", name, environment)
+				continue
+			}
+			require.Contains(t, reasons(result.Refusals), wantReason, "%s %s", name, environment)
+			require.NotContains(t, string(result.Content), "sk-live-abc123def456", name)
+			require.NotContains(t, string(result.Content), "q7Rk2mVx9TzLp4Ws", name)
+		}
+	}
+	review, ok := ReviewCommands(opencode2TransferPolicy(), parsedEffect(t,
+		`{"mcp":{"servers":{"tool":{"type":"local","command":["echo"],`+
+			`"environment":{"LD_LIBRARY_PATH":"/usr/lib"}}}}}`))
+	require.True(t, ok)
+	require.Len(t, review.Runnable, 1)
+	require.Equal(t, "environment: LD_LIBRARY_PATH=/usr/lib", review.Runnable[0].Detail)
+}
+
+func TestOpencode2LocalMCPServerRefusesEnvironmentOnARemoteServer(t *testing.T) {
+	t.Parallel()
+	result := opencode2Seed(t,
+		`{"mcp":{"servers":{"context7":{"type":"remote","url":"https://mcp.context7.com/mcp",`+
+			`"oauth":false,"environment":{"LOG_LEVEL":"info"}}}}}`,
+		everyTopLevelKey(t,
+			`{"mcp":{"servers":{"context7":{"type":"remote","url":"https://mcp.context7.com/mcp",`+
+				`"oauth":false,"environment":{"LOG_LEVEL":"info"}}}}}`)...)
+
+	require.Contains(t, reasons(result.Refusals), ReasonValueOutsideDomain)
+}
+
+func TestMcpLocalCommandsNamesCwdAndEnvironmentInTheConsent(t *testing.T) {
+	t.Parallel()
+	mcp := func(content string) *configdecode.TransferValue {
+		t.Helper()
+		return lookupMember(parsedEffect(t, content), "mcp")
+	}
+	commands, ok := mcpLocalCommands(mcp(
+		`{"mcp":{"servers":{"everything":{"type":"local",` +
+			`"command":["npx","-y","@modelcontextprotocol/server-everything"],` +
+			`"cwd":".","environment":{"LOG_LEVEL":"info","MCP_API_KEY":"{env:MCP_API_KEY}"}}}}}`))
+	require.True(t, ok)
+	require.Equal(t, "npx -y @modelcontextprotocol/server-everything "+
+		"(cwd: .; environment: LOG_LEVEL=info, MCP_API_KEY from {env:MCP_API_KEY})", commands)
+
+	commands, ok = mcpLocalCommands(mcp(
+		`{"mcp":{"servers":{"off":{"type":"local","command":["echo","off"],` +
+			`"cwd":".","disabled":true}}}}`))
+	require.True(t, ok)
+	require.Equal(t, "echo off (cwd: .) ("+mcpSwitchedOffConsent+")", commands)
+
+	for _, content := range []string{
+		`{"mcp":{"servers":{"tool":{"type":"local","command":["echo"],"cwd":".."}}}}`,
+		`{"mcp":{"servers":{"tool":{"type":"local","command":["echo"],` +
+			`"environment":{"LOG_LEVEL":"` + strings.Repeat("x", 201) + `"}}}}}`,
+		`{"mcp":{"servers":{"tool":{"type":"local","command":["echo"],` +
+			`"environment":{"MCP_API_KEY":"sk-live-abc123def456"}}}}}`,
+	} {
+		_, ok = mcpLocalCommands(mcp(content))
+		require.False(t, ok, content)
+	}
+}
+
+func TestMcpCommandsReviewableChecksEnvironmentAndCwdAgainstCredentials(t *testing.T) {
+	t.Parallel()
+	mcp := func(content string) *configdecode.TransferValue {
+		t.Helper()
+		return lookupMember(parsedEffect(t, content), "mcp")
+	}
+	held := mcp(`{"mcp":{"servers":{"tool":{"type":"local","command":["echo"],` +
+		`"cwd":".","environment":{"LOG_LEVEL":"plainword"}}}}}`)
+	require.False(t, mcpCommandsReviewable(held, func(value string) bool { return value == "plainword" }))
+	require.True(t, mcpCommandsReviewable(held, func(string) bool { return false }))
+
+	outside := mcp(`{"mcp":{"servers":{"tool":{"type":"local","command":["echo"],"cwd":".."}}}}`)
+	require.False(t, mcpCommandsReviewable(outside, func(string) bool { return false }))
+
+	long := mcp(`{"mcp":{"servers":{"tool":{"type":"local","command":["echo"],` +
+		`"environment":{"SERVICE_URL":"https://example.com/` + strings.Repeat("x", 201) + `"}}}}}`)
+	require.False(t, mcpCommandsReviewable(long, func(string) bool { return false }))
+}
+
+func TestOpencode2LocalMCPEnvironmentReferenceIsNotASecretDependency(t *testing.T) {
+	t.Parallel()
+	result := opencode2Seed(t,
+		`{"mcp":{"servers":{"tool":{"type":"local","command":["echo"],`+
+			`"environment":{"MCP_API_KEY":"{env:MCP_API_KEY}","OTHER":"{env:OTHER_KEY}"}}}}}`)
+
+	require.Empty(t, result.Refusals)
+	require.NotContains(t, result.Dependencies, "MCP_API_KEY")
+	require.NotContains(t, result.Dependencies, "OTHER_KEY")
+}
+
+func TestOpencode2LocalMCPEnvironmentRefusesADollarReference(t *testing.T) {
+	t.Parallel()
+	for name, documentFormat := range map[string]string{
+		"native": `{"mcp":{"servers":{"tool":%s}}}`,
+		"legacy": `{"mcp":{"tool":%s}}`,
+	} {
+		document := fmt.Sprintf(documentFormat,
+			`{"type":"local","command":["echo"],"environment":{"LOG_LEVEL":"${LOG_LEVEL}"}}`)
+		result := opencode2Seed(t, document)
+
+		require.Equal(t, []TransferReason{ReasonUnauthorizedReference}, reasons(result.Refusals), name)
+		require.Contains(t, result.Refusals[0].Meaning, "`{env:NAME}`", name)
+		require.Nil(t, result.Content, name)
+	}
+}
+
+func TestOpencode2SandboxReferenceOnlyMatchesBraceEnv(t *testing.T) {
+	t.Parallel()
+	policy := opencode2TransferPolicy()
+	for name, document := range map[string]string{
+		"native": `{"mcp":{"servers":{"tool":{"type":"local","command":["echo"],` +
+			`"environment":{"EXPANDED":"{env:EXPANDED}","LITERAL":"${LITERAL}","PLAIN":"info"}}}}}`,
+		"legacy": `{"mcp":{"tool":{"type":"local","command":["echo"],` +
+			`"environment":{"EXPANDED":"{env:EXPANDED}","LITERAL":"${LITERAL}","PLAIN":"info"}}}}`,
+	} {
+		root := parsedEffect(t, document).Root
+		require.Equal(t, []string{"LITERAL"}, ReferenceNamesExcept(policy, nil, root), name)
+	}
+}
+
+func TestOpencode2SandboxReferenceMatchesOnlyLocalMCPEnvironmentPaths(t *testing.T) {
+	t.Parallel()
+	policy := opencode2Policy{}
+	for _, test := range []struct {
+		keyPath []string
+		want    bool
+	}{
+		{[]string{"mcp", "servers", "tool", "environment", "MCP_API_KEY"}, true},
+		{[]string{"mcp", "tool", "environment", "MCP_API_KEY"}, true},
+		{[]string{"mcp", "environment", "MCP_API_KEY"}, false},
+		{[]string{"mcp", "servers", "tool", "environment"}, false},
+		{[]string{"mcp", "servers", "tool", "x", "environment", "MCP_API_KEY"}, false},
+		{[]string{"provider", "tool", "environment", "MCP_API_KEY"}, false},
+		{[]string{"mcp", "servers", "tool", "other", "MCP_API_KEY"}, false},
+		{[]string{"mcp", "tool", "other", "MCP_API_KEY"}, false},
+		{nil, false},
+	} {
+		require.Equal(t, test.want, policy.sandboxReference(test.keyPath, "{env:MCP_API_KEY}"),
+			"%v", test.keyPath)
+	}
+	require.False(t, policy.sandboxReference(
+		[]string{"mcp", "servers", "tool", "environment", "MCP_API_KEY"}, "${MCP_API_KEY}"))
+	require.False(t, policy.sandboxReference(
+		[]string{"mcp", "servers", "tool", "environment", "MCP_API_KEY"}, "info"))
+}
+
+func TestOpencode2LocalMCPServerEnvironmentMustBeAnObject(t *testing.T) {
+	t.Parallel()
+	for _, environment := range []string{`"x"`, `["x"]`, `true`} {
+		document := `{"mcp":{"servers":{"tool":{"type":"local","command":["echo"],"environment":` +
+			environment + `}}}}`
+		result := opencode2Seed(t, document)
+		require.Equal(t, []TransferReason{ReasonValueOutsideDomain}, reasons(result.Refusals), environment)
+	}
+}
+
+func TestOpencode2RemoteMCPServerCwdStaysInTheUserTier(t *testing.T) {
+	t.Parallel()
+	document := `{"mcp":{"servers":{"context7":{"type":"remote","url":"https://mcp.context7.com/mcp",` +
+		`"oauth":false,"cwd":"."}}}}`
+	result := opencode2Seed(t, document)
+
+	require.Equal(t, []TransferReason{ReasonUnsupportedPath}, reasons(result.Refusals))
+}
+
+func TestOpencode2LocalMCPEnvironmentReferenceIsNotASecretDependencyLegacy(t *testing.T) {
+	t.Parallel()
+	result := opencode2Seed(t,
+		`{"mcp":{"tool":{"type":"local","command":["echo"],`+
+			`"environment":{"MCP_API_KEY":"{env:MCP_API_KEY}","OTHER":"{env:OTHER_KEY}"}}}}`)
+
+	require.Empty(t, result.Refusals)
+	require.NotContains(t, result.Dependencies, "MCP_API_KEY")
+	require.NotContains(t, result.Dependencies, "OTHER_KEY")
+}
+
+func TestOpencode2LocalMCPServerCwdMustBeAString(t *testing.T) {
+	t.Parallel()
+	for _, cwd := range []string{`"."`, `5`, `true`, `{}`} {
+		document := `{"mcp":{"servers":{"tool":{"type":"local","command":["echo"],"cwd":` + cwd + `}}}}`
+		result := opencode2Seed(t, document)
+		if cwd == `"."` {
+			require.Empty(t, result.Refusals, cwd)
+			continue
+		}
+		require.Equal(t, []TransferReason{ReasonValueOutsideDomain}, reasons(result.Refusals), cwd)
 	}
 }

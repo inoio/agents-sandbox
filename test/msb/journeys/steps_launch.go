@@ -29,7 +29,9 @@ func StepOwnProject(label string) Step {
 // only the keys it wrote itself, and codex refuses the provider that is left.
 func StepOwnProjectForProviderConfig(label string) Step {
 	return Step{
-		Name: "a harness that writes its provider config gets a project of its own (" + label + ")",
+		Name:                     "a harness that writes its provider config gets a project of its own (" + label + ")",
+		projectLabel:             label,
+		projectForProviderConfig: true,
 		Run: func(c *Context) error {
 			learn, err := learnFacts(c)
 			// gomutants:disable-next-line EXPRESSION_REMOVE reason="without facts learn is the zero value, which takes this branch and returns err either way"
@@ -52,7 +54,7 @@ func stepOwnProject(label string, docker bool) Step {
 	if docker {
 		name = "the journey runs on a Docker-enabled project of its own (" + label + ")"
 	}
-	return Step{Name: name, Run: func(c *Context) error {
+	return Step{Name: name, projectLabel: label, Run: func(c *Context) error {
 		project := driver.ProjectDir(c.Root, c.Agent+"-"+label)
 		tag, err := c.buildProjectImage(project, docker)
 		if !c.RootReused && tag != "" {
@@ -79,15 +81,19 @@ func (c *Context) buildProjectImage(project string, docker bool) (string, error)
 
 // StepSelectOwnProject selects an isolated project without building its image.
 func StepSelectOwnProject(label string) Step {
-	return Step{Name: "the journey selects its own project (" + label + ")", Run: func(c *Context) error {
-		project := driver.ProjectDir(c.Root, c.Agent+"-"+label)
-		// gomutants:disable-next-line INTEGER_DECREMENT,INTEGER_INCREMENT reason="the exact project-directory mode is not a journey contract; it only needs to be writable by the test process"
-		if err := os.MkdirAll(project, 0o750); err != nil {
-			return fmt.Errorf("create project dir %s: %w", project, err)
-		}
-		c.Project = project
-		return nil
-	}}
+	return Step{
+		Name:         "the journey selects its own project (" + label + ")",
+		projectLabel: label,
+		Run: func(c *Context) error {
+			project := driver.ProjectDir(c.Root, c.Agent+"-"+label)
+			// gomutants:disable-next-line INTEGER_DECREMENT,INTEGER_INCREMENT reason="the exact project-directory mode is not a journey contract; it only needs to be writable by the test process"
+			if err := os.MkdirAll(project, 0o750); err != nil {
+				return fmt.Errorf("create project dir %s: %w", project, err)
+			}
+			c.Project = project
+			return nil
+		},
+	}
 }
 
 // StepPrebuildOwnProjectImage builds the runner image for the selected project.
@@ -358,7 +364,7 @@ func firstShownMarker(output string, markers []string) int {
 }
 
 // StepSendPrompt types prompt into the harness's editor, retyping it until the
-// harness echoes it (see typeUntilEchoed), and presses Enter.
+// harness echoes it, pauses and presses Enter (see typeForSubmit).
 func StepSendPrompt(prompt string) Step {
 	return Step{Name: "the user sends the prompt " + strconv.Quote(prompt), Run: func(c *Context) error {
 		ses, err := session(c)
@@ -367,7 +373,7 @@ func StepSendPrompt(prompt string) Step {
 		}
 		c.markPrompt(ses)
 		echoWait := c.scaled(promptEchoWait)
-		if err := typeUntilEchoed(ses, prompt, promptTypeAttempts, echoWait); err != nil {
+		if err := typeForSubmit(ses, prompt, promptTypeAttempts, echoWait); err != nil {
 			return err
 		}
 		if !stubReachable(c) || c.Harness.Drive.EnterInterrupts {
@@ -397,7 +403,7 @@ func StepSendPrompt(prompt string) Step {
 			logf:  c.TB.Logf,
 			enter: enter,
 			retype: func() error {
-				if err := typeUntilEchoed(ses, prompt, promptTypeAttempts, echoWait); err != nil {
+				if err := typeForSubmit(ses, prompt, promptTypeAttempts, echoWait); err != nil {
 					return err
 				}
 				return enter()

@@ -123,7 +123,10 @@ func TestSeedShowsTheSummaryBeforeItTakesTheLock(t *testing.T) {
 
 func TestSeedSavesSiblingsSharingAPrefixSeparately(t *testing.T) {
 	slugDir, _, err := opencode2SeedInOrder(t, [][2]string{
-		{"opencode.json", `{"mcp":{"srv":{"type":"local"},"srv-other":{"type":"local","command":["x"]}}}`},
+		{
+			"opencode.json",
+			`{"mcp":{"srv":{"type":"local","command":["x"],"pool":"x"},"srv-other":{"type":"local","command":["x"],"pool":"x"}}}`,
+		},
 	}, SeedOptions{ChooseSettings: takeEverySetting})
 
 	require.NoError(t, err)
@@ -249,6 +252,96 @@ func opencode2SeedAfter(
 func managedOpencode2(slugDir, name string) (string, bool) {
 	data, err := os.ReadFile(filepath.Join(slugDir, "opencode2", name))
 	return string(data), err == nil
+}
+
+// piSeedFiles writes the named host files under .pi/agent and seeds them for
+// pi.
+func piSeedFiles(t *testing.T, files map[string]string, opts SeedOptions) (string, SeedResult, error) {
+	t.Helper()
+	configpathstest.WithMockConfigPaths(t)
+	paths := configpaths.Get()
+	hostHome := t.TempDir()
+	dir := filepath.Join(hostHome, ".pi", "agent")
+	require.NoError(t, os.MkdirAll(dir, 0o700))
+	facts := Facts{Agent: "pi", Slug: "widget-abc", StrictTransfer: true}
+	for name, content := range files {
+		path := filepath.Join(dir, name)
+		require.NoError(t, os.WriteFile(path, []byte(content), 0o600))
+		facts.HostFiles = append(facts.HostFiles, path)
+	}
+	result, err := SeedFromHost(facts, paths, hostHome, opts)
+	return paths.UserSlugConfigDir("widget-abc"), result, err
+}
+
+func managedPi(slugDir, name string) (string, bool) {
+	data, err := os.ReadFile(filepath.Join(slugDir, "pi", name))
+	return string(data), err == nil
+}
+
+// TestSeedImportsThePiSettingsUnit pins the settings-only step: the reviewed
+// settings install into the per-slug scope, pi's own state does not, and what
+// pi may run on the host is named and left out without a question.
+func TestSeedImportsThePiSettingsUnit(t *testing.T) {
+	slugDir, result, err := piSeedFiles(t, map[string]string{"settings.json": `{
+		"theme": "dark",
+		"quietStartup": true,
+		"images": {"blockImages": true},
+		"defaultTools": ["read", "bash", "-powershell"],
+		"lastChangelogVersion": "1.12.0",
+		"radiusIntroShown": true,
+		"packages": ["npm:@example/pi-tools@1.0.0"],
+		"httpProxy": "http://proxy.example:8080"
+	}`}, SeedOptions{ChooseSettings: takeEverySetting})
+
+	require.NoError(t, err)
+	require.Zero(t, result.Secrets)
+	require.Equal(t, []string{"lastChangelogVersion", "radiusIntroShown"}, result.DroppedState)
+	require.Zero(t, result.ImportDeclined)
+	require.Equal(t, []string{"packages", "httpProxy"}, result.LeftOutSettings)
+	managed, ok := managedPi(slugDir, "settings.json")
+	require.True(t, ok)
+	require.Contains(t, managed, `"theme": "dark"`)
+	require.Contains(t, managed, `"blockImages": true`)
+	require.Contains(t, managed, `"-powershell"`)
+	for _, absent := range []string{"packages", "httpProxy", "lastChangelogVersion", "radiusIntroShown"} {
+		require.NotContains(t, managed, absent, managed)
+	}
+}
+
+// TestSeedKeepsTheExistingPiManagedCopy pins that the seed refuses beside any
+// pi managed copy, whatever the host files hold.
+func TestSeedKeepsTheExistingPiManagedCopy(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	paths := configpaths.Get()
+	existingDir := filepath.Join(paths.UserSlugConfigDir("widget-abc"), "pi")
+	require.NoError(t, os.MkdirAll(existingDir, 0o700))
+	require.NoError(t, os.WriteFile(filepath.Join(existingDir, "settings.json"), []byte(`{"kept":true}`), 0o600))
+	hostHome := t.TempDir()
+	hostFile := filepath.Join(hostHome, ".pi", "agent", "settings.json")
+	require.NoError(t, os.MkdirAll(filepath.Dir(hostFile), 0o700))
+	require.NoError(t, os.WriteFile(hostFile, []byte(`{"theme":"host"}`), 0o600))
+
+	_, err := SeedFromHost(
+		Facts{Agent: "pi", Slug: "widget-abc", StrictTransfer: true, HostFiles: []string{hostFile}},
+		paths, hostHome, SeedOptions{},
+	)
+
+	require.ErrorContains(t, err, "already exists")
+	kept, readErr := os.ReadFile(filepath.Join(existingDir, "settings.json"))
+	require.NoError(t, readErr)
+	require.JSONEq(t, `{"kept":true}`, string(kept))
+}
+
+// TestSeedRefusesAPiModelHostWithoutSettings pins that a host holding only
+// models.json offers no seed until the provider file's rows land: the unit
+// names settings.json alone.
+func TestSeedRefusesAPiModelHostWithoutSettings(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	paths := configpaths.Get()
+	hostHome := t.TempDir()
+	facts, err := BuildFacts("pi", "widget-abc", hostHome, Gates{Learn: true, StrictTransfer: true}, paths)
+	require.NoError(t, err)
+	require.Empty(t, facts.HostFiles, "models.json is not a unit member until its rows land")
 }
 
 const opencode2ProviderConfig = `{
@@ -500,7 +593,7 @@ func TestSeedLeavesOutAKeyNoPatternCanSpell(t *testing.T) {
 
 func TestSeedSavesThePatternOfATakenOverUnreviewedSetting(t *testing.T) {
 	slugDir, _, err := opencode2Seed(t, map[string]string{
-		"opencode.jsonc": `{"share":"disabled","mcp":{"srv":{"type":"local","command":["npx","server"]}}}`,
+		"opencode.jsonc": `{"share":"disabled","mcp":{"srv":{"type":"local","command":["npx","server"],"pool":"x"}}}`,
 	}, SeedOptions{ChooseSettings: takeEverySetting})
 
 	require.NoError(t, err)
@@ -517,7 +610,7 @@ func TestSeedAppliesTheLoadedPatterns(t *testing.T) {
 	require.NoError(t, err)
 
 	slugDir, _, err := opencode2Seed(t, map[string]string{
-		"opencode.jsonc": `{"mcp":{"srv":{"type":"local"}}}`,
+		"opencode.jsonc": `{"mcp":{"srv":{"type":"remote"}}}`,
 	}, SeedOptions{Patterns: []keypattern.Pattern{pattern}})
 
 	require.NoError(t, err)
@@ -595,7 +688,10 @@ func TestSeedReportsAnAcceptedPatternItCouldNotSave(t *testing.T) {
 	hostHome := t.TempDir()
 	hostFile := filepath.Join(hostHome, ".config", "opencode", "opencode.jsonc")
 	require.NoError(t, os.MkdirAll(filepath.Dir(hostFile), 0o700))
-	require.NoError(t, os.WriteFile(hostFile, []byte(`{"mcp":{"srv":{"type":"local"}}}`), 0o600))
+	require.NoError(
+		t,
+		os.WriteFile(hostFile, []byte(`{"mcp":{"srv":{"type":"local","command":["x"],"pool":"x"}}}`), 0o600),
+	)
 
 	_, err := SeedFromHost(
 		Facts{Agent: "opencode2", Slug: "widget-abc", StrictTransfer: true, HostFiles: []string{hostFile}},
@@ -844,7 +940,7 @@ func TestSeedKeepsAnAcceptedPathBesideOneTheLoadedTierAllows(t *testing.T) {
 
 func TestSeedChecksAnApprovedLeafAgainstADeeperAcceptedContainer(t *testing.T) {
 	slugDir, _, err := opencode2SeedInOrder(t, [][2]string{
-		{"opencode.json", `{"mcp":{"srv":{"type":"local","command":["x"]}},"theme":"x"}`},
+		{"opencode.json", `{"mcp":{"srv":{"type":"local","command":["x"],"pool":"x"}},"theme":"x"}`},
 	}, SeedOptions{ChooseSettings: takeEverySetting})
 
 	require.NoError(t, err)
@@ -1416,7 +1512,8 @@ func namespaceSeed(t *testing.T, beforeFailure func(targetDir string), existingD
 	configpathstest.WithMockConfigPaths(t)
 	paths := configpaths.Get()
 	hostHome := t.TempDir()
-	writeHostFile(t, hostHome, ".config/opencode/opencode.jsonc", `{"mcp":{"srv":{"type":"local"}}}`)
+	writeHostFile(t, hostHome, ".config/opencode/opencode.jsonc",
+		`{"mcp":{"srv":{"type":"local","command":["x"],"pool":"x"}}}`)
 	writeHostFile(t, hostHome, ".config/opencode/AGENTS.md", "# rules\n")
 	targetDir := filepath.Join(paths.UserSlugConfigDir("widget-abc"), "opencode2")
 	if existingDir {

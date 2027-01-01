@@ -591,3 +591,62 @@ func TestStrictSeedScreensAValueThatIsNoAbsoluteDirectory(t *testing.T) {
 		})
 	}
 }
+
+// piHeuristicSeed seeds pi with the strict switch off, what any host that did
+// not opt in seeds through. It writes each file under .pi/agent and returns
+// the managed agent config dir next to the seed's error.
+func piHeuristicSeed(t *testing.T, files map[string]string, environ map[string]string) (string, error) {
+	t.Helper()
+	configpathstest.WithMockConfigPaths(t)
+	paths := configpaths.Get()
+	hostHome := t.TempDir()
+	for rel, content := range files {
+		writeHostFile(t, hostHome, ".pi/agent/"+rel, content)
+	}
+	facts, err := BuildFacts("pi", "widget-abc", hostHome, Gates{Learn: true, StrictTransfer: false}, paths)
+	require.NoError(t, err)
+	_, err = SeedFromHost(facts, paths, hostHome, SeedOptions{LookupEnv: hostEnvironment(environ)})
+	managed := filepath.Join(paths.UserSlugConfigDir("widget-abc"), "pi")
+	return managed, err
+}
+
+// TestPiHeuristicSeedScreensInstructionsLikeEveryPolicyHarness pins pi beside
+// the strict switch off: a harness with a transfer policy screens its
+// instruction copies against its config unit's host values on the heuristic
+// seed too, and a unit file the screen cannot read leaves the screen
+// incomplete, so nothing is copied and the run names the config. That is the
+// recorded screened-values rule (learn-mode/config-transfer.md), extended to
+// pi by its transfer policy like it already extends to opencode2, claude-code
+// and codex.
+// TestPiHeuristicSeedScreensInstructionsLikeEveryPolicyHarness pins pi beside
+// the strict switch off: a harness with a transfer policy screens its
+// instruction copies against its config unit's host values on the heuristic
+// seed too, and a unit file the screen cannot read leaves the screen
+// incomplete, so nothing is copied and the run names the config. That is the
+// recorded screened-values rule (learn-mode/config-transfer.md), extended to
+// pi by its transfer policy like it already extends to opencode2, claude-code
+// and codex.
+func TestPiHeuristicSeedScreensInstructionsLikeEveryPolicyHarness(t *testing.T) {
+	t.Run("the screen keeps a copied value out", func(t *testing.T) {
+		managed, err := piHeuristicSeed(t, map[string]string{
+			"settings.json": `{"tuiMode":"fullscreen","quietStartup":"${CORP_KEY}"}`,
+			"AGENTS.MD":     "use " + referencedValue + " for the API\n",
+		}, map[string]string{"CORP_KEY": referencedValue})
+
+		require.Error(t, err, "the referenced value keeps the instruction out")
+		require.NotContains(t, err.Error(), referencedValue, "the report never names the value")
+		require.Contains(t, err.Error(), "AGENTS.MD (CORP_KEY)")
+		require.NoFileExists(t, filepath.Join(managed, "AGENTS.MD"))
+		require.FileExists(t, filepath.Join(managed, "settings.json"), "the config itself still installs")
+	})
+	t.Run("the screen incomplete beside an unreadable config copies nothing", func(t *testing.T) {
+		managed, err := piHeuristicSeed(t, map[string]string{
+			"settings.json": strings.Repeat("large", readback.MaxHashedBytes),
+			"AGENTS.MD":     "# pi rules\n",
+		}, nil)
+
+		require.Error(t, err)
+		require.Contains(t, err.Error(), "settings.json")
+		require.NoFileExists(t, filepath.Join(managed, "AGENTS.MD"))
+	})
+}

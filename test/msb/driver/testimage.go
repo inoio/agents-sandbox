@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
-	"sync"
 
 	"github.com/inoio/agents-sandbox/internal/agent"
 	"github.com/inoio/agents-sandbox/internal/configpaths"
@@ -102,11 +101,6 @@ func removeTestProjectDockerfile(projectDir string) {
 	_ = projectRoot.Remove(configpaths.ProjectConfigDir)
 }
 
-// projectTrustPathsLock serializes the process-global path resolver swap in
-// approveTestProject; the prebuild and the journeys' per-project builds run in
-// parallel.
-var projectTrustPathsLock sync.Mutex
-
 // approveTestProject records the project-config approval a build command would
 // otherwise ask for interactively. The suite writes the project Dockerfile
 // itself and runs the build without a terminal, so the gate would refuse
@@ -134,16 +128,13 @@ func approveProjectConfigUnder(stateRoot, projectDir string) error {
 		return fmt.Errorf("compute test project config: %w", err)
 	}
 
-	projectTrustPathsLock.Lock()
-	defer projectTrustPathsLock.Unlock()
-	previous := configpaths.Get
-	configpaths.Get = func() configpaths.ConfigPaths {
+	restore := UseConfigPaths(func(previous func() configpaths.ConfigPaths) configpaths.ConfigPaths {
 		return suiteProjectTrustPaths{
 			ConfigPaths: previous(),
 			stateDir:    filepath.Join(stateRoot, stateDirName, launcherStateDirName),
 		}
-	}
-	defer func() { configpaths.Get = previous }()
+	})
+	defer restore()
 
 	if err := projecttrust.RecordApproval(identity.CheckoutSlug, projection); err != nil {
 		return fmt.Errorf("record test project approval: %w", err)

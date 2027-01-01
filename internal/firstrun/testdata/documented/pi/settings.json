@@ -1,0 +1,49 @@
+{
+  "$schema": "https://pi.dev/schemas/settings.schema.json",
+  "lastChangelogVersion": "1.12.0",
+  "radiusIntroShown": true,
+  "extensionChangelogVersions": {
+    "codemode": "1.12.0"
+  },
+  "deviceId": "0d9c1d33-9d68-4758-927c-5c047874b8a4",
+  "defaultProjectTrust": "ask",
+  "defaultThinkingLevel": "high",
+  "defaultModel": "claude-opus-4-6",
+  "images": {
+    "autoResize": true,
+    "blockImages": true
+  },
+  "compaction": {
+    "enabled": true,
+    "reserveTokens": 16384
+  },
+  "codemode": {
+    "mode": "on",
+    "inlineBudget": 0
+  },
+  "theme": "dark",
+  "quietStartup": true,
+  "transport": "auto",
+  "cacheWarming": "idle",
+  "defaultTools": [
+    "read",
+    "bash",
+    "-powershell"
+  ],
+  "warnings": {
+    "anthropicExtraUsage": false
+  },
+  "notices": {
+    "cacheMisses": true
+  },
+  "thinkingBudgets": {
+    "low": 1024
+  },
+  "queueMode": "one-at-a-time",
+  "showCacheMissNotices": false,
+  "sessionShareDestination": "gist",
+  "packages": [
+    "npm:@example/pi-tools@1.0.0"
+  ],
+  "httpProxy": "http://proxy.example:8080"
+}

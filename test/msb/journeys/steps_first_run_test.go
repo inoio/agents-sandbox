@@ -134,16 +134,20 @@ func TestStepAssertFirstRunRecorded(t *testing.T) {
 	})
 }
 
-// A harness without a reviewed policy asks nothing; a reviewed one has its
-// summary accepted and then the stub's endpoint taken over.
+// A harness without a reviewed policy asks nothing; a reviewed one is asked
+// about its import. opencode2 takes the stub's endpoint after its summary, and
+// pi's settings-only unit (#1461) answers the summary alone: no endpoint or
+// secret question follows it.
 func TestStepAnswerStrictImport(t *testing.T) {
 	t.Parallel()
-	if err := StepAnswerStrictImport().Run(&Context{Agent: piAgentName}); err != nil {
+	if err := StepAnswerStrictImport().Run(&Context{Agent: ohMyPiAgentName}); err != nil {
 		t.Errorf("a harness without a policy: %v", err)
 	}
-	if err := StepAnswerStrictImport().Run(&Context{Agent: opencode2AgentName}); err == nil ||
-		!strings.Contains(err.Error(), "no session") {
-		t.Errorf("error = %v, want the missing session", err)
+	for _, agentName := range []string{opencode2AgentName, piAgentName} {
+		if err := StepAnswerStrictImport().Run(&Context{Agent: agentName}); err == nil ||
+			!strings.Contains(err.Error(), "no session") {
+			t.Errorf("error = %v on %s, want the missing session", err, agentName)
+		}
 	}
 
 	stub := fakeStubProvider{}
@@ -157,5 +161,20 @@ func TestStepAnswerStrictImport(t *testing.T) {
 	code, err := ses.WaitExit(10 * time.Second)
 	if err != nil || code != 0 {
 		t.Errorf("the answers were not the expected ones (exit %d): %v\n%s", code, err, ses.Output())
+	}
+
+	piScript := `echo 'Take over:'; echo '       harmless: 1 quietStartup'; echo '` + importSummaryClosing + `'; ` +
+		`read a; echo answered`
+	ses = driver.MustStartUnderPTY(t, t.TempDir(), nil, "sh", "-c", piScript)
+	c = &Context{TB: t, Agent: piAgentName, Session: ses}
+	if err := StepAnswerStrictImport().Run(c); err != nil {
+		t.Fatal(err)
+	}
+	code, err = ses.WaitExit(10 * time.Second)
+	if err != nil || code != 0 {
+		t.Errorf("the answers were not the expected ones (exit %d): %v\n%s", code, err, ses.Output())
+	}
+	if output := string(ses.Output()); strings.Contains(output, endpointWarning(stubHost)) {
+		t.Errorf("pi's settings unit asked about the endpoint: %s", output)
 	}
 }

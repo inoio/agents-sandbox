@@ -212,6 +212,9 @@ const (
 	// ConsentModelMove moves an opencode2 model to another provider: Provider
 	// is the new one and Integration the old one.
 	ConsentModelMove
+	// ConsentMCPCommand adds an opencode2 local MCP server command: Integration
+	// carries the command.
+	ConsentMCPCommand
 )
 
 // Consent is one individual consent a write-back change needs.
@@ -285,6 +288,7 @@ var transferPolicies = map[string]func() TransferPolicy{
 	"opencode2":   opencode2TransferPolicy,
 	"claude-code": claudeCodeTransferPolicy,
 	"codex":       codexTransferPolicy,
+	"pi":          piTransferPolicy,
 }
 
 // PolicyFor returns the reviewed transfer policy for a harness.
@@ -345,6 +349,10 @@ type TransferRequest struct {
 	// user left out after ReviewPlugins.
 	//exhaustruct:optional
 	PrunePlugins PluginSelection
+	// PruneCommands, when its Fingerprint is set, removes the local MCP server
+	// entries the user left out, or the review blocked, after ReviewCommands.
+	//exhaustruct:optional
+	PruneCommands CommandSelection
 	// HookScripts decides the scripts the pruned hooks may call, as the review did.
 	HookScripts HookScripts
 	// SetAsideUnreviewed removes each unreviewed setting the user did not
@@ -589,8 +597,8 @@ func Transfer(req TransferRequest) TransferResult {
 	// one.
 	result.Content, _ = configdecode.Encode(walk.document)
 	result.Installed = walk.document
-	result.Dependencies = ReferenceNames(walk.document.Root)
-	// ReferenceNames does not know a bare variable name, such as codex's env_key
+	result.Dependencies = ReferenceNamesExcept(req.Policy, nil, walk.document.Root)
+	// ReferenceNamesExcept does not know a bare variable name, such as codex's env_key
 	// or an opencode2 env list entry, as a reference.
 	for _, reference := range walk.references {
 		if reference.EnvVar != "" {
@@ -645,6 +653,13 @@ func walkTransfer(policy TransferPolicy, req TransferRequest) transferWalk {
 	if selection := req.PrunePlugins; selection.Fingerprint != "" {
 		if pluginFingerprint(document) == selection.Fingerprint {
 			prunePlugins(document, selection.Left)
+		} else {
+			changed = true
+		}
+	}
+	if selection := req.PruneCommands; selection.Fingerprint != "" {
+		if EntryFingerprint(document, []string{keyMCP}) == selection.Fingerprint {
+			pruneCommands(document, selection.Left)
 		} else {
 			changed = true
 		}
@@ -1101,27 +1116,42 @@ func holdsReference(text string) bool {
 		strings.Contains(text, referenceOpenFile) || strings.Contains(text, referenceOpenIdentity)
 }
 
-// ReferenceNames returns the env-var names every ${NAME} and {env:NAME}
-// reference in the tree names, sorted and unique.
-func ReferenceNames(node *configdecode.TransferValue) []string {
+// sandboxReferencePolicy marks reference values that resolve from the
+// sandbox's own environment rather than a declared secret.
+type sandboxReferencePolicy interface {
+	sandboxReference(keyPath []string, value string) bool
+}
+
+// ReferenceNamesExcept returns the env-var names every ${NAME} and {env:NAME}
+// reference in the value at keyPath names, sorted and unique, leaving out those
+// the policy says resolve from the sandbox's environment.
+func ReferenceNamesExcept(
+	policy TransferPolicy, keyPath []string, node *configdecode.TransferValue,
+) []string {
+	skip := func([]string, string) bool { return false }
+	if sandbox, ok := policy.(sandboxReferencePolicy); ok {
+		skip = sandbox.sandboxReference
+	}
 	var names []string
-	var visit func(*configdecode.TransferValue)
-	visit = func(value *configdecode.TransferValue) {
+	var visit func([]string, *configdecode.TransferValue)
+	visit = func(path []string, value *configdecode.TransferValue) {
 		switch value.Kind {
 		case configdecode.TransferObject:
 			for _, member := range value.Members {
-				visit(member.Value)
+				visit(append(slices.Clone(path), member.Key), member.Value)
 			}
 		case configdecode.TransferArray:
 			for _, element := range value.Elements {
-				visit(element)
+				visit(path, element)
 			}
 		case configdecode.TransferString:
-			names = append(names, namesIn(value.Scalar)...)
+			if !skip(path, value.Scalar) {
+				names = append(names, namesIn(value.Scalar)...)
+			}
 		case configdecode.TransferNumber, configdecode.TransferBool, configdecode.TransferNull:
 		}
 	}
-	visit(node)
+	visit(keyPath, node)
 	slices.Sort(names)
 	return slices.Compact(names)
 }
