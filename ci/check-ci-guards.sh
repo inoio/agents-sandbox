@@ -591,6 +591,103 @@ job_if_expression() {
   ' <<<"$1"
 }
 
+# normalize_if_expression IF_BLOCK: print a job-level `if:` block as one
+# whitespace-collapsed expression, without the `if:` key, a block scalar marker
+# (`>-`, `|`, ...) or the `${{ ... }}` wrapper.
+normalize_if_expression() {
+  awk '
+    {
+      line = $0
+      sub(/^[[:space:]]+/, "", line)
+      sub(/[[:space:]]+$/, "", line)
+      out = (out == "" ? line : out " " line)
+    }
+    END {
+      sub(/^if:[[:space:]]*/, "", out)
+      sub(/^[>|][-+0-9]*[[:space:]]*/, "", out)
+      if (out ~ /^\$\{\{/) {
+        sub(/^\$\{\{[[:space:]]*/, "", out)
+        if (out ~ /\}\}[[:space:]]*$/) sub(/[[:space:]]*\}\}$/, "", out)
+      }
+      gsub(/[[:space:]]+/, " ", out)
+      sub(/^[[:space:]]+/, "", out)
+      sub(/[[:space:]]+$/, "", out)
+      print out
+    }
+  ' <<<"$1"
+}
+
+# parens_wrap_whole EXPR: succeed when EXPR's outermost parentheses enclose the
+# whole expression, balanced, with no trailing text.
+parens_wrap_whole() {
+  local expr="$1" c depth=0 i
+  for ((i = 0; i < ${#expr}; i++)); do
+    c="${expr:i:1}"
+    case "$c" in
+      '(') depth=$((depth + 1)) ;;
+      ')')
+        depth=$((depth - 1))
+        if [[ "$depth" -lt 0 ]]; then
+          return 1
+        fi
+        if [[ "$depth" -eq 0 && "$i" -lt $((${#expr} - 1)) ]]; then
+          return 1
+        fi
+        ;;
+    esac
+  done
+  [[ "$depth" -eq 0 ]]
+}
+
+# if_has_clause_conjunct EXPR CLAUSE: succeed when CLAUSE is an exact top-level
+# `&&` conjunct of EXPR, optionally parenthesized. A top-level `||`, a negation,
+# or a different comparison does not count.
+if_has_clause_conjunct() {
+  local expr="$1" clause="$2" section="" c depth=0 quote="" i candidate
+  local sections=()
+  for ((i = 0; i < ${#expr}; i++)); do
+    c="${expr:i:1}"
+    if [[ -n "$quote" ]]; then
+      section+="$c"
+      [[ "$c" == "$quote" ]] && quote=""
+      continue
+    fi
+    case "$c" in
+      "'"|'"') quote="$c"; section+="$c" ;;
+      '(') depth=$((depth + 1)); section+="$c" ;;
+      ')') depth=$((depth - 1)); section+="$c" ;;
+      '|')
+        if [[ "$depth" -eq 0 && "${expr:i+1:1}" == '|' ]]; then
+          return 1
+        fi
+        section+="$c"
+        ;;
+      '&')
+        if [[ "$depth" -eq 0 && "${expr:i+1:1}" == '&' ]]; then
+          sections+=("$section")
+          section=""
+          i=$((i + 1))
+          continue
+        fi
+        section+="$c"
+        ;;
+      *) section+="$c" ;;
+    esac
+  done
+  sections+=("$section")
+  for candidate in "${sections[@]}"; do
+    candidate="${candidate#"${candidate%%[![:space:]]*}"}"
+    candidate="${candidate%"${candidate##*[![:space:]]}"}"
+    while [[ "$candidate" == '('*')' ]] && parens_wrap_whole "$candidate"; do
+      candidate="${candidate:1:${#candidate}-2}"
+      candidate="${candidate#"${candidate%%[![:space:]]*}"}"
+      candidate="${candidate%"${candidate##*[![:space:]]}"}"
+    done
+    [[ "$candidate" == "$clause" ]] && return 0
+  done
+  return 1
+}
+
 # job_names: every job key under `jobs:`, in order (the `on:` events share the
 # two-space indent, so the section boundary has to be tracked).
 job_names() {
@@ -784,9 +881,14 @@ done
 
 # Post-merge validation is the queue's: a main push re-runs nothing the landed
 # SHA already proved, while PRs, tags, release pushes, and dispatch keep running.
+# Match the complete normalized expression, requiring the exclusion to be an
+# exact top-level `&&` conjunct so a flipped `||` or a negated clause fails.
+main_push_exclusion="github.event_name != 'push' || github.ref != 'refs/heads/main'"
 for job in lint test race deadcode hermetic vulncheck; do
-  has_token "$(job_if_expression "$(job_block "$job")")" "github.event_name != 'push' || github.ref != 'refs/heads/main'" \
-    "ci.yml: '$job' is missing the main-push exclusion (post-merge validation is the queue's)"
+  job_if_normalized="$(normalize_if_expression "$(job_if_expression "$(job_block "$job")")")"
+  if ! if_has_clause_conjunct "$job_if_normalized" "$main_push_exclusion"; then
+    report "ci.yml: '$job' is missing the main-push exclusion (post-merge validation is the queue's)"
+  fi
 done
 
 # Every required Go job must always run: GitHub reports a skipped required check
@@ -958,6 +1060,27 @@ if [[ "$release_targets" != "$attest_targets" ]]; then
   report "ci.yml: 'attest' matrix targets do not match 'release' matrix targets (a release target added alone would ship unattested)"
 fi
 
+# assert_block_on FILE: report and return non-zero when FILE's top-level `on:`
+# carries an inline value (a flow-style mapping or sequence such as
+# `on: {push: null, ...}`) instead of opening a block mapping. The line-based
+# trigger scans that follow cannot read a flow mapping's keys reliably, so they
+# must be skipped rather than pass by never seeing the key at line start.
+assert_block_on() {
+  local file="$1" line value
+  while IFS= read -r line || [[ -n "$line" ]]; do
+    [[ "$line" =~ ^on:(.*)$ ]] || continue
+    value="${BASH_REMATCH[1]}"
+    value="${value%%#*}"
+    value="${value//[[:space:]]/}"
+    if [[ -n "$value" ]]; then
+      report "${file##*/}: has a flow-style on: mapping (declare triggers as a block mapping)"
+      return 1
+    fi
+    return 0
+  done <"$file"
+  return 0
+}
+
 # top_level_on_block FILE: print FILE's top-level `on:` mapping, from the `on:`
 # key through the last line before the next top-level key. Only the `on:` block
 # is inspected for triggers: a job named `schedule` or `pull_request` (indented
@@ -974,35 +1097,39 @@ top_level_on_block() {
 # --- Triggers and the nightly workflow. ----------------------------------------
 
 # Scheduled work lives in nightly.yml, never in ci.yml.
-if block_matches "$(top_level_on_block "$CI_YML")" "^[[:space:]]*[\"']?schedule[\"']?[[:space:]]*:"; then
+if assert_block_on "$CI_YML" && block_matches "$(top_level_on_block "$CI_YML")" "^[[:space:]]*[\"']?schedule[\"']?[[:space:]]*:"; then
   report "ci.yml: declares a schedule trigger (scheduled work lives in nightly.yml)"
 fi
 
 FUZZ_YML="$ROOT/.github/workflows/fuzz.yml"
 if [[ -f "$FUZZ_YML" ]]; then
-  fuzz_on="$(top_level_on_block "$FUZZ_YML")"
-  if block_matches "$fuzz_on" "^[[:space:]]*[\"']?push[\"']?[[:space:]]*:"; then
-    report "fuzz.yml: has a push trigger (fuzzing is nightly and dispatch only)"
-  fi
-  if ! block_matches "$fuzz_on" "^[[:space:]]*[\"']?schedule[\"']?[[:space:]]*:"; then
-    report "fuzz.yml: missing a schedule trigger"
-  fi
-  if ! block_matches "$fuzz_on" "^[[:space:]]*[\"']?workflow_dispatch[\"']?[[:space:]]*:"; then
-    report "fuzz.yml: missing a workflow_dispatch trigger"
+  if assert_block_on "$FUZZ_YML"; then
+    fuzz_on="$(top_level_on_block "$FUZZ_YML")"
+    if block_matches "$fuzz_on" "^[[:space:]]*[\"']?push[\"']?[[:space:]]*:"; then
+      report "fuzz.yml: has a push trigger (fuzzing is nightly and dispatch only)"
+    fi
+    if ! block_matches "$fuzz_on" "^[[:space:]]*[\"']?schedule[\"']?[[:space:]]*:"; then
+      report "fuzz.yml: missing a schedule trigger"
+    fi
+    if ! block_matches "$fuzz_on" "^[[:space:]]*[\"']?workflow_dispatch[\"']?[[:space:]]*:"; then
+      report "fuzz.yml: missing a workflow_dispatch trigger"
+    fi
   fi
 else
   report "fuzz.yml: missing"
 fi
 
-codeql_on="$(top_level_on_block "$CODEQL_YML")"
-if block_matches "$codeql_on" "^[[:space:]]*[\"']?push[\"']?[[:space:]]*:"; then
-  report "codeql.yml: has a push trigger (scanning is PR, weekly schedule, and dispatch only)"
-fi
-for trigger in pull_request schedule workflow_dispatch; do
-  if ! block_matches "$codeql_on" "^[[:space:]]*[\"']?${trigger}[\"']?[[:space:]]*:"; then
-    report "codeql.yml: missing a ${trigger} trigger"
+if assert_block_on "$CODEQL_YML"; then
+  codeql_on="$(top_level_on_block "$CODEQL_YML")"
+  if block_matches "$codeql_on" "^[[:space:]]*[\"']?push[\"']?[[:space:]]*:"; then
+    report "codeql.yml: has a push trigger (scanning is PR, weekly schedule, and dispatch only)"
   fi
-done
+  for trigger in pull_request schedule workflow_dispatch; do
+    if ! block_matches "$codeql_on" "^[[:space:]]*[\"']?${trigger}[\"']?[[:space:]]*:"; then
+      report "codeql.yml: missing a ${trigger} trigger"
+    fi
+  done
+fi
 codeql_matrix_line="include: \${{ fromJSON(github.event_name == 'pull_request' && '[{\"language\":\"actions\",\"build-mode\":\"none\"},{\"language\":\"go\",\"build-mode\":\"autobuild\"}]' || '[{\"language\":\"actions\",\"build-mode\":\"none\"},{\"language\":\"go\",\"build-mode\":\"autobuild\"},{\"language\":\"ruby\",\"build-mode\":\"none\"}]') }}"
 contains_trimmed_line "$CODEQL_YML" "$codeql_matrix_line" \
   || report "codeql.yml: the matrix does not keep ruby off pull_request"
@@ -1011,15 +1138,15 @@ NIGHTLY_YML="$ROOT/.github/workflows/nightly.yml"
 if [[ ! -f "$NIGHTLY_YML" ]]; then
   report "nightly.yml: missing (scheduled validations live there)"
 else
-  if ! block_matches "$(top_level_on_block "$NIGHTLY_YML")" "^[[:space:]]*[\"']?schedule[\"']?[[:space:]]*:"; then
+  if assert_block_on "$NIGHTLY_YML" && ! block_matches "$(top_level_on_block "$NIGHTLY_YML")" "^[[:space:]]*[\"']?schedule[\"']?[[:space:]]*:"; then
     report "nightly.yml: missing a schedule trigger"
   fi
-  for job in integration-fresh integration-podman reviewed-releases vulncheck; do
+  for job in integration-fresh integration-podman reviewed-releases coverage vulncheck; do
     if [[ -z "$(workflow_job_block "$NIGHTLY_YML" "$job")" ]]; then
       report "nightly.yml: '$job' job is missing"
     fi
   done
-  if block_matches "$(<"$NIGHTLY_YML")" '^[[:space:]]*continue-on-error:'; then
+  if block_matches "$(<"$NIGHTLY_YML")" "^[[:space:]]*[\"']?continue-on-error[\"']?[[:space:]]*:"; then
     report "nightly.yml: sets continue-on-error (a failed job must fail the run)"
   fi
 fi
@@ -1051,13 +1178,15 @@ MSB_PR_YML="$ROOT/.github/workflows/msb-pr.yml"
 MSB_SUITE_YML="$ROOT/.github/workflows/msb-suite.yml"
 msb_suite_use='^[[:space:]]*uses:[[:space:]]*\./\.github/workflows/msb-suite\.yml[[:space:]]*$'
 if [[ -f "$MSB_YML" ]]; then
-  msb_on="$(top_level_on_block "$MSB_YML")"
   msb_yml="$(<"$MSB_YML")"
-  if block_matches "$msb_on" "^[[:space:]]*[\"']?pull_request[\"']?[[:space:]]*:"; then
-    report "msb.yml: declares pull_request but holds packages: write (the write token must not reach PR code)"
-  fi
-  if ! block_matches "$msb_on" "^[[:space:]]*[\"']?(schedule|workflow_dispatch)[\"']?[[:space:]]*:"; then
-    report "msb.yml: has neither a schedule nor a workflow_dispatch trigger (a host-only acceptance tier must stay off the merge path)"
+  if assert_block_on "$MSB_YML"; then
+    msb_on="$(top_level_on_block "$MSB_YML")"
+    if block_matches "$msb_on" "^[[:space:]]*[\"']?pull_request[\"']?[[:space:]]*:"; then
+      report "msb.yml: declares pull_request but holds packages: write (the write token must not reach PR code)"
+    fi
+    if ! block_matches "$msb_on" "^[[:space:]]*[\"']?(schedule|workflow_dispatch)[\"']?[[:space:]]*:"; then
+      report "msb.yml: has neither a schedule nor a workflow_dispatch trigger (a host-only acceptance tier must stay off the merge path)"
+    fi
   fi
   block_matches "$msb_yml" "$msb_suite_use" \
     || report "msb.yml: does not call the shared msb-suite.yml (the nightly and PR tiers must run identical steps)"
@@ -1075,13 +1204,15 @@ if [[ -f "$MSB_YML" ]]; then
     || report "msb.yml: does not export the msb build cache from exactly one suite (cache-write: \${{ matrix.suite == 'smoke' }} is missing)"
 fi
 if [[ -f "$MSB_PR_YML" ]]; then
-  msb_pr_on="$(top_level_on_block "$MSB_PR_YML")"
   msb_pr_yml="$(<"$MSB_PR_YML")"
-  if ! block_matches "$msb_pr_on" "^[[:space:]]*[\"']?pull_request[\"']?[[:space:]]*:"; then
-    report "msb-pr.yml: has no pull_request trigger (the advisory PR signal is gone)"
-  fi
-  if ! block_matches "$msb_pr_on" "^[[:space:]]*[\"']?merge_group[\"']?[[:space:]]*:"; then
-    report "msb-pr.yml: does not declare merge_group (a required check must report on the merge queue; the suite stays skipped there)"
+  if assert_block_on "$MSB_PR_YML"; then
+    msb_pr_on="$(top_level_on_block "$MSB_PR_YML")"
+    if ! block_matches "$msb_pr_on" "^[[:space:]]*[\"']?pull_request[\"']?[[:space:]]*:"; then
+      report "msb-pr.yml: has no pull_request trigger (the advisory PR signal is gone)"
+    fi
+    if ! block_matches "$msb_pr_on" "^[[:space:]]*[\"']?merge_group[\"']?[[:space:]]*:"; then
+      report "msb-pr.yml: does not declare merge_group (a required check must report on the merge queue; the suite stays skipped there)"
+    fi
   fi
   msb_pr_harness_block="$(workflow_job_block "$MSB_PR_YML" harness)"
   if ! block_matches_fixed "$msb_pr_harness_block" "./scripts/devtool.sh classify-changes"; then
@@ -1124,7 +1255,7 @@ if [[ -f "$MSB_PR_YML" ]]; then
     || report "msb-pr.yml: does not pass cache-write: false (a pull request must not export the msb build cache)"
 fi
 if [[ -f "$MSB_SUITE_YML" ]]; then
-  if ! block_matches "$(top_level_on_block "$MSB_SUITE_YML")" "^[[:space:]]*[\"']?workflow_call[\"']?[[:space:]]*:"; then
+  if assert_block_on "$MSB_SUITE_YML" && ! block_matches "$(top_level_on_block "$MSB_SUITE_YML")" "^[[:space:]]*[\"']?workflow_call[\"']?[[:space:]]*:"; then
     report "msb-suite.yml: has no workflow_call trigger (the shared suite body must stay reusable)"
   fi
   if block_matches "$(<"$MSB_SUITE_YML")" '^[[:space:]]*permissions:'; then

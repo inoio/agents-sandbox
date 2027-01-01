@@ -60,6 +60,23 @@ func TestCIGuards(t *testing.T) {
 		ciGuardsExpect(t, f.root, 1, "nightly.yml: 'vulncheck' job is missing")
 	})
 
+	t.Run("nightly.yml missing the coverage job", func(t *testing.T) {
+		t.Parallel()
+		f := newCIGuardsFixture(t)
+		content := f.contents(".github/workflows/nightly.yml")
+		before, _, found := strings.Cut(content, "\n  coverage:\n")
+		if !found {
+			t.Fatal("nightly fixture has no coverage job")
+		}
+		after := content[len(before):]
+		_, tail, tailFound := strings.Cut(after, "\n  vulncheck:\n")
+		if !tailFound {
+			t.Fatal("nightly fixture has no vulncheck job after coverage")
+		}
+		f.write(".github/workflows/nightly.yml", before+"\n  vulncheck:\n"+tail)
+		ciGuardsExpect(t, f.root, 1, "nightly.yml: 'coverage' job is missing")
+	})
+
 	t.Run("nightly.yml setting continue-on-error", func(t *testing.T) {
 		t.Parallel()
 		f := newCIGuardsFixture(t)
@@ -82,10 +99,36 @@ func TestCIGuards(t *testing.T) {
 		ciGuardsExpect(t, f.root, 1, "nightly.yml: sets continue-on-error (a failed job must fail the run)")
 	})
 
+	t.Run("nightly.yml setting quoted continue-on-error", func(t *testing.T) {
+		t.Parallel()
+		f := newCIGuardsFixture(t)
+		f.replace(
+			".github/workflows/nightly.yml",
+			"    timeout-minutes: 40\n",
+			"    timeout-minutes: 40\n    \"continue-on-error\": true\n",
+		)
+		ciGuardsExpect(t, f.root, 1, "nightly.yml: sets continue-on-error (a failed job must fail the run)")
+	})
+
+	t.Run("nightly.yml setting single-quoted continue-on-error", func(t *testing.T) {
+		t.Parallel()
+		f := newCIGuardsFixture(t)
+		f.replace(
+			".github/workflows/nightly.yml",
+			"    timeout-minutes: 40\n",
+			"    timeout-minutes: 40\n    'continue-on-error': true\n",
+		)
+		ciGuardsExpect(t, f.root, 1, "nightly.yml: sets continue-on-error (a failed job must fail the run)")
+	})
+
 	t.Run("nightly job missing a timeout", func(t *testing.T) {
 		t.Parallel()
 		f := newCIGuardsFixture(t)
-		f.replace(".github/workflows/nightly.yml", "    timeout-minutes: 15\n", "")
+		f.replace(
+			".github/workflows/nightly.yml",
+			"  vulncheck:\n    name: vulncheck\n    runs-on: ubuntu-latest\n    timeout-minutes: 15\n",
+			"  vulncheck:\n    name: vulncheck\n    runs-on: ubuntu-latest\n",
+		)
 		ciGuardsExpect(t, f.root, 1, "nightly.yml: 'vulncheck' is missing a job-level timeout-minutes")
 	})
 
@@ -98,6 +141,38 @@ func TestCIGuards(t *testing.T) {
 			"on:\n  push:\n    branches: [main]\n  schedule:\n",
 		)
 		ciGuardsExpect(t, f.root, 1, "fuzz.yml: has a push trigger (fuzzing is nightly and dispatch only)")
+	})
+
+	t.Run("fuzz.yml flow-style on mapping carrying push", func(t *testing.T) {
+		t.Parallel()
+		f := newCIGuardsFixture(t)
+		f.replace(
+			".github/workflows/fuzz.yml",
+			"on:\n  schedule:\n    - cron: \"17 3 * * *\"\n  workflow_dispatch:\n",
+			"on: {push: null,\n  schedule:\n    - cron: \"17 3 * * *\"\n  workflow_dispatch: null}\n",
+		)
+		ciGuardsExpect(
+			t,
+			f.root,
+			1,
+			"fuzz.yml: has a flow-style on: mapping (declare triggers as a block mapping)",
+		)
+	})
+
+	t.Run("fuzz.yml flow-style on mapping with schedule and dispatch only", func(t *testing.T) {
+		t.Parallel()
+		f := newCIGuardsFixture(t)
+		f.replace(
+			".github/workflows/fuzz.yml",
+			"on:\n  schedule:\n    - cron: \"17 3 * * *\"\n  workflow_dispatch:\n",
+			"on: {schedule: null,\n  workflow_dispatch: null}\n",
+		)
+		ciGuardsExpect(
+			t,
+			f.root,
+			1,
+			"fuzz.yml: has a flow-style on: mapping (declare triggers as a block mapping)",
+		)
 	})
 
 	t.Run("fuzz.yml missing", func(t *testing.T) {
@@ -122,6 +197,22 @@ func TestCIGuards(t *testing.T) {
 			f.root,
 			1,
 			"codeql.yml: has a push trigger (scanning is PR, weekly schedule, and dispatch only)",
+		)
+	})
+
+	t.Run("codeql.yml flow-style on mapping carrying push", func(t *testing.T) {
+		t.Parallel()
+		f := newCIGuardsFixture(t)
+		f.replace(
+			".github/workflows/codeql.yml",
+			"on:\n  pull_request:\n",
+			"on: {push: null,\n  pull_request:\n",
+		)
+		ciGuardsExpect(
+			t,
+			f.root,
+			1,
+			"codeql.yml: has a flow-style on: mapping (declare triggers as a block mapping)",
 		)
 	})
 
@@ -474,6 +565,57 @@ func TestCIGuards(t *testing.T) {
 			f.root,
 			1,
 			"ci.yml: 'test' is missing the main-push exclusion (post-merge validation is the queue's)",
+		)
+	})
+
+	t.Run("ci.yml main-push exclusion joined with ||", func(t *testing.T) {
+		t.Parallel()
+		f := newCIGuardsFixture(t)
+		f.replaceInJob(
+			"lint",
+			"!cancelled() && (github.event_name != 'push' || github.ref != 'refs/heads/main')",
+			"!cancelled() || (github.event_name != 'push' || github.ref != 'refs/heads/main')",
+			false,
+		)
+		ciGuardsExpect(
+			t,
+			f.root,
+			1,
+			"ci.yml: 'lint' is missing the main-push exclusion (post-merge validation is the queue's)",
+		)
+	})
+
+	t.Run("ci.yml main-push exclusion negated", func(t *testing.T) {
+		t.Parallel()
+		f := newCIGuardsFixture(t)
+		f.replaceInJob(
+			"test",
+			"!cancelled() && (github.event_name != 'push' || github.ref != 'refs/heads/main')",
+			"!cancelled() && !(github.event_name != 'push' || github.ref != 'refs/heads/main')",
+			false,
+		)
+		ciGuardsExpect(
+			t,
+			f.root,
+			1,
+			"ci.yml: 'test' is missing the main-push exclusion (post-merge validation is the queue's)",
+		)
+	})
+
+	t.Run("ci.yml folded main-push exclusion joined with ||", func(t *testing.T) {
+		t.Parallel()
+		f := newCIGuardsFixture(t)
+		f.replaceInJob(
+			"vulncheck",
+			"github.event_name != 'merge_group' &&",
+			"github.event_name != 'merge_group' ||",
+			false,
+		)
+		ciGuardsExpect(
+			t,
+			f.root,
+			1,
+			"ci.yml: 'vulncheck' is missing the main-push exclusion (post-merge validation is the queue's)",
 		)
 	})
 
@@ -2186,7 +2328,7 @@ const ciGuardsMutationContent = `on:
   workflow_dispatch:
 `
 
-// ciGuardsNightlyContent is the fixture nightly.yml with the four scheduled jobs.
+// ciGuardsNightlyContent is the fixture nightly.yml with the five scheduled jobs.
 const ciGuardsNightlyContent = `name: nightly
 
 on:
@@ -2217,6 +2359,13 @@ jobs:
     timeout-minutes: 10
     steps:
       - run: make reviewed-releases
+
+  coverage:
+    name: coverage
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - run: make coverage-junit
 
   vulncheck:
     name: vulncheck

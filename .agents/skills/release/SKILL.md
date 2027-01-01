@@ -139,10 +139,11 @@ release is the **tagged line's** `release.needs`, not a constant (`main`:
 `[lint, test, integration, integration-podman]`). So on an older line a red local envelope is expected, not a
 release blocker — that line's tag CI is the authority.
 
-Confirm the last `fuzz` workflow run on `main` is green (`gh run list --workflow=fuzz.yml --branch main --limit 1`), or
-dispatch one (`gh workflow run fuzz.yml -f fuzztime=15m`) and wait for it. It runs nightly and on merges that touch the
-fuzzed parsers, needs no VM or docker, and nothing is gated on it: a red run means a crasher to fix and commit as a
-corpus seed before tagging.
+Confirm the `fuzz` workflow has a green run whose head SHA matches the commit being tagged
+(`gh run list --workflow=fuzz.yml --commit <tagged-sha> --limit 1`), or dispatch one on that ref
+(`gh workflow run fuzz.yml --ref <branch-or-tag> -f fuzztime=15m`) and wait for it to pass at that commit. It runs nightly
+and on manual dispatch only, needs no VM or docker, and nothing is gated on it: a red run means a crasher to fix and commit
+as a corpus seed before tagging.
 
 `make test-integration` and `make test-msb` exercise real docker and VMs. The integration image builds adopt the same
 build CA as production and the Fedora project-body fixtures install it, so the suite runs inside an intercepted VM as
@@ -167,7 +168,7 @@ usage error). The nightly `reviewed-releases` job keeps the `[Tracker] Strict tr
 issue current from the same report.
 
 Completion: `make check` green, `make test-hermetic` green on `main` (noted as expected-red on an older
-line), the last `main` fuzz run green, the reviewed-releases table surfaced with any agent ahead noted
+line), a green fuzz run at the tagged commit, the reviewed-releases table surfaced with any agent ahead noted
 for #1453, and the real-docker integration and harness-smoke steps run or noted
 for the maintainer. A local failure is not noted as expected until you have named the failing test, quoted
 its error, and shown a positive control that exercises the same mechanism and passes — one relevant to
