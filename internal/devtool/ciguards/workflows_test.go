@@ -1,8 +1,13 @@
 package ciguards
 
 import (
+	"errors"
+	"os"
+	"path/filepath"
 	"slices"
+	"syscall"
 	"testing"
+	"time"
 )
 
 func TestChangesPipes(t *testing.T) {
@@ -74,6 +79,82 @@ func TestWorkflowMissingTimeouts(t *testing.T) {
 	got := workflowMissingTimeouts(content)
 	if !slices.Equal(got, []string{"untimed"}) {
 		t.Fatalf("workflowMissingTimeouts = %q, want [untimed]", got)
+	}
+}
+
+// TestCheckWorkflowReadError pins the unreadable workflow file branch.
+func TestCheckWorkflowReadError(t *testing.T) {
+	root := t.TempDir()
+	workflow := filepath.Join(root, ".github", "workflows", "pages.yml")
+	if err := os.MkdirAll(filepath.Dir(workflow), 0o750); err != nil {
+		t.Fatalf("create workflows dir: %v", err)
+	}
+	if err := os.WriteFile(workflow, []byte("on:\n  workflow_dispatch:\n"), 0o600); err != nil {
+		t.Fatalf("write workflow: %v", err)
+	}
+	previous := readWorkflowFile
+	readWorkflowFile = func(string) ([]byte, error) {
+		return nil, errors.New("permission denied")
+	}
+	t.Cleanup(func() { readWorkflowFile = previous })
+	c := &checker{root: root, violations: nil}
+	c.checkWorkflowTimeouts()
+	want := "pages.yml: cannot read workflow file: permission denied"
+	if len(c.violations) != 1 || c.violations[0] != want {
+		t.Fatalf("violations = %q, want [%q]", c.violations, want)
+	}
+}
+
+// TestCheckWorkflowTimeoutsSkipsNonRegularFile proves a .yml FIFO without a
+// writer is skipped instead of blocking on read.
+func TestCheckWorkflowTimeoutsSkipsNonRegularFile(t *testing.T) {
+	t.Parallel()
+	root := t.TempDir()
+	workflows := filepath.Join(root, ".github", "workflows")
+	if err := os.MkdirAll(workflows, 0o750); err != nil {
+		t.Fatalf("create workflows dir: %v", err)
+	}
+	if err := syscall.Mkfifo(filepath.Join(workflows, "pages.yml"), 0o600); err != nil {
+		t.Fatalf("Mkfifo: %v", err)
+	}
+	done := make(chan []string, 1)
+	go func() {
+		c := &checker{root: root, violations: nil}
+		c.checkWorkflowTimeouts()
+		done <- c.violations
+	}()
+	select {
+	case violations := <-done:
+		if len(violations) != 0 {
+			t.Fatalf("violations = %q, want none", violations)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("checkWorkflowTimeouts blocked on a non-regular workflow file")
+	}
+}
+
+// TestCheckWorkflowTimeoutsFollowsSymlink proves a symlink to a regular
+// workflow file is still checked.
+func TestCheckWorkflowTimeoutsFollowsSymlink(t *testing.T) {
+	t.Parallel()
+	root := t.TempDir()
+	workflows := filepath.Join(root, ".github", "workflows")
+	if err := os.MkdirAll(workflows, 0o750); err != nil {
+		t.Fatalf("create workflows dir: %v", err)
+	}
+	target := filepath.Join(t.TempDir(), "pages-target.yml")
+	content := "on:\n  workflow_dispatch:\n\njobs:\n  build:\n    runs-on: ubuntu-latest\n"
+	if err := os.WriteFile(target, []byte(content), 0o600); err != nil {
+		t.Fatalf("write target workflow: %v", err)
+	}
+	if err := os.Symlink(target, filepath.Join(workflows, "pages.yml")); err != nil {
+		t.Fatalf("symlink workflow: %v", err)
+	}
+	c := &checker{root: root, violations: nil}
+	c.checkWorkflowTimeouts()
+	want := "pages.yml: 'build' is missing a job-level timeout-minutes"
+	if len(c.violations) != 1 || c.violations[0] != want {
+		t.Fatalf("violations = %q, want [%q]", c.violations, want)
 	}
 }
 

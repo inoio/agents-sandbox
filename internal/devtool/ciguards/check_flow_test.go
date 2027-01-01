@@ -1437,29 +1437,6 @@ func (failingListRunner) RunInput(context.Context, string, string, ...string) (s
 	return "", nil
 }
 
-// TestCheckWorkflowReadError pins the unreadable workflow file branch.
-func TestCheckWorkflowReadError(t *testing.T) {
-	root := t.TempDir()
-	workflow := filepath.Join(root, ".github", "workflows", "pages.yml")
-	if err := os.MkdirAll(filepath.Dir(workflow), 0o750); err != nil {
-		t.Fatalf("create workflows dir: %v", err)
-	}
-	if err := os.WriteFile(workflow, []byte("on:\n  workflow_dispatch:\n"), 0o600); err != nil {
-		t.Fatalf("write workflow: %v", err)
-	}
-	previous := readWorkflowFile
-	readWorkflowFile = func(string) ([]byte, error) {
-		return nil, errors.New("permission denied")
-	}
-	t.Cleanup(func() { readWorkflowFile = previous })
-	c := &checker{root: root, violations: nil}
-	c.checkWorkflowTimeouts()
-	want := "pages.yml: cannot read workflow file: permission denied"
-	if len(c.violations) != 1 || c.violations[0] != want {
-		t.Fatalf("violations = %q, want [%q]", c.violations, want)
-	}
-}
-
 // ciGuardsExpect runs the checker against root and asserts its verdict and,
 // when non-empty, a substring of its diagnostics.
 func ciGuardsExpect(t *testing.T, root string, wantStatus int, wantSubstring string) {
