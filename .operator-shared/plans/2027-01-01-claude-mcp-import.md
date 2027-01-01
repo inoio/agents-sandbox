@@ -13,6 +13,8 @@ Issue: #1772.
   `projects[<root>].mcpServers` in the same file. `<root>` is the directory of the main checkout: linked worktrees share
   it, and for a bare `.git` with worktrees it is the directory holding `.git`. Project scope is `<project>/.mcp.json`,
   which the VM already sees through `/workspace`.
+- Claude Code does not read `mcpServers` from `settings.json` (#1800): the claude-code settings.json policy refuses
+  that table, so step 3's projection needs its own rows.
 - `${VAR}` and `${VAR:-default}` expand in `args`, `env`, `url` and `headers` (`command` from the documentation, not
   checked).
 - A host `CLAUDE_CONFIG_DIR` moves the file to `$CLAUDE_CONFIG_DIR/.claude.json`.
