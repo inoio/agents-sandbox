@@ -701,6 +701,37 @@ func TestReadFileRefusesARelinkedInnerGroupBorrowingTheOuterApproval(t *testing.
 	}
 }
 
+// TestReadFileRefusesARelinkedExactFileRoot pins that an exact-file root's
+// recorded location is checked on every read, so relinking its parent
+// directory is refused instead of treating the new file as the approved one.
+func TestReadFileRefusesARelinkedExactFileRoot(t *testing.T) {
+	base := t.TempDir()
+	outerDir := filepath.Join(base, "outer")
+	innerDir := filepath.Join(base, "inner")
+	outerEnv := filepath.Join(outerDir, "env")
+	innerEnv := filepath.Join(innerDir, "env")
+	write(t, outerEnv, "GROUP=outer\n")
+	write(t, innerEnv, "GROUP=inner\n")
+	reads := map[string]Approval{
+		innerEnv: ApprovalOf([]byte("GROUP=inner\n")),
+	}
+	t.Cleanup(InstallWithGroups(nil, []string{innerEnv}, nil, reads))
+
+	require.NoError(t, os.RemoveAll(innerDir))
+	require.NoError(t, os.Symlink(outerDir, innerDir))
+
+	data, err := ReadFile(innerEnv, os.ReadFile)
+	if !errors.Is(err, ErrNotApproved) {
+		t.Fatalf("ReadFile(relinked exact file root) = %q, %v, want ErrNotApproved", data, err)
+	}
+	if !strings.Contains(err.Error(), "changed location") {
+		t.Errorf("ReadFile error = %v, want a relocation refusal", err)
+	}
+	if !errors.Is(Violation(), ErrNotApproved) {
+		t.Errorf("Violation() = %v, want ErrNotApproved", Violation())
+	}
+}
+
 // TestReadFileReadsTheOuterGroupAfterTheInnerRelinked pins that the outer
 // approval remains usable: only the relinked inner path is refused.
 func TestReadFileReadsTheOuterGroupAfterTheInnerRelinked(t *testing.T) {
