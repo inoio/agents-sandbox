@@ -108,10 +108,12 @@ func assertNodeNotice(t *testing.T, ui *termiotest.Mock, wants ...string) {
 	}
 }
 
-// assertLinesForExistingDockerfile checks the advice for a file the user has.
+// assertLinesForExistingDockerfile checks the advice for a file the user has:
+// the marker line to write is shown as the indented block.
 func assertLinesForExistingDockerfile(t *testing.T, ui *termiotest.Mock) {
 	t.Helper()
-	assertNodeNotice(t, ui, "If your image lacks it", "in its final stage before the steps that need node")
+	assertNodeNotice(t, ui, "If your image lacks it", "in its final stage before the steps that need node",
+		"  "+image.NodeMarker)
 	if warnings := strings.Join(ui.WarnCalls, "\n"); strings.Contains(warnings, "FROM ") {
 		t.Errorf("warnings = %q, want no second FROM for an existing Dockerfile", warnings)
 	}

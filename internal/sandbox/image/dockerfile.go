@@ -820,7 +820,9 @@ func injectMarkerBlock(bodyLines [][]byte, index int, block string, want bool) (
 	if !want || index < 0 {
 		return bodyLines, false
 	}
-	spliced := make([][]byte, 0, len(bodyLines)+1)
+	// Appended, so no length or capacity hint: only the elements' order matters,
+	// and a spliced copy grows as it fills.
+	var spliced [][]byte
 	spliced = append(spliced, bodyLines[:index]...)
 	spliced = append(spliced, []byte(block))
 	spliced = append(spliced, bodyLines[index+1:]...)

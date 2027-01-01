@@ -288,8 +288,10 @@ are missing. Define needed values in the launcher's `env` or secret files; see
 
 - A program the default image lacks is named. For Node (`node`, `nodejs`, `npm`, `npx`) the import offers to add it, the same way
   as [for hooks](#claude-code-hooks): the offered Dockerfile carries the `# agents-sandbox:node` marker, which copies the
-  Node 24 of pi's image; the copy downloads nothing, so no build-CA setup matters. Answer no and the settings that need
-  Node stay out. If the import asked you about Node for your hooks, that answer applies and you are not asked again.
+  Node 24 the launcher's tool stage builds into the image at its place. The copy downloads nothing, and no separate CA
+  handling is needed in the project Dockerfile: the download happens in the tool stage, which trusts the configured build
+  certificates (see [Runner Image]({% link runner-image.md %})). Answer no and the settings that need Node stay out. If
+  the import asked you about Node for your hooks, that answer applies and you are not asked again.
 - A file of your host, such as `~/bin/status.sh`, is not copied, and the command fails in the sandbox if the file is not
   there.
 - A Claude Code `statusLine` that calls one script under `~/.claude/hooks/` takes that script with it, after the checks

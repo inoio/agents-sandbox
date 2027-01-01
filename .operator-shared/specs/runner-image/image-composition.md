@@ -25,10 +25,10 @@ Stages (deterministic reserved aliases; managed and custom differ only in the ba
 ```
 [earlier user stages]                          # custom only; preserved
 FROM debian:trixie-slim AS agents-sandbox-toolbase     # tool-owned; + curl ca-certificates tar, trusts the context CA bundle
-FROM agents-sandbox-toolbase AS agents-sandbox-node    # only when the agent requires node
+FROM agents-sandbox-toolbase AS agents-sandbox-node    # agent requires node, or a node marker (see node stage below)
   ARG NODE_VERSION=<nodeVersion>               # node -> /opt/agents-sandbox
 FROM <agents-sandbox-node | agents-sandbox-toolbase> AS agents-sandbox-agent
-  ARG <AGENT>_VERSION=<resolvedVersion>        # <agent> -> /opt/agents-sandbox
+  ARG <AGENT>_VERSION=<resolvedVersion>        # <agent> -> /opt/agents-sandbox; node agents' parents above, native agents always build on the tool base even when a node marker emits the node stage
 FROM agents-sandbox-toolbase AS agents-sandbox-docker  # only when docker is enabled
   ARG DOCKER_VERSION=<dockerVersion>           # docker -> /opt/agents-sandbox/bin
 FROM agents-sandbox-toolbase AS agents-sandbox-buildx  # only when docker is enabled

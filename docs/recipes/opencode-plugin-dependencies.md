@@ -66,11 +66,14 @@ FROM agents-sandbox/runner-base:latest
 # agents-sandbox:node
 ```
 
-The launcher replaces the marker line with a copy of the Node 24 (`node`, `npm`, `npx`) that the managed `pi` image
-installs, so the steps after the marker see it and the build downloads nothing: the copy carries the tool stage's
-install into the image, and the download happens in the launcher's tool stage, which already trusts the CA of a
-TLS-intercepting build. See [Runner Image]({% link runner-image.md %}#node-and-the-agent) for the marker's mechanics,
-and replace a line of an older recipe that installed node with `RUN` by the marker line. A Dockerfile that still holds
+The launcher replaces the marker line with a copy of the Node 24 (`node`, `npm`, `npx`) that the launcher's tool stage
+builds, so the steps after the marker see it and the build downloads nothing: the copy carries the tool stage's
+install into the image. The tool stage trusts the CAs the runtime publishes (the active interception CA, and the host
+trust store when it ships one) plus any CA file you list in `build-ca-certificates`; a proxy's CA outside those sources
+must be configured, or the Node download in the tool stage can fail. See
+[Trust the Sandbox CA in Docker]({% link recipes/docker-ca-trust.md %}), and
+[Runner Image]({% link runner-image.md %}#node-and-the-agent) for the marker's mechanics.
+Replace a line of an older recipe that installed node with `RUN` by the marker line. A Dockerfile that still holds
 that `RUN` install keeps building.
 
 Every project whose sandbox should load the plugins needs this. See [Runner Image]({% link runner-image.md %}) for how

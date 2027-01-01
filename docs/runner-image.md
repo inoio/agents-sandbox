@@ -295,9 +295,10 @@ stages with fixed parents, merged into the final stage with `COPY` **after** the
   body carries the `# agents-sandbox:node` marker (see [Node and the agent](#node-and-the-agent)); every other agent by
   default installs native binaries or provisions its own runtime, and its image carries no tool-installed node.
 - **`agents-sandbox-agent`** *(conditional)* — installs the selected agent into `/opt/agents-sandbox`. It starts from the
-  node stage when one was emitted, otherwise from the tool base, and creates `/opt/agents-sandbox/bin` itself. npm agents
-  (`pi`) install with `npm install -g --prefix /opt/agents-sandbox <pkg>@$VERSION`; the rest copy the binary produced by
-  their upstream installer into `/opt/agents-sandbox/bin`.
+  node stage when the agent needs node (npm-installed `pi`), otherwise from the tool base — also when a node marker
+  emitted the node stage, whose copy in the final body is what brings the tree to a native agent — and creates
+  `/opt/agents-sandbox/bin` itself. npm agents (`pi`) install with `npm install -g --prefix /opt/agents-sandbox
+  <pkg>@$VERSION`; the rest copy the binary produced by their upstream installer into `/opt/agents-sandbox/bin`.
 - **`agents-sandbox-docker`** *(with Docker)* — installs the Docker static binaries and rootless extras into
   `/opt/agents-sandbox/bin`.
 - **`agents-sandbox-buildx`** *(with Docker)* — installs the pinned Docker buildx plugin (`v0.39.1`) at its stable path
@@ -654,8 +655,9 @@ emitted when the selected agent requires node — today only `pi` — or when th
 ```dockerfile
 FROM agents-sandbox/runner-base:latest
 
-# Tools that need node, npm, or npx. The launcher replaces this line with the
-# copy of the pinned Node 24 the tool stages build.
+# Tools that need node, npm, or npx. The launcher replaces the marker line
+# below with the copy of the pinned Node 24 the tool stages build.
+# agents-sandbox:node
 RUN npm --version
 ```
 
@@ -664,7 +666,8 @@ is replaced with `COPY --from=agents-sandbox-node /opt/agents-sandbox /opt/agent
 steps after it see `node`, `npm`, and `npx`; a marker in an earlier stage is ignored with a warning (see the marker
 paragraph under [Docker-in-Docker](#docker-in-docker) for the shared placement rules), and one inside a heredoc body is
 not a marker. There is no marker-key config setting, and the copy downloads nothing: the node download happens in the
-tool stage, which already trusts the CA of a TLS-intercepting build behind a configured `build-ca-certificates`. The
+tool stage, which trusts the interception CA the runtime discovers and the CA files listed in `build-ca-certificates`
+(see [Trust the Sandbox CA in Docker]({% link recipes/docker-ca-trust.md %})). The
 first-run import offers to add the marker (see [Learn your setup]({% link learn-your-setup.md %})). An image whose base
 or body installs its own node keeps working: the runner appends `/opt/agents-sandbox/bin` to `PATH`, so a binary
 provided earlier keeps precedence and the marker's copy joins the same tool tree.

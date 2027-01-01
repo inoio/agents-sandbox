@@ -617,7 +617,7 @@ func TestRenderDockerfileNodeMarkerRunsInImage(t *testing.T) {
 			if buildWithConfiguredCA {
 				bundle, err := assembleBuildCACertificates([]string{
 					writeCertificatePEM(t, t.TempDir(), "configured-build-ca.pem", "node-marker-build-ca"),
-				}, t.TempDir(), nil)
+				}, t.TempDir(), productionBuildCASourcePaths())
 				if err != nil {
 					t.Fatalf("assemble build CA certificates: %v", err)
 				}

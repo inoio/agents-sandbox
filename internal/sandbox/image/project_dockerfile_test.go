@@ -187,6 +187,13 @@ func TestParseProjectDockerfileMarkerKinds(t *testing.T) {
 			wantNodeAt: 1,
 		},
 		{
+			name:       "first of repeated node markers positions the block",
+			project:    "FROM debian:trixie-slim\n# agents-sandbox:node\nRUN node --version\n# agents-sandbox:node\n",
+			wantAt:     -1,
+			wantNode:   true,
+			wantNodeAt: 0,
+		},
+		{
 			name:        "node marker with a compose marker keeps each position",
 			project:     "FROM debian:trixie-slim\n# agents-sandbox:node\n# agents-sandbox:docker-compose\n",
 			wantMarker:  dockerComposeMarker,
