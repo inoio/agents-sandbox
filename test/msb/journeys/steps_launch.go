@@ -341,6 +341,13 @@ func waitForFirstMarker(ses *driver.Session, markers []string, offset int, timeo
 			return true, nil
 		}
 		if ses.HasExited() {
+			// The reap can land before the read loop has taken the output
+			// written just before the exit; drain it first, so a marker the
+			// launcher printed in its last output is still found.
+			ses.DrainOutput(outputDrainGrace)
+			if index = firstShownMarker(string(ses.Output()[offset:]), markers); index >= 0 {
+				return true, nil
+			}
 			return false, fmt.Errorf("the session exited before any of %q appeared (%s); output: %s",
 				markers, ses.ExitStatus(), ses.OutputTail())
 		}
