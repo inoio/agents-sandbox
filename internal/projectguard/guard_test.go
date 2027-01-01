@@ -1015,6 +1015,26 @@ func TestInstallWithGroupDirsRejectsAGroupReplacedAfterCapture(t *testing.T) {
 	require.ErrorIs(t, err, ErrNotApproved)
 }
 
+// TestInstallWithGroupsExactFileRootDoesNotCoverChildren pins that an
+// exact-file root that names a directory guards only that named path, never a
+// child under it, so a skipped group home source directory does not block an
+// unrelated file below it.
+func TestInstallWithGroupsExactFileRootDoesNotCoverChildren(t *testing.T) {
+	base := t.TempDir()
+	rootDir := filepath.Join(base, "assets")
+	child := filepath.Join(rootDir, "user.rc")
+	write(t, child, "alias x=y\n")
+	t.Cleanup(InstallWithGroups(nil, []string{rootDir}, nil, nil))
+
+	data, err := ReadFile(child, os.ReadFile)
+	if err != nil || string(data) != "alias x=y\n" {
+		t.Errorf("ReadFile(child under exact directory root) = %q, %v, want readable", data, err)
+	}
+	if Violation() != nil {
+		t.Errorf("Violation() = %v, want none", Violation())
+	}
+}
+
 // TestInstallWithGroupsGuardsEveryExactFileRoot pins that every exact-file
 // root is installed, not only the first.
 func TestInstallWithGroupsGuardsEveryExactFileRoot(t *testing.T) {

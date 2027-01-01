@@ -34,11 +34,15 @@ type Approval struct {
 
 type guard struct {
 	roots []string
-	reads map[string]Approval
+	// exactRoots guard only the named path itself, never a child, so a
+	// symlinked or directory exact input does not cover other files under it.
+	exactRoots []string
+	reads      map[string]Approval
 	// locations record where each guarded root resolved when the guard was
 	// installed, so a relinked root is refused even when its new target is
 	// approved for another scope.
-	locations []rootLocation
+	locations      []rootLocation
+	exactLocations []rootLocation
 	// groups record the identity of each approved group directory, including
 	// directories with no input yet, so replacing an empty group with a link
 	// to another approved group is refused before a later read can borrow the
@@ -67,7 +71,9 @@ func CaptureGroupDir(dir string) GroupDir {
 var (
 	mutex sync.Mutex
 	// current starts as an empty approval, under which every read passes.
-	current = &guard{roots: nil, reads: nil, locations: nil, groups: nil, violation: nil}
+	current = &guard{
+		roots: nil, exactRoots: nil, reads: nil, locations: nil, exactLocations: nil, groups: nil, violation: nil,
+	}
 )
 
 // Install makes reads the approval for this command: every file under roots
@@ -112,8 +118,9 @@ func InstallWithGroupDirs(
 	for _, root := range roots {
 		expanded = append(expanded, rootForms(root)...)
 	}
+	var expandedExact []string
 	for _, root := range exactFileRoots {
-		expanded = append(expanded, exactFileRootForms(root)...)
+		expandedExact = append(expandedExact, exactFileRootForms(root)...)
 	}
 	groups := make([]GroupDir, 0, len(groupDirs))
 	for _, group := range groupDirs {
@@ -132,7 +139,14 @@ func InstallWithGroupDirs(
 		// no identity and keeps the guard's existing behaviour.
 		locations[index] = locationOf(root)
 	}
-	current = &guard{roots: expanded, reads: normalized, locations: locations, groups: groups, violation: nil}
+	exactLocations := make([]rootLocation, len(expandedExact))
+	for index, root := range expandedExact {
+		exactLocations[index] = locationOf(root)
+	}
+	current = &guard{
+		roots: expanded, exactRoots: expandedExact, reads: normalized,
+		locations: locations, exactLocations: exactLocations, groups: groups, violation: nil,
+	}
 	return func() {
 		mutex.Lock()
 		defer mutex.Unlock()
@@ -246,7 +260,7 @@ func (g *guard) guarded(path string) bool {
 			return true
 		}
 	}
-	return false
+	return slices.Contains(g.exactRoots, path)
 }
 
 // covers reports whether path lies at or below root. Both paths are absolute,
@@ -284,6 +298,12 @@ func (g *guard) relocated(lexicalPath string) bool {
 		}
 		got := locationOf(root)
 		if got != want {
+			return true
+		}
+	}
+	if index := slices.Index(g.exactRoots, lexicalPath); index >= 0 {
+		want := g.exactLocations[index]
+		if want.known && locationOf(lexicalPath) != want {
 			return true
 		}
 	}

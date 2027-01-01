@@ -63,10 +63,10 @@ host-side gate on the project layer.
     approval.
   - **Guest-writable source edge cases:** a missing or unreadable guest-writable source is approved as absent and
     adds no content input, so provisioning skips it and it cannot appear later in the same command. A source that
-    is one of the group's secret files is represented digest-only, never by value lines.
+    is one of the group's or the workspace project layer's secret files is represented digest-only, never by value lines.
 
   The guard covers every launcher config candidate, the three env/secret files, and each guest-writable home
-  source as exact file roots, plus one exact subtree root per `<group>/<agent-config-dir>` — not the whole group
+  source as exact file roots (matching only the named path, not children, even for a skipped directory), plus one exact subtree root per `<group>/<agent-config-dir>` — not the whole group
   directory — so an added, removed, or replaced file under a consumed agent-config tree or a guest-writable home
   source is refused while unrelated files in a shared group directory stay readable. Approved group reads verify
   only those consumed inputs through `projectguard`.

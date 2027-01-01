@@ -228,6 +228,57 @@ func TestComputeGroupRejectsUnreadableAgentConfigFile(t *testing.T) {
 	})
 }
 
+// TestComputeGroupTreatsWorkspaceSecretHomeSourcesAsDigestOnly pins that a
+// guest-writable group home source pointing directly or through a symlink at
+// the workspace project layer's secret files never projects its value lines.
+func TestComputeGroupTreatsWorkspaceSecretHomeSourcesAsDigestOnly(t *testing.T) {
+	const secretValue = "sk-super-secret-group-source"
+	workspaceRoot := t.TempDir()
+	workspaceConfig := filepath.Join(workspaceRoot, configpaths.ProjectConfigDir)
+	workspaceSecret := filepath.Join(workspaceConfig, configpaths.EnvSecretFileName+".yaml")
+	writeGroupFile(t, workspaceConfig, configpaths.EnvSecretFileName+".yaml",
+		"API_KEY:\n  value: "+secretValue+"\n  host: api.example\n")
+
+	for _, tc := range []struct {
+		name   string
+		source func(t *testing.T, groupDir string) string
+	}{
+		{
+			name:   "direct workspace secret path",
+			source: func(*testing.T, string) string { return workspaceSecret },
+		},
+		{
+			name: "symlink alias to workspace secret",
+			source: func(t *testing.T, groupDir string) string {
+				t.Helper()
+				require.NoError(t, os.MkdirAll(groupDir, 0o750))
+				link := filepath.Join(groupDir, "secret-link.yaml")
+				require.NoError(t, os.Symlink(workspaceSecret, link))
+				return link
+			},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			groupDir := filepath.Join(t.TempDir(), configpaths.ProjectConfigDir)
+			source := tc.source(t, groupDir)
+			writeGroupFile(t, groupDir, "config.yaml",
+				"home:\n  .profile: {source: "+source+", hook: startup}\n")
+
+			projection, err := ComputeGroup(groupDir, workspaceRoot)
+			require.NoError(t, err)
+			input := inputAt(t, projection, source, KindFile)
+			require.Len(t, input.Entries, 1)
+			require.True(t, strings.HasPrefix(input.Entries[0], "sha256:"), "entries = %q", input.Entries)
+			require.NotContains(t, input.Entries[0], secretValue)
+			var rendered []string
+			for _, projected := range projection.Inputs {
+				rendered = append(rendered, projected.Entries...)
+			}
+			require.NotContains(t, strings.Join(rendered, "\n"), secretValue)
+		})
+	}
+}
+
 func TestComputeGroupRejectsMalformedLauncherConfig(t *testing.T) {
 	groupDir := filepath.Join(t.TempDir(), configpaths.ProjectConfigDir)
 	writeGroupFile(t, groupDir, "config.yaml", "memory: [unclosed\n")

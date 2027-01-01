@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"maps"
+	"path/filepath"
 	"slices"
 
 	"github.com/inoio/agents-sandbox/internal/agent"
@@ -36,7 +37,14 @@ func ComputeGroup(groupDir, workspaceRoot string) (Projection, error) {
 			return Projection{}, err
 		}
 	}
-	secretFiles := []string{scope.EnvSecretFile(), scope.EnvSecretYAMLFile()}
+	workspaceScope := configpaths.ConfigScope{
+		Kind: configpaths.ScopeProject,
+		Dir:  filepath.Join(workspaceRoot, configpaths.ProjectConfigDir),
+	}
+	secretFiles := []string{
+		scope.EnvSecretFile(), scope.EnvSecretYAMLFile(),
+		workspaceScope.EnvSecretFile(), workspaceScope.EnvSecretYAMLFile(),
+	}
 	paths := []string{scope.EnvFile(), scope.EnvSecretFile(), scope.EnvSecretYAMLFile()}
 	adders := map[string]func(string, []byte){
 		paths[0]: collector.addEnv,
