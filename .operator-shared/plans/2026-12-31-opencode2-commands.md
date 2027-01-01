@@ -70,8 +70,13 @@ image, 2027-01-01, the `strict-opencode2-commands` journey with temporary probes
 - **Documented `npx` server.** With `npx -y @modelcontextprotocol/server-everything` accepted and the node offer's
   project Dockerfile built (node 20.19.2, npm 9.2.0), opencode2 spawned the command but the server did not connect:
   `npx` exited 1 and `/api/mcp` reported `failed` with `npm ERR! code E403` on
-  `GET https://registry.npmjs.org/@modelcontextprotocol%2fserver-everything`. The journey keeps it out: the npm fetch
-  is network-dependent and was refused in this environment (2027-01-01).
+  `GET https://registry.npmjs.org/@modelcontextprotocol%2fserver-everything`. The journey runs with `--network host`
+  (only the host profile, which excludes public destinations) and its learning session turns TLS interception on, so
+  the runtime denies the public registry in-tunnel with `403 Forbidden`
+  (`{"code":"network_policy_denied","domain":"registry.npmjs.org","message":"Request blocked by network policy."}`).
+  The journey keeps it out: the npm fetch is network-dependent, and its host-only network denies it. The registry
+  itself is reachable from a VM with the default `public` profile in this environment (verified 2027-01-01:
+  `npm view @modelcontextprotocol/server-everything version` returned `2.5.1`, and `npx -y` started the server).
 - **`{env:NAME}` substitution.** It is expanded inside a `command` element from the daemon's process environment,
   not from the entry's `environment` table: with process env `PROBE_SECONDS=77` and table `PROBE_SECONDS=45`, the
   `command` word `{env:PROBE_SECONDS}` reached the process as `77`, and an absent process variable became an empty
