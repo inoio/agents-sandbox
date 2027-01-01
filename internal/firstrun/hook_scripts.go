@@ -291,9 +291,13 @@ func (s *hookScripts) anyHoldsCredential(paths []string) bool {
 	return slices.ContainsFunc(paths, func(path string) bool { return s.holdsCredential(s.load(path).content) })
 }
 
-// needingNode are those of hooks that call a script node runs.
+// needingNode are those of hooks that call a script node runs or a program of
+// the node family.
 func (s *hookScripts) needingNode(hooks []transfer.Hook) []transfer.Hook {
 	return slices.DeleteFunc(slices.Clone(hooks), func(hook transfer.Hook) bool {
+		if hookcheck.CallsNodeProgram(hook.Command) {
+			return false
+		}
 		// A hook that calls no script yields an empty call, which needs nothing.
 		call, _ := s.agent.Script(hook.Command)
 		return call.Interpreter != hookcheck.Node &&

@@ -6,6 +6,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/google/go-cmp/cmp"
 	"github.com/stretchr/testify/require"
 
 	"github.com/inoio/agents-sandbox/internal/configpaths"
@@ -217,6 +218,7 @@ func TestHookScriptsNameTheHooksThatNeedNode(t *testing.T) {
 	scripts := newHookScripts(home, t.TempDir(), nil)
 	byName := transfer.Hook{Command: "node ~/.claude/hooks/lib.js", Script: "lib.js"}
 	byShebang := transfer.Hook{Command: "~/.claude/hooks/tool.js", Script: "tool.js"}
+	byCommand := transfer.Hook{Command: "npx prettier --check"}
 
 	needing := scripts.needingNode([]transfer.Hook{
 		{Command: "echo hi"},
@@ -225,9 +227,14 @@ func TestHookScriptsNameTheHooksThatNeedNode(t *testing.T) {
 		byShebang,
 		// The named shell runs it, whatever its first line says.
 		{Command: "sh ~/.claude/hooks/tool.js", Script: "tool.js"},
+		// A command that calls the node family needs node like a node script.
+		byCommand,
+		{Command: "npm run build"},
+		{Command: "deno fmt"},
 	})
 
-	require.Equal(t, []transfer.Hook{byName, byShebang}, needing)
+	require.Empty(t, cmp.Diff([]transfer.Hook{byName, byShebang, byCommand, {Command: "npm run build"}}, needing),
+		"only the hooks that need node stay in")
 }
 
 func TestHookScriptsRefuseAnUnsureScriptOnlyUntilAnsweredOrApproved(t *testing.T) {

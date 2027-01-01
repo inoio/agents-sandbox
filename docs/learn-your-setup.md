@@ -388,8 +388,8 @@ A warning never leaves a hook out. The check reads the text and covers common ca
 sourced files or other programs, and it does not look into Python and Node scripts at all, so a hook without a warning
 can still fail.
 
-The default sandbox image has no Node.js. Hooks that call a Node script are listed with the others and marked. If
-your project has no `.agents-sandbox/Dockerfile` and you choose such a hook, the import asks whether to create one
+The default sandbox image has no Node.js. Hooks that call a Node script or a Node program (`node`, `nodejs`, `npm`,
+`npx`) are listed with the others and marked. If your project has no `.agents-sandbox/Dockerfile` and you choose such a hook, the import asks whether to create one
 that installs Node, and records your answer as
 [approval]({% link configuration/launcher.md %}#approving-project-config-changes) of that file. The file is part of your
 project, so if you commit it, your team gets Node in the image too. The next build installs Node; with `--no-rebuild`
@@ -402,7 +402,7 @@ they need root, and rebuild. If you have none, the launcher shows the whole file
 create it.
 Without Node these hooks do not work, and a `PreToolUse` check among them does not block.
 
-Left out are, with the reason shown: other scripts, programs the image lacks such as `npx`, host desktop tools such as
+Left out are, with the reason shown: other scripts, programs the image lacks such as `deno`, host desktop tools such as
 `osascript` or `afplay`, `http` and `mcp_tool` hooks, hooks with settings other than the command or prompt, `args`,
 `timeout`, `statusMessage`, `if`, and `async`, hooks with an `if` on an event other than a tool event (Claude Code never
 runs those), and anything too long to show or holding what looks like a secret or a webhook URL. Also a hook whose

@@ -24,12 +24,47 @@ func TestCommandRunsInTheSandbox(t *testing.T) {
 	}
 }
 
+// The node family is not in the base image, but the offered node block
+// installs it, so the check admits it like the programs of that block.
+func TestCommandAdmitsTheNodeFamily(t *testing.T) {
+	t.Parallel()
+	for _, command := range []string{
+		`npx prettier --write x`,
+		`npm run build`,
+		`node build.js`,
+		`nodejs build.js`,
+		`echo "$(node -v)"`,
+		`npx x; echo done`,
+	} {
+		require.Empty(t, hookcheck.Command(command), command)
+	}
+}
+
+func TestCallsNodeProgram(t *testing.T) {
+	t.Parallel()
+	for command, wants := range map[string]bool{
+		`npx prettier --write x`: true,
+		`npm run build`:          true,
+		`node build.js`:          true,
+		`nodejs build.js`:        true,
+		`echo "$(npx -v)"`:       true,
+		`'npx' x`:                true,
+		`git status`:             false,
+		`echo hi`:                false,
+		`deno fmt`:               false,
+		`prettier --check`:       false,
+		"":                       false,
+		`'unterminated`:          false,
+		`$NPX x`:                 false,
+	} {
+		require.Equal(t, wants, hookcheck.CallsNodeProgram(command), command)
+	}
+}
+
 func TestCommandThatCannotRunSaysWhy(t *testing.T) {
 	t.Parallel()
 	for command, reason := range map[string]string{
 		`osascript -e 'display notification "done"'`:          "osascript drives the host desktop",
-		`npx prettier --write x`:                              "npx is not in the sandbox image",
-		`echo "$(node -v)"`:                                   "node is not in the sandbox image",
 		`~/.claude/hooks/format.sh`:                           "runs a file the sandbox does not have",
 		`$HOME/bin/notify`:                                    "the command name is computed",
 		`python3 ~/bin/x.py`:                                  "python3 runs other code",
@@ -81,7 +116,7 @@ func TestCommandJudgesWordsByWhatTheyReach(t *testing.T) {
 		`cat .claude/notes`:                 outside,
 		`echo $TOKEN`:                       "",
 		`curl https://example.com/a`:        "",
-		`npx x; osascript -e 1`:             "npx is not in the sandbox image",
+		`npx x; osascript -e 1`:             "osascript drives the host desktop",
 		`echo "see https://example.com"`:    "",
 		`cat /tmp/a /workspace/b`:           "",
 		`jq . /dev/null > /dev/stderr 2>&1`: "",
@@ -98,7 +133,8 @@ func TestExecJudgesTheProgramWithItsArguments(t *testing.T) {
 		"git may run other code or change the repository with these arguments",
 		hookcheck.Exec("git", []string{"commit"}),
 	)
-	require.Equal(t, "node is not in the sandbox image", hookcheck.Exec("node", []string{"x"}))
+	require.Empty(t, hookcheck.Exec("node", []string{"x"}), "the offered node block runs it")
+	require.Empty(t, hookcheck.Exec("npx", []string{"prettier"}))
 	require.Empty(t, hookcheck.Exec("echo", []string{"$(node)"}), "no shell reads an argument")
 	require.Equal(t, "the command cannot be analysed", hookcheck.Exec("echo", []string{"a\x00b"}))
 }
