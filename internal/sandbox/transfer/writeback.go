@@ -822,8 +822,8 @@ func (c *writeBackComparison) collectConsents(
 	keyPath []string, node *configdecode.TransferValue, installed *configdecode.TransferDocument,
 ) {
 	context := &PolicyContext{
-		Direction: TransferWriteBack, Document: installed, DeclaredEnvVars: nil, LiteralPlaceholders: nil,
-		UnitDocuments: nil, Baseline: c.baseline, Current: c.current,
+		Direction: TransferWriteBack, Path: "", Document: installed, DeclaredEnvVars: nil,
+		LiteralPlaceholders: nil, UnitDocuments: nil, Baseline: c.baseline, Current: c.current,
 	}
 	for _, member := range node.Members {
 		memberPath := append(slices.Clone(keyPath), member.Key)
