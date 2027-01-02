@@ -2,12 +2,14 @@ package driver
 
 import (
 	"errors"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"regexp"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -419,6 +421,41 @@ func TestQuitUntilMarkerReportsWhyItStopped(t *testing.T) {
 	}
 }
 
+// TestQuitUntilMarkerTimeoutQuotesTheRawOutputTail pins the timeout diagnostic:
+// the error carries the last stretch of the raw output, ANSI stripped, past the
+// short tail every other error quotes, so a TUI that ignored the quit keys is
+// visible as it was printed.
+func TestQuitUntilMarkerTimeoutQuotesTheRawOutputTail(t *testing.T) {
+	t.Parallel()
+	// The filler puts the screen's last line beyond the short tail's reach: a
+	// timeout quoting the short tail would have cut the filler's start away.
+	filler := strings.Repeat("x", 1200)
+	ses := startRawSession(t,
+		`printf READY; stty raw -echo; `+
+			`printf '\033[?1049h`+filler+`\033[2Jtail-of-the-screen'; sleep 30`)
+	if err := ses.WaitForMarker("tail-of-the-screen", 5*time.Second); err != nil {
+		t.Fatal(err)
+	}
+
+	err := QuitUntilMarker(ses, []byte{CtrlD}, "SAVE_PROMPT", 300*time.Millisecond)
+	if err == nil {
+		t.Fatal("QuitUntilMarker = nil error, want a timeout")
+	}
+	message := err.Error()
+	for _, want := range []string{
+		"output tail:",
+		filler,
+		"tail-of-the-screen",
+	} {
+		if !strings.Contains(message, want) {
+			t.Errorf("QuitUntilMarker error = %q, want %q", message, want)
+		}
+	}
+	if strings.Contains(message, "\x1b") {
+		t.Errorf("QuitUntilMarker error = %q, want no escape sequences in the quoted tail", message)
+	}
+}
+
 // TestFinishHarnessImageBuildsPrimesTheCacheAfterSuccessfulBuilds pins that the
 // prebuild pays the one-time image-cache refresh once every image loaded, so the
 // first harness start does not run the multi-GB refresh inside its readiness
@@ -602,6 +639,63 @@ func TestBuildHarnessImagesKeepsQueuedBuildsWithinTheirOwnDeadline(t *testing.T)
 	if got := strings.Count(string(invocations), "agent\n"); got != len(pairs) {
 		t.Errorf("%d builds ran, want %d; log:\n%s", got, len(pairs), invocations)
 	}
+}
+
+// TestBuildHarnessImagesLogsThePrebuildTimingOnlyOnSuccess pins that the
+// prebuild timing line names only a built image: the journeys report parses
+// `prebuilt ... in ...` as the image's build duration, so a failed build must
+// not log it — a failure logged as a timing would render as build time the
+// image never spent.
+func TestBuildHarnessImagesLogsThePrebuildTimingOnlyOnSuccess(t *testing.T) {
+	script := filepath.Join(t.TempDir(), "fake-build")
+	source := "#!/bin/sh\n" +
+		"if [ \"$3\" = broken ]; then printf 'boom\\n' >&2; exit 1; fi\n" +
+		"exit 0\n"
+	if err := os.WriteFile(script, []byte(source), 0o755); err != nil {
+		t.Fatalf("write fake build: %v", err)
+	}
+
+	previousBinary := smokeBinary
+	smokeBinary = script
+	t.Cleanup(func() { smokeBinary = previousBinary })
+
+	t.Cleanup(swapPrimeSuiteImageCache(func(TB, string) error { return nil }))
+
+	recorder := &syncRecordingTB{TB: t}
+	err := BuildHarnessImages(recorder, t.TempDir(), []ProjectAgent{
+		{Project: "good", Agent: "good"},
+		{Project: "broken", Agent: "broken"},
+	})
+	if err == nil {
+		t.Fatal("BuildHarnessImages = nil, want the broken image's build error")
+	}
+	var prebuilt []string
+	for _, logged := range recorder.logs {
+		if strings.HasPrefix(logged, "prebuilt ") {
+			prebuilt = append(prebuilt, logged)
+		}
+	}
+	if len(prebuilt) != 1 {
+		t.Fatalf("prebuild timing lines = %q, want exactly one, for the successful image", prebuilt)
+	}
+	if !strings.HasPrefix(prebuilt[0], "prebuilt good image for project good in ") {
+		t.Errorf("prebuild timing line = %q, want the successful image's", prebuilt[0])
+	}
+}
+
+// syncRecordingTB captures Logf calls from BuildHarnessImages' build goroutines;
+// the prebuild logs from those goroutines, so recording must be mutex-guarded.
+type syncRecordingTB struct {
+	testing.TB
+
+	mutex sync.Mutex
+	logs  []string
+}
+
+func (r *syncRecordingTB) Logf(format string, args ...any) {
+	r.mutex.Lock()
+	defer r.mutex.Unlock()
+	r.logs = append(r.logs, fmt.Sprintf(format, args...))
 }
 
 // TestSweepSandboxesReportsAFailedStartListing pins the sweep's first gate: a

@@ -35,6 +35,25 @@ func TestHarnessSpecsQuitKeyNonEmpty(t *testing.T) {
 	}
 }
 
+// TestCodexQuitKeyLeavesABusyHarness pins codex's quit key for the state the
+// learn journeys quit from: while a turn is running, codex's Ctrl-C interrupts
+// the turn instead of leaving the TUI, while Ctrl-D leaves the TUI. The fake
+// session ignores Ctrl-C and prints SAVE_PROMPT when it receives Ctrl-D.
+func TestCodexQuitKeyLeavesABusyHarness(t *testing.T) {
+	t.Parallel()
+	spec, ok := Specs["codex"]
+	if !ok {
+		t.Fatal("codex has no smoke-test spec")
+	}
+	ses := startRawSession(t,
+		`printf READY; stty raw -echo; while :; do `+
+			`c=$(dd bs=1 count=1 2>/dev/null); `+
+			`[ "$c" = "$(printf '\004')" ] && { printf 'SAVE_%s' PROMPT; sleep 30; }; done`)
+	if err := QuitUntilMarker(ses, spec.QuitKey, "SAVE_PROMPT", 2*QuitPressInterval); err != nil {
+		t.Errorf("QuitUntilMarker with codex's quit key: %v", err)
+	}
+}
+
 // TestSpecNetworkOrDefault pins the `--network` derivation: a spec's own profile
 // passes through, and one with no profile runs under the secure default.
 func TestSpecNetworkOrDefault(t *testing.T) {

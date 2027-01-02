@@ -1,7 +1,9 @@
 name: scheduled-failure
 
-# Reports a failed scheduled run on a `[Scheduled failure] <workflow>` issue, one
-# per workflow. A `workflow_run` listener keeps the scheduled workflows free of
+# Reports a failed scheduled run on a `[Scheduled failure] <workflow>: <job>`
+# issue per failed/timed-out job, falling back to
+# `[Scheduled failure] <workflow>` when no job-level entry exists. A
+# `workflow_run` listener keeps the scheduled workflows free of
 # notification steps and confines `issues: write` to this file; GitHub only
 # triggers it from the default branch's copy. Every workflow with a `schedule:`
 # trigger must be listed below (test/scripts/scheduled_failure_test.go).
@@ -11,7 +13,7 @@ name: scheduled-failure
 # closed before someone has looked at it.
 on:
   workflow_run:
-    workflows: [ci, msb, CodeQL, fuzz, backport-audit]
+    workflows: [msb, CodeQL, fuzz, backport-audit, nightly]
     types: [completed]
     branches: [main]
 

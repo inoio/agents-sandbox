@@ -10,6 +10,7 @@ import (
 	"testing"
 
 	"github.com/inoio/agents-sandbox/internal/devtool/git"
+	"github.com/inoio/agents-sandbox/internal/devtool/proc"
 	"github.com/inoio/agents-sandbox/internal/testutil"
 )
 
@@ -29,7 +30,7 @@ func TestCIGuards(t *testing.T) {
 		t.Parallel()
 		f := newCIGuardsFixture(t)
 		f.removeLines(".github/workflows/mutation.yml", "Formula/**", false)
-		ciGuardsExpect(t, f.root, 1, "mutation.yml")
+		assertCIGuardsContains(t, f.root, "mutation.yml", "    - Formula/**")
 	})
 
 	t.Run("mutation.yml dropping .agents-sandbox", func(t *testing.T) {
@@ -60,8 +61,8 @@ func TestCIGuards(t *testing.T) {
 	t.Run("codeql.yml losing a whole paths-ignore block", func(t *testing.T) {
 		t.Parallel()
 		f := newCIGuardsFixture(t)
-		f.replace(".github/workflows/codeql.yml", ciGuardsCodeQLPullRequestBlock, "")
-		ciGuardsExpect(t, f.root, 1, "expected 2 paths-ignore block")
+		f.replace(".github/workflows/codeql.yml", ciGuardsCodeQLPathsIgnoreBlock, "")
+		ciGuardsExpect(t, f.root, 1, "expected 1 paths-ignore block")
 	})
 
 	t.Run("classifier regex renaming an entry", func(t *testing.T) {
@@ -308,6 +309,18 @@ func TestCIGuards(t *testing.T) {
 		ciGuardsExpect(t, f.root, 1, "--no-renames")
 	})
 
+	t.Run("changelog git diff dropping --no-renames", func(t *testing.T) {
+		t.Parallel()
+		f := newCIGuardsFixture(t)
+		f.replaceInJob(
+			"changelog",
+			"git diff --no-renames --name-status",
+			"git diff --name-status",
+			false,
+		)
+		ciGuardsExpect(t, f.root, 1, "'changelog' git diff is missing --no-renames")
+	})
+
 	t.Run("a code consumer gating on code == 'true'", func(t *testing.T) {
 		t.Parallel()
 		f := newCIGuardsFixture(t)
@@ -344,7 +357,7 @@ func TestCIGuards(t *testing.T) {
 		f := newCIGuardsFixture(t)
 		f.replace(
 			".github/workflows/ci.yml",
-			"    if: ${{ !cancelled() }}\n",
+			"    if: ${{ !cancelled() && (github.event_name != 'push' || github.ref != 'refs/heads/main') }}\n",
 			"    if: ${{ success() }}\n",
 		)
 		ciGuardsExpect(t, f.root, 1, "'lint' job-level if: is missing !cancelled()")
@@ -367,7 +380,42 @@ func TestCIGuards(t *testing.T) {
 			"      - run: make coverage-junit\n"+
 				"        if: ${{ needs.changes.outputs.code != 'false' }}\n",
 		)
-		ciGuardsExpect(t, f.root, 1, "missing merge_group")
+		ciGuardsExpect(
+			t,
+			f.root,
+			1,
+			"ci.yml: 'test' body-step if: is missing merge_group on 1 of 3 gated step(s)",
+		)
+	})
+
+	t.Run("a non-gate step line mentioning the code output is ignored", func(t *testing.T) {
+		t.Parallel()
+		f := newCIGuardsFixture(t)
+		f.replaceInJob(
+			"lint",
+			"      - run: make docs-linkcheck\n",
+			"      - run: echo needs.changes.outputs.code != 'false'\n",
+			false,
+		)
+		ciGuardsExpect(t, f.root, 0, "")
+	})
+
+	t.Run("a job with no gate does not stop checking later jobs", func(t *testing.T) {
+		t.Parallel()
+		f := newCIGuardsFixture(t)
+		f.replaceInJob(
+			"lint",
+			"        if: ${{ github.event_name == 'merge_group' || needs.changes.outputs.code != 'false' }}\n",
+			"",
+			false,
+		)
+		f.replaceInJob("test", "github.event_name == 'merge_group' || ", "", true)
+		assertCIGuardsContains(
+			t,
+			f.root,
+			"ci.yml: 'lint' body-step if: is missing needs.changes.outputs.code != 'false'",
+			"ci.yml: 'test' body-step if: is missing merge_group",
+		)
 	})
 
 	t.Run("job missing timeout-minutes", func(t *testing.T) {
@@ -448,6 +496,52 @@ func TestCIGuards(t *testing.T) {
 		ciGuardsExpect(t, f.root, 1, "does not pass the pull request's own base")
 	})
 
+	t.Run("changelog setting a step-level GITHUB_SHA override", func(t *testing.T) {
+		t.Parallel()
+		f := newCIGuardsFixture(t)
+		f.replace(
+			".github/workflows/ci.yml",
+			"          PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}\n",
+			"          PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}\n          GITHUB_SHA: ${{ github.event.pull_request.head.sha }}\n",
+		)
+		ciGuardsExpect(t, f.root, 1, "sets a step-level GITHUB_SHA")
+	})
+
+	t.Run("changelog dropping PR_HEAD_SHA", func(t *testing.T) {
+		t.Parallel()
+		f := newCIGuardsFixture(t)
+		f.replace(
+			".github/workflows/ci.yml",
+			"          PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}\n",
+			"",
+		)
+		ciGuardsExpect(t, f.root, 1, "does not pass the pull request head as PR_HEAD_SHA")
+	})
+
+	t.Run("changelog not forwarding PR_HEAD_SHA as GITHUB_SHA to the resolver", func(t *testing.T) {
+		t.Parallel()
+		f := newCIGuardsFixture(t)
+		f.replaceInJob(
+			"changelog",
+			`base=$(GITHUB_SHA="$PR_HEAD_SHA" ./scripts/devtool.sh event-base)`,
+			`base=$(./scripts/devtool.sh event-base)`,
+			false,
+		)
+		ciGuardsExpect(t, f.root, 1, "does not forward PR_HEAD_SHA as GITHUB_SHA")
+	})
+
+	t.Run("changelog diffing the merge ref instead of the pull request head", func(t *testing.T) {
+		t.Parallel()
+		f := newCIGuardsFixture(t)
+		f.replaceInJob(
+			"changelog",
+			`git diff --no-renames --name-status "$base" "$PR_HEAD_SHA" > /tmp/changed.txt`,
+			`git diff --no-renames --name-status "$base" "$GITHUB_SHA" > /tmp/changed.txt`,
+			false,
+		)
+		ciGuardsExpect(t, f.root, 1, "diff does not target PR_HEAD_SHA")
+	})
+
 	t.Run("changelog dropping the changed list", func(t *testing.T) {
 		t.Parallel()
 		f := newCIGuardsFixture(t)
@@ -477,7 +571,7 @@ func TestCIGuards(t *testing.T) {
 		f := newCIGuardsFixture(t)
 		f.replaceInJob(
 			"changelog",
-			"base=$(./scripts/devtool.sh event-base)\n",
+			"base=$(GITHUB_SHA=\"$PR_HEAD_SHA\" ./scripts/devtool.sh event-base)\n",
 			"base=$(./scripts/devtool.sh event-base || true)\n",
 			false,
 		)
@@ -489,8 +583,8 @@ func TestCIGuards(t *testing.T) {
 		f := newCIGuardsFixture(t)
 		f.replaceInJob(
 			"changelog",
-			`git diff --no-renames --name-status "$base" "$GITHUB_SHA" > /tmp/changed.txt`,
-			`git diff --no-renames --name-status "$base" "$GITHUB_SHA" > /tmp/changed.txt || true`,
+			`git diff --no-renames --name-status "$base" "$PR_HEAD_SHA" > /tmp/changed.txt`,
+			`git diff --no-renames --name-status "$base" "$PR_HEAD_SHA" > /tmp/changed.txt || true`,
 			false,
 		)
 		ciGuardsExpect(t, f.root, 1, "hides a failed diff behind '||'")
@@ -501,7 +595,7 @@ func TestCIGuards(t *testing.T) {
 		f := newCIGuardsFixture(t)
 		f.replaceInJob(
 			"changelog",
-			"base=$(./scripts/devtool.sh event-base)\n",
+			"base=$(GITHUB_SHA=\"$PR_HEAD_SHA\" ./scripts/devtool.sh event-base)\n",
 			"base=$(./scripts/devtool.sh event-base || :)\n",
 			false,
 		)
@@ -513,8 +607,8 @@ func TestCIGuards(t *testing.T) {
 		f := newCIGuardsFixture(t)
 		f.replaceInJob(
 			"changelog",
-			`git diff --no-renames --name-status "$base" "$GITHUB_SHA" > /tmp/changed.txt`,
-			"git diff --no-renames --name-status \"$base\" \"$GITHUB_SHA\" > /tmp/changed.txt \\\n          || true",
+			`git diff --no-renames --name-status "$base" "$PR_HEAD_SHA" > /tmp/changed.txt`,
+			"git diff --no-renames --name-status \"$base\" \"$PR_HEAD_SHA\" > /tmp/changed.txt \\\n          || true",
 			false,
 		)
 		ciGuardsExpect(t, f.root, 1, "hides a failed diff behind '||'")
@@ -525,7 +619,7 @@ func TestCIGuards(t *testing.T) {
 		f := newCIGuardsFixture(t)
 		f.replaceInJob(
 			"changelog",
-			"base=$(./scripts/devtool.sh event-base)\n",
+			"base=$(GITHUB_SHA=\"$PR_HEAD_SHA\" ./scripts/devtool.sh event-base)\n",
 			"base=$(./scripts/devtool.sh event-base | cat) || true\n",
 			false,
 		)
@@ -537,8 +631,8 @@ func TestCIGuards(t *testing.T) {
 		f := newCIGuardsFixture(t)
 		f.replaceInJob(
 			"changelog",
-			`git diff --no-renames --name-status "$base" "$GITHUB_SHA" > /tmp/changed.txt`,
-			`git diff --no-renames --name-status "$base" "$GITHUB_SHA" > /tmp/changed.txt | tee /tmp/x || true`,
+			`git diff --no-renames --name-status "$base" "$PR_HEAD_SHA" > /tmp/changed.txt`,
+			`git diff --no-renames --name-status "$base" "$PR_HEAD_SHA" > /tmp/changed.txt | tee /tmp/x || true`,
 			false,
 		)
 		ciGuardsExpect(t, f.root, 1, "hides a failed diff behind '||'")
@@ -569,8 +663,8 @@ func TestCIGuards(t *testing.T) {
 		f := newCIGuardsFixture(t)
 		f.replaceInJob(
 			"changelog",
-			"base=$(./scripts/devtool.sh event-base)\n",
-			"set +Ee\n          base=$(./scripts/devtool.sh event-base)\n",
+			"base=$(GITHUB_SHA=\"$PR_HEAD_SHA\" ./scripts/devtool.sh event-base)\n",
+			"set +Ee\n          base=$(GITHUB_SHA=\"$PR_HEAD_SHA\" ./scripts/devtool.sh event-base)\n",
 			false,
 		)
 		ciGuardsExpect(t, f.root, 1, "disables errexit")
@@ -593,8 +687,8 @@ func TestCIGuards(t *testing.T) {
 		f := newCIGuardsFixture(t)
 		f.replaceInJob(
 			"changelog",
-			"base=$(./scripts/devtool.sh event-base)\n",
-			"set +o errexit\n          base=$(./scripts/devtool.sh event-base)\n",
+			"base=$(GITHUB_SHA=\"$PR_HEAD_SHA\" ./scripts/devtool.sh event-base)\n",
+			"set +o errexit\n          base=$(GITHUB_SHA=\"$PR_HEAD_SHA\" ./scripts/devtool.sh event-base)\n",
 			false,
 		)
 		ciGuardsExpect(t, f.root, 1, "disables errexit")
@@ -605,8 +699,8 @@ func TestCIGuards(t *testing.T) {
 		f := newCIGuardsFixture(t)
 		f.replaceInJob(
 			"changelog",
-			"base=$(./scripts/devtool.sh event-base)\n",
-			"# Never wrap this in `git diff ... || true`: presence is the gate.\n          base=$(./scripts/devtool.sh event-base)\n",
+			"base=$(GITHUB_SHA=\"$PR_HEAD_SHA\" ./scripts/devtool.sh event-base)\n",
+			"# Never wrap this in `git diff ... || true`: presence is the gate.\n          base=$(GITHUB_SHA=\"$PR_HEAD_SHA\" ./scripts/devtool.sh event-base)\n",
 			false,
 		)
 		ciGuardsExpect(t, f.root, 0, "")
@@ -617,8 +711,8 @@ func TestCIGuards(t *testing.T) {
 		f := newCIGuardsFixture(t)
 		f.replaceInJob(
 			"changelog",
-			`git diff --no-renames --name-status "$base" "$GITHUB_SHA" > /tmp/changed.txt`,
-			`git diff --no-renames --name-status "$base" "$GITHUB_SHA" > /tmp/changed.txt  # never || true`,
+			`git diff --no-renames --name-status "$base" "$PR_HEAD_SHA" > /tmp/changed.txt`,
+			`git diff --no-renames --name-status "$base" "$PR_HEAD_SHA" > /tmp/changed.txt  # never || true`,
 			false,
 		)
 		ciGuardsExpect(t, f.root, 0, "")
@@ -634,6 +728,30 @@ func TestCIGuards(t *testing.T) {
 			false,
 		)
 		ciGuardsExpect(t, f.root, 1, "does not run for a pull_request")
+	})
+
+	t.Run("changelog not gated to a merge group", func(t *testing.T) {
+		t.Parallel()
+		f := newCIGuardsFixture(t)
+		f.replaceInJob(
+			"changelog",
+			"    if: github.event_name == 'pull_request' || github.event_name == 'merge_group'\n",
+			"    if: github.event_name == 'pull_request'\n",
+			false,
+		)
+		ciGuardsExpect(t, f.root, 1, "does not run for a merge_group")
+	})
+
+	t.Run("a named step before the shape step does not hide it", func(t *testing.T) {
+		t.Parallel()
+		f := newCIGuardsFixture(t)
+		f.replaceInJob(
+			"changelog",
+			"      - name: Check fragment shape\n",
+			"      - name: Checkout\n      - name: Check fragment shape\n",
+			false,
+		)
+		ciGuardsExpect(t, f.root, 0, "")
 	})
 
 	t.Run("changelog merge-group step running presence", func(t *testing.T) {
@@ -886,7 +1004,11 @@ func TestCIGuards(t *testing.T) {
 	t.Run("msb nightly matrix dropping the both-suites default", func(t *testing.T) {
 		t.Parallel()
 		f := newCIGuardsFixture(t)
-		f.replace(".github/workflows/msb.yml", `'["smoke","journeys"]'`, `'["smoke"]'`)
+		f.replace(
+			".github/workflows/msb.yml",
+			`{"include":[{"suite":"smoke","shard":""},{"suite":"journeys","shard":"group-a"},{"suite":"journeys","shard":"group-b"}]}`,
+			`{"include":[{"suite":"smoke","shard":""}]}`,
+		)
 		ciGuardsExpect(t, f.root, 1, "msb.yml: the suite matrix does not pin the fromJSON fan-out")
 	})
 
@@ -895,6 +1017,13 @@ func TestCIGuards(t *testing.T) {
 		f := newCIGuardsFixture(t)
 		f.replace(".github/workflows/msb.yml", "suite: ${{ matrix.suite }}", "suite: both")
 		ciGuardsExpect(t, f.root, 1, "msb.yml: does not forward the matrix suite")
+	})
+
+	t.Run("msb nightly dropping the matrix shard forwarding", func(t *testing.T) {
+		t.Parallel()
+		f := newCIGuardsFixture(t)
+		f.replace(".github/workflows/msb.yml", "shard: ${{ matrix.shard }}", "shard: ''")
+		ciGuardsExpect(t, f.root, 1, "msb.yml: does not forward the matrix shard")
 	})
 
 	t.Run("msb nightly dropping the shared suite call", func(t *testing.T) {
@@ -1030,11 +1159,36 @@ func TestCIGuards(t *testing.T) {
 		ciGuardsExpect(t, f.root, 1, "msb-pr.yml: the suite matrix is missing fail-fast: false")
 	})
 
-	t.Run("msb PR workflow matrix dropping a suite", func(t *testing.T) {
+	t.Run("msb PR workflow matrix dropping the group-a journeys shard", func(t *testing.T) {
 		t.Parallel()
 		f := newCIGuardsFixture(t)
-		f.replace(".github/workflows/msb-pr.yml", "suite: [smoke, journeys]", "suite: [smoke]")
-		ciGuardsExpect(t, f.root, 1, "msb-pr.yml: the suite matrix does not pin the [smoke, journeys] fan-out")
+		f.replace(".github/workflows/msb-pr.yml", "shard: group-a", "shard: group-c")
+		ciGuardsExpect(t, f.root, 1, "msb-pr.yml: the suite matrix is missing the group-a journeys shard")
+	})
+
+	t.Run("msb PR workflow matrix dropping a journeys shard", func(t *testing.T) {
+		t.Parallel()
+		f := newCIGuardsFixture(t)
+		f.replace(".github/workflows/msb-pr.yml", "shard: group-b", "shard: group-c")
+		ciGuardsExpect(t, f.root, 1, "msb-pr.yml: the suite matrix is missing the group-b journeys shard")
+	})
+
+	t.Run("msb PR workflow matrix dropping the smoke entry", func(t *testing.T) {
+		t.Parallel()
+		f := newCIGuardsFixture(t)
+		f.replace(
+			".github/workflows/msb-pr.yml",
+			"          - suite: smoke\n            shard: \"\"\n",
+			"",
+		)
+		ciGuardsExpect(t, f.root, 1, "msb-pr.yml: the suite matrix is missing the smoke entry")
+	})
+
+	t.Run("msb PR workflow smoke entry carrying a shard", func(t *testing.T) {
+		t.Parallel()
+		f := newCIGuardsFixture(t)
+		f.replace(".github/workflows/msb-pr.yml", "shard: \"\"", "shard: group-a")
+		ciGuardsExpect(t, f.root, 1, "msb-pr.yml: the smoke entry must carry an empty shard")
 	})
 
 	t.Run("msb PR workflow dropping the matrix suite forwarding", func(t *testing.T) {
@@ -1042,6 +1196,13 @@ func TestCIGuards(t *testing.T) {
 		f := newCIGuardsFixture(t)
 		f.replace(".github/workflows/msb-pr.yml", "suite: ${{ matrix.suite }}", "suite: both")
 		ciGuardsExpect(t, f.root, 1, "msb-pr.yml: does not forward the matrix suite")
+	})
+
+	t.Run("msb PR workflow dropping the matrix shard forwarding", func(t *testing.T) {
+		t.Parallel()
+		f := newCIGuardsFixture(t)
+		f.replace(".github/workflows/msb-pr.yml", "shard: ${{ matrix.shard }}", "shard: ''")
+		ciGuardsExpect(t, f.root, 1, "msb-pr.yml: does not forward the matrix shard")
 	})
 
 	t.Run("msb PR workflow dropping the shared suite call", func(t *testing.T) {
@@ -1079,8 +1240,37 @@ func TestCIGuards(t *testing.T) {
 	t.Run("msb shared suite colliding logs artifact names", func(t *testing.T) {
 		t.Parallel()
 		f := newCIGuardsFixture(t)
-		f.replace(".github/workflows/msb-suite.yml", "name: msb-logs-${{ inputs.suite }}", "name: msb-logs")
-		ciGuardsExpect(t, f.root, 1, "msb-suite.yml: the suite logs artifact name does not include the suite")
+		f.replace(
+			".github/workflows/msb-suite.yml",
+			"name: msb-logs-${{ inputs.suite }}${{ inputs.shard && format('-{0}', inputs.shard) || '' }}",
+			"name: msb-logs-${{ inputs.suite }}",
+		)
+		ciGuardsExpect(t, f.root, 1, "msb-suite.yml: the suite logs artifact name does not include the suite and shard")
+	})
+
+	t.Run("msb shared suite colliding journeys report artifact names", func(t *testing.T) {
+		t.Parallel()
+		f := newCIGuardsFixture(t)
+		f.replace(
+			".github/workflows/msb-suite.yml",
+			"name: msb-journeys-report-${{ inputs.shard || 'all' }}",
+			"name: msb-journeys-report",
+		)
+		ciGuardsExpect(t, f.root, 1, "msb-suite.yml: the journeys report artifact name does not include the shard")
+	})
+
+	t.Run("msb shared suite dropping the shard input", func(t *testing.T) {
+		t.Parallel()
+		f := newCIGuardsFixture(t)
+		f.removeLines(".github/workflows/msb-suite.yml", "SHARD: ${{ inputs.shard }}", false)
+		ciGuardsExpect(t, f.root, 1, "msb-suite.yml: the journeys step does not receive the shard input")
+	})
+
+	t.Run("msb shared suite dropping the shard forwarding", func(t *testing.T) {
+		t.Parallel()
+		f := newCIGuardsFixture(t)
+		f.replace(".github/workflows/msb-suite.yml", `SHARD="$SHARD"`, "SHARD=''")
+		ciGuardsExpect(t, f.root, 1, "msb-suite.yml: the journeys step does not forward the shard to make")
 	})
 
 	t.Run("this repository", func(t *testing.T) {
@@ -1368,6 +1558,450 @@ func TestCIGuards(t *testing.T) {
 		f.removeLines(".github/workflows/ci.yml", "refs/heads/release/", false)
 		ciGuardsExpect(t, f.root, 1, "'integration' if: is missing refs/heads/release/")
 	})
+
+	t.Run("ci.yml reintroducing a schedule", func(t *testing.T) {
+		t.Parallel()
+		f := newCIGuardsFixture(t)
+		f.replace(
+			".github/workflows/ci.yml",
+			"  workflow_dispatch:\n",
+			"  workflow_dispatch:\n  schedule:\n    - cron: \"43 2 * * *\"\n",
+		)
+		ciGuardsExpect(t, f.root, 1, "ci.yml: declares a schedule trigger (scheduled work lives in nightly.yml)")
+	})
+
+	t.Run("nightly.yml missing a job", func(t *testing.T) {
+		t.Parallel()
+		f := newCIGuardsFixture(t)
+		content := f.contents(".github/workflows/nightly.yml")
+		before, _, found := strings.Cut(content, "\n  vulncheck:\n")
+		if !found {
+			t.Fatal("nightly fixture has no vulncheck job")
+		}
+		f.write(".github/workflows/nightly.yml", before+"\n")
+		ciGuardsExpect(t, f.root, 1, "nightly.yml: 'vulncheck' job is missing")
+	})
+
+	t.Run("nightly.yml missing the coverage job", func(t *testing.T) {
+		t.Parallel()
+		f := newCIGuardsFixture(t)
+		content := f.contents(".github/workflows/nightly.yml")
+		before, _, found := strings.Cut(content, "\n  coverage:\n")
+		if !found {
+			t.Fatal("nightly fixture has no coverage job")
+		}
+		after := content[len(before):]
+		_, tail, tailFound := strings.Cut(after, "\n  vulncheck:\n")
+		if !tailFound {
+			t.Fatal("nightly fixture has no vulncheck job after coverage")
+		}
+		f.write(".github/workflows/nightly.yml", before+"\n  vulncheck:\n"+tail)
+		ciGuardsExpect(t, f.root, 1, "nightly.yml: 'coverage' job is missing")
+	})
+
+	t.Run("nightly.yml setting continue-on-error", func(t *testing.T) {
+		t.Parallel()
+		f := newCIGuardsFixture(t)
+		f.replace(
+			".github/workflows/nightly.yml",
+			"    timeout-minutes: 40\n",
+			"    timeout-minutes: 40\n    continue-on-error: true\n",
+		)
+		ciGuardsExpect(t, f.root, 1, "nightly.yml: sets continue-on-error (a failed job must fail the run)")
+	})
+
+	t.Run("nightly.yml setting continue-on-error via expression", func(t *testing.T) {
+		t.Parallel()
+		f := newCIGuardsFixture(t)
+		f.replace(
+			".github/workflows/nightly.yml",
+			"    timeout-minutes: 40\n",
+			"    timeout-minutes: 40\n    continue-on-error: ${{ true }} # keep going\n",
+		)
+		ciGuardsExpect(t, f.root, 1, "nightly.yml: sets continue-on-error (a failed job must fail the run)")
+	})
+
+	t.Run("nightly.yml setting quoted continue-on-error", func(t *testing.T) {
+		t.Parallel()
+		f := newCIGuardsFixture(t)
+		f.replace(
+			".github/workflows/nightly.yml",
+			"    timeout-minutes: 40\n",
+			"    timeout-minutes: 40\n    \"continue-on-error\": true\n",
+		)
+		ciGuardsExpect(t, f.root, 1, "nightly.yml: sets continue-on-error (a failed job must fail the run)")
+	})
+
+	t.Run("nightly.yml setting single-quoted continue-on-error", func(t *testing.T) {
+		t.Parallel()
+		f := newCIGuardsFixture(t)
+		f.replace(
+			".github/workflows/nightly.yml",
+			"    timeout-minutes: 40\n",
+			"    timeout-minutes: 40\n    'continue-on-error': true\n",
+		)
+		ciGuardsExpect(t, f.root, 1, "nightly.yml: sets continue-on-error (a failed job must fail the run)")
+	})
+
+	t.Run("nightly job missing a timeout", func(t *testing.T) {
+		t.Parallel()
+		f := newCIGuardsFixture(t)
+		f.replace(
+			".github/workflows/nightly.yml",
+			"  vulncheck:\n    name: vulncheck\n    runs-on: ubuntu-latest\n    timeout-minutes: 15\n",
+			"  vulncheck:\n    name: vulncheck\n    runs-on: ubuntu-latest\n",
+		)
+		ciGuardsExpect(t, f.root, 1, "nightly.yml: 'vulncheck' is missing a job-level timeout-minutes")
+	})
+
+	t.Run("fuzz.yml reintroducing a push trigger", func(t *testing.T) {
+		t.Parallel()
+		f := newCIGuardsFixture(t)
+		f.replace(
+			".github/workflows/fuzz.yml",
+			"on:\n  schedule:\n",
+			"on:\n  push:\n    branches: [main]\n  schedule:\n",
+		)
+		ciGuardsExpect(t, f.root, 1, "fuzz.yml: has a push trigger (fuzzing is nightly and dispatch only)")
+	})
+
+	t.Run("fuzz.yml flow-style on mapping carrying push", func(t *testing.T) {
+		t.Parallel()
+		f := newCIGuardsFixture(t)
+		f.replace(
+			".github/workflows/fuzz.yml",
+			"on:\n  schedule:\n    - cron: \"17 3 * * *\"\n  workflow_dispatch:\n",
+			"on: {push: null,\n  schedule:\n    - cron: \"17 3 * * *\"\n  workflow_dispatch: null}\n",
+		)
+		ciGuardsExpect(
+			t,
+			f.root,
+			1,
+			"fuzz.yml: has a flow-style on: mapping (declare triggers as a block mapping)",
+		)
+	})
+
+	t.Run("fuzz.yml flow-style on mapping with schedule and dispatch only", func(t *testing.T) {
+		t.Parallel()
+		f := newCIGuardsFixture(t)
+		f.replace(
+			".github/workflows/fuzz.yml",
+			"on:\n  schedule:\n    - cron: \"17 3 * * *\"\n  workflow_dispatch:\n",
+			"on: {schedule: null,\n  workflow_dispatch: null}\n",
+		)
+		ciGuardsExpect(
+			t,
+			f.root,
+			1,
+			"fuzz.yml: has a flow-style on: mapping (declare triggers as a block mapping)",
+		)
+	})
+
+	t.Run("fuzz.yml dispatch input named push is not a push trigger", func(t *testing.T) {
+		t.Parallel()
+		f := newCIGuardsFixture(t)
+		f.replace(
+			".github/workflows/fuzz.yml",
+			"  workflow_dispatch:\n",
+			"  workflow_dispatch:\n    inputs:\n      push:\n        type: boolean\n",
+		)
+		ciGuardsExpect(t, f.root, 0, "")
+	})
+
+	t.Run("fuzz.yml nested schedule input is not a schedule trigger", func(t *testing.T) {
+		t.Parallel()
+		f := newCIGuardsFixture(t)
+		f.replace(
+			".github/workflows/fuzz.yml",
+			"on:\n  schedule:\n    - cron: \"17 3 * * *\"\n  workflow_dispatch:\n",
+			"on:\n  workflow_dispatch:\n    inputs:\n      schedule:\n        type: boolean\n",
+		)
+		ciGuardsExpect(t, f.root, 1, "fuzz.yml: missing a schedule trigger")
+	})
+
+	t.Run("fuzz.yml missing", func(t *testing.T) {
+		t.Parallel()
+		f := newCIGuardsFixture(t)
+		if err := os.Remove(f.path(".github/workflows/fuzz.yml")); err != nil {
+			t.Fatal(err)
+		}
+		ciGuardsExpect(t, f.root, 1, "fuzz.yml: missing")
+	})
+
+	t.Run("ci.yml workflow_dispatch input named schedule is not a schedule trigger", func(t *testing.T) {
+		t.Parallel()
+		f := newCIGuardsFixture(t)
+		f.replace(
+			".github/workflows/ci.yml",
+			"  workflow_dispatch:\n",
+			"  workflow_dispatch:\n    inputs:\n      schedule:\n        type: boolean\n",
+		)
+		ciGuardsExpect(t, f.root, 0, "")
+	})
+
+	t.Run("nightly.yml nested schedule input is not a schedule trigger", func(t *testing.T) {
+		t.Parallel()
+		f := newCIGuardsFixture(t)
+		f.replace(
+			".github/workflows/nightly.yml",
+			"on:\n  schedule:\n    - cron: \"43 2 * * *\"\n",
+			"on:\n  workflow_dispatch:\n    inputs:\n      schedule:\n        type: boolean\n",
+		)
+		ciGuardsExpect(t, f.root, 1, "nightly.yml: missing a schedule trigger")
+	})
+
+	t.Run("codeql.yml reintroducing a push trigger", func(t *testing.T) {
+		t.Parallel()
+		f := newCIGuardsFixture(t)
+		f.replace(
+			".github/workflows/codeql.yml",
+			"on:\n  pull_request:\n",
+			"on:\n  push:\n    branches: [main]\n  pull_request:\n",
+		)
+		ciGuardsExpect(
+			t,
+			f.root,
+			1,
+			"codeql.yml: has a push trigger (scanning is PR, weekly schedule, and dispatch only)",
+		)
+	})
+
+	t.Run("codeql.yml flow-style on mapping carrying push", func(t *testing.T) {
+		t.Parallel()
+		f := newCIGuardsFixture(t)
+		f.replace(
+			".github/workflows/codeql.yml",
+			"on:\n  pull_request:\n",
+			"on: {push: null,\n  pull_request:\n",
+		)
+		ciGuardsExpect(
+			t,
+			f.root,
+			1,
+			"codeql.yml: has a flow-style on: mapping (declare triggers as a block mapping)",
+		)
+	})
+
+	t.Run("codeql.yml dispatch input named push is not a push trigger", func(t *testing.T) {
+		t.Parallel()
+		f := newCIGuardsFixture(t)
+		f.replace(
+			".github/workflows/codeql.yml",
+			"  workflow_dispatch:\n",
+			"  workflow_dispatch:\n    inputs:\n      push:\n        type: boolean\n",
+		)
+		ciGuardsExpect(t, f.root, 0, "")
+	})
+
+	t.Run("codeql.yml nested schedule input is not a schedule trigger", func(t *testing.T) {
+		t.Parallel()
+		f := newCIGuardsFixture(t)
+		f.replace(
+			".github/workflows/codeql.yml",
+			"  schedule:\n    - cron: \"27 4 * * 1\"\n  workflow_dispatch:\n",
+			"  workflow_dispatch:\n    inputs:\n      schedule:\n        type: boolean\n",
+		)
+		ciGuardsExpect(t, f.root, 1, "codeql.yml: missing a schedule trigger")
+	})
+
+	t.Run("codeql.yml running ruby on pull_request", func(t *testing.T) {
+		t.Parallel()
+		f := newCIGuardsFixture(t)
+		f.replace(
+			".github/workflows/codeql.yml",
+			"github.event_name == 'pull_request' &&",
+			"github.event_name != 'pull_request' &&",
+		)
+		ciGuardsExpect(t, f.root, 1, "codeql.yml: the matrix does not keep ruby off pull_request")
+	})
+
+	t.Run("codeql.yml adding a language matrix axis beside include", func(t *testing.T) {
+		t.Parallel()
+		f := newCIGuardsFixture(t)
+		f.replace(
+			".github/workflows/codeql.yml",
+			"      matrix:\n        include:",
+			"      matrix:\n        language: [ruby]\n        include:",
+		)
+		ciGuardsExpect(t, f.root, 1, "extra axis 'language' beside include")
+	})
+
+	t.Run("codeql.yml adding a build-mode matrix axis beside include", func(t *testing.T) {
+		t.Parallel()
+		f := newCIGuardsFixture(t)
+		f.replace(
+			".github/workflows/codeql.yml",
+			"      matrix:\n        include:",
+			"      matrix:\n        build-mode: [none]\n        include:",
+		)
+		ciGuardsExpect(t, f.root, 1, "extra axis 'build-mode' beside include")
+	})
+
+	t.Run("ci.yml validation job running on main push", func(t *testing.T) {
+		t.Parallel()
+		f := newCIGuardsFixture(t)
+		f.replaceInJob(
+			"lint",
+			"    if: ${{ !cancelled() && (github.event_name != 'push' || github.ref != 'refs/heads/main') }}\n",
+			"    if: ${{ !cancelled() }}\n",
+			false,
+		)
+		ciGuardsExpect(
+			t,
+			f.root,
+			1,
+			"ci.yml: 'lint' is missing the main-push exclusion (post-merge validation is the queue's)",
+		)
+	})
+
+	t.Run("ci.yml main-push exclusion inverted", func(t *testing.T) {
+		t.Parallel()
+		f := newCIGuardsFixture(t)
+		f.replaceInJob(
+			"test",
+			"github.event_name != 'push' || github.ref != 'refs/heads/main'",
+			"github.event_name == 'push' || github.ref == 'refs/heads/main'",
+			false,
+		)
+		ciGuardsExpect(
+			t,
+			f.root,
+			1,
+			"ci.yml: 'test' is missing the main-push exclusion (post-merge validation is the queue's)",
+		)
+	})
+
+	t.Run("ci.yml main-push exclusion joined with ||", func(t *testing.T) {
+		t.Parallel()
+		f := newCIGuardsFixture(t)
+		f.replaceInJob(
+			"lint",
+			"!cancelled() && (github.event_name != 'push' || github.ref != 'refs/heads/main')",
+			"!cancelled() || (github.event_name != 'push' || github.ref != 'refs/heads/main')",
+			false,
+		)
+		ciGuardsExpect(
+			t,
+			f.root,
+			1,
+			"ci.yml: 'lint' is missing the main-push exclusion (post-merge validation is the queue's)",
+		)
+	})
+
+	t.Run("ci.yml main-push exclusion negated", func(t *testing.T) {
+		t.Parallel()
+		f := newCIGuardsFixture(t)
+		f.replaceInJob(
+			"test",
+			"!cancelled() && (github.event_name != 'push' || github.ref != 'refs/heads/main')",
+			"!cancelled() && !(github.event_name != 'push' || github.ref != 'refs/heads/main')",
+			false,
+		)
+		ciGuardsExpect(
+			t,
+			f.root,
+			1,
+			"ci.yml: 'test' is missing the main-push exclusion (post-merge validation is the queue's)",
+		)
+	})
+
+	t.Run("ci.yml folded main-push exclusion joined with ||", func(t *testing.T) {
+		t.Parallel()
+		f := newCIGuardsFixture(t)
+		f.replaceInJob(
+			"vulncheck",
+			"github.event_name != 'merge_group' &&",
+			"github.event_name != 'merge_group' ||",
+			false,
+		)
+		ciGuardsExpect(
+			t,
+			f.root,
+			1,
+			"ci.yml: 'vulncheck' is missing the main-push exclusion (post-merge validation is the queue's)",
+		)
+	})
+
+	t.Run("ci.yml main-push exclusion only in a comment", func(t *testing.T) {
+		t.Parallel()
+		f := newCIGuardsFixture(t)
+		f.replaceInJob(
+			"lint",
+			"    if: ${{ !cancelled() && (github.event_name != 'push' || github.ref != 'refs/heads/main') }}\n",
+			"    # github.event_name != 'push' || github.ref != 'refs/heads/main'\n"+
+				"    if: ${{ !cancelled() }}\n",
+			false,
+		)
+		ciGuardsExpect(
+			t,
+			f.root,
+			1,
+			"ci.yml: 'lint' is missing the main-push exclusion (post-merge validation is the queue's)",
+		)
+	})
+
+	t.Run("msb workflow dispatch input named pull_request is not a trigger", func(t *testing.T) {
+		t.Parallel()
+		f := newCIGuardsFixture(t)
+		f.replace(
+			".github/workflows/msb.yml",
+			"  workflow_dispatch:\n",
+			"  workflow_dispatch:\n    inputs:\n      pull_request:\n        type: boolean\n",
+		)
+		ciGuardsExpect(t, f.root, 0, "")
+	})
+
+	t.Run("msb workflow nested schedule and dispatch inputs are not triggers", func(t *testing.T) {
+		t.Parallel()
+		f := newCIGuardsFixture(t)
+		f.replace(
+			".github/workflows/msb.yml",
+			"on:\n  schedule:\n    - cron: \"53 3 * * *\"\n  workflow_dispatch:\n",
+			"on:\n  workflow_call:\n    inputs:\n      schedule:\n        type: boolean\n      workflow_dispatch:\n        type: boolean\n",
+		)
+		ciGuardsExpect(t, f.root, 1, "msb.yml: has neither")
+	})
+
+	t.Run("msb PR workflow nested pull_request input is not a trigger", func(t *testing.T) {
+		t.Parallel()
+		f := newCIGuardsFixture(t)
+		f.replace(
+			".github/workflows/msb-pr.yml",
+			"on:\n  pull_request:\n  merge_group:\n",
+			"on:\n  workflow_call:\n    inputs:\n      pull_request:\n        type: boolean\n  merge_group:\n",
+		)
+		ciGuardsExpect(t, f.root, 1, "msb-pr.yml: has no pull_request trigger")
+	})
+
+	t.Run("msb PR workflow nested merge_group input is not a trigger", func(t *testing.T) {
+		t.Parallel()
+		f := newCIGuardsFixture(t)
+		f.replace(
+			".github/workflows/msb-pr.yml",
+			"on:\n  pull_request:\n  merge_group:\n",
+			"on:\n  pull_request:\n    inputs:\n      merge_group:\n        type: boolean\n",
+		)
+		ciGuardsExpect(t, f.root, 1, "msb-pr.yml: does not declare merge_group")
+	})
+
+	t.Run("msb shared suite nested workflow_call input is not a trigger", func(t *testing.T) {
+		t.Parallel()
+		f := newCIGuardsFixture(t)
+		f.replace(
+			".github/workflows/msb-suite.yml",
+			"on:\n  workflow_call:\n",
+			"on:\n  workflow_dispatch:\n    inputs:\n      workflow_call:\n        type: boolean\n",
+		)
+		ciGuardsExpect(t, f.root, 1, "msb-suite.yml: has no workflow_call trigger")
+	})
+}
+
+// TestCIGuardsFixtureIsolatesAmbientGitEnvironment proves a hostile ambient
+// GIT_DIR does not point the checker's git calls away from the staged fixture.
+func TestCIGuardsFixtureIsolatesAmbientGitEnvironment(t *testing.T) {
+	t.Setenv("GIT_DIR", "/nonexistent/ci-guards.git")
+	f := newCIGuardsFixture(t)
+	ciGuardsExpect(t, f.root, 0, "")
 }
 
 // failingListRunner resolves the toplevel but fails git ls-files.
@@ -1384,34 +2018,43 @@ func (failingListRunner) RunInput(context.Context, string, string, ...string) (s
 	return "", nil
 }
 
-// TestCheckWorkflowReadError pins the unreadable workflow file branch.
-func TestCheckWorkflowReadError(t *testing.T) {
-	root := t.TempDir()
-	workflow := filepath.Join(root, ".github", "workflows", "pages.yml")
-	if err := os.MkdirAll(filepath.Dir(workflow), 0o750); err != nil {
-		t.Fatalf("create workflows dir: %v", err)
-	}
-	if err := os.WriteFile(workflow, []byte("on:\n  workflow_dispatch:\n"), 0o600); err != nil {
-		t.Fatalf("write workflow: %v", err)
-	}
-	previous := readWorkflowFile
-	readWorkflowFile = func(string) ([]byte, error) {
-		return nil, errors.New("permission denied")
-	}
-	t.Cleanup(func() { readWorkflowFile = previous })
-	c := &checker{root: root, violations: nil}
-	c.checkWorkflowTimeouts()
-	want := "pages.yml: cannot read workflow file: permission denied"
-	if len(c.violations) != 1 || c.violations[0] != want {
-		t.Fatalf("violations = %q, want [%q]", c.violations, want)
-	}
-}
-
 // ciGuardsExpect runs the checker against root and asserts its verdict and,
 // when non-empty, a substring of its diagnostics.
 func ciGuardsExpect(t *testing.T, root string, wantStatus int, wantSubstring string) {
 	t.Helper()
-	ciGuardsExpectWithRunner(t, git.DefaultRunner(), root, wantStatus, wantSubstring)
+	ciGuardsExpectWithRunner(t, isolatedGitRunner{}, root, wantStatus, wantSubstring)
+}
+
+// isolatedGitRunner runs git with testutil's git isolation applied to the
+// child environment. The fixtures stage their repository through
+// testutil.RunGit, which strips an ambient GIT_DIR/GIT_INDEX_FILE; the checker
+// must read the same fixture repository, so its git calls need the same
+// isolation rather than the production runner's inherited environment.
+type isolatedGitRunner struct{}
+
+func (isolatedGitRunner) Run(ctx context.Context, repo string, args ...string) (string, error) {
+	return runIsolatedGit(ctx, repo, nil, args)
+}
+
+func (isolatedGitRunner) RunInput(ctx context.Context, repo, input string, args ...string) (string, error) {
+	return runIsolatedGit(ctx, repo, []byte(input), args)
+}
+
+func runIsolatedGit(ctx context.Context, repo string, stdin []byte, args []string) (string, error) {
+	fullArgs := append([]string{"git", "-C", repo}, args...)
+	output, err := proc.Run(ctx, fullArgs, proc.Options{
+		Dir: "",
+		Env: testutil.GitIsolationEnvironment(
+			os.Environ(),
+		), //testenv:allow the fixture runner neutralizes the inherited git environment
+		Stdin:       stdin,
+		Grace:       0,
+		Interactive: false,
+	})
+	if err != nil {
+		return "", err
+	}
+	return strings.TrimRight(output.Stdout, "\n"), nil
 }
 
 // ciGuardsExpectWithRunner runs Check with runner and asserts the verdict and,
@@ -1456,7 +2099,7 @@ func ciGuardsExpectWithRunner(
 // the joined diagnostics contain every wanted substring.
 func assertCIGuardsContains(t *testing.T, root string, wanted ...string) {
 	t.Helper()
-	violations := Check(context.Background(), git.DefaultRunner(), root)
+	violations := Check(context.Background(), isolatedGitRunner{}, root)
 	if len(violations) == 0 {
 		t.Fatalf("expected violations, got none; wanted %q", wanted)
 	}
@@ -1514,6 +2157,8 @@ func newCIGuardsFixtureAt(t *testing.T, root string) *ciGuardsFixture {
 	f.write("internal/devtool/classify/rules.go", ciGuardsRulesContent)
 	f.write("internal/devtool/classify/classify.go", ciGuardsClassifyGoContent)
 	f.write(".github/workflows/mutation.yml", ciGuardsMutationContent)
+	f.write(".github/workflows/nightly.yml", ciGuardsNightlyContent)
+	f.write(".github/workflows/fuzz.yml", ciGuardsFuzzContent)
 	f.write(".github/workflows/codeql.yml", ciGuardsCodeQLContent)
 	f.write(".github/workflows/msb.yml", ciGuardsMSBContent)
 	f.write(".github/workflows/msb-pr.yml", ciGuardsMSBPRContent)
@@ -1706,9 +2351,30 @@ func ciGuardsIsJobKey(line string) bool {
 	return true
 }
 
-// ciGuardsCodeQLPullRequestBlock is codeql.yml's second paths-ignore block (the
+// ciGuardsFuzzContent is the fixture fuzz.yml with schedule and dispatch only.
+const ciGuardsFuzzContent = `name: fuzz
+
+on:
+  schedule:
+    - cron: "17 3 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  discover:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+  fuzz:
+    needs: discover
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+`
+
+// ciGuardsCodeQLPathsIgnoreBlock is codeql.yml's only paths-ignore block (the
 // pull_request trigger), removed whole by one case.
-const ciGuardsCodeQLPullRequestBlock = `  pull_request:
+const ciGuardsCodeQLPathsIgnoreBlock = `  pull_request:
     paths-ignore:
       - '**.md'
       - 'docs/**'
@@ -1754,11 +2420,11 @@ jobs:
       packages: write
     strategy:
       fail-fast: false
-      matrix:
-        suite: ${{ fromJSON(inputs.suite == 'smoke' && '["smoke"]' || inputs.suite == 'journeys' && '["journeys"]' || '["smoke","journeys"]') }}
+      matrix: ${{ fromJSON(inputs.suite == 'smoke' && '{"include":[{"suite":"smoke","shard":""}]}' || inputs.suite == 'journeys' && '{"include":[{"suite":"journeys","shard":"group-a"},{"suite":"journeys","shard":"group-b"}]}' || '{"include":[{"suite":"smoke","shard":""},{"suite":"journeys","shard":"group-a"},{"suite":"journeys","shard":"group-b"}]}') }}
     uses: ./.github/workflows/msb-suite.yml
     with:
       suite: ${{ matrix.suite }}
+      shard: ${{ matrix.shard }}
       cache-ref: ghcr.io/inoio/agents-sandbox:msb-buildcache
       cache-write: ${{ matrix.suite == 'smoke' }}
 `
@@ -1801,13 +2467,20 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        suite: [smoke, journeys]
+        include:
+          - suite: smoke
+            shard: ""
+          - suite: journeys
+            shard: group-a
+          - suite: journeys
+            shard: group-b
     permissions:
       contents: read
       packages: read
     uses: ./.github/workflows/msb-suite.yml
     with:
       suite: ${{ matrix.suite }}
+      shard: ${{ matrix.shard }}
       cache-write: false
 `
 
@@ -1822,9 +2495,17 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 360
     steps:
+      - name: Harness journeys
+        env:
+          SHARD: ${{ inputs.shard }}
+        run: |
+          make test-msb-journeys SHARD="$SHARD"
       - uses: actions/upload-artifact@v7
         with:
-          name: msb-logs-${{ inputs.suite }}
+          name: msb-logs-${{ inputs.suite }}${{ inputs.shard && format('-{0}', inputs.shard) || '' }}
+      - uses: actions/upload-artifact@v7
+        with:
+          name: msb-journeys-report-${{ inputs.shard || 'all' }}
 `
 
 // ciGuardsCIContent mirrors the real ci.yml's structure: job keys at two-space
@@ -1837,8 +2518,6 @@ const ciGuardsCIContent = `on:
     types: [opened, synchronize, reopened, labeled]
   merge_group:
   workflow_dispatch:
-  schedule:
-    - cron: "43 2 * * *"
 
 jobs:
   changes:
@@ -1899,15 +2578,15 @@ jobs:
         if: github.event_name == 'pull_request'
         env:
           GITHUB_EVENT_NAME: ${{ github.event_name }}
-          GITHUB_SHA: ${{ github.sha }}
+          PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
           GITHUB_BASE_REF: ${{ github.base_ref }}
           GH_PR_BASE_REF: ${{ github.event.pull_request.base.ref }}
           PR_NUMBER: ${{ github.event.pull_request.number }}
           PR_AUTHOR: ${{ github.event.pull_request.user.login }}
         run: |
           set -euo pipefail
-          base=$(./scripts/devtool.sh event-base)
-          git diff --no-renames --name-status "$base" "$GITHUB_SHA" > /tmp/changed.txt
+          base=$(GITHUB_SHA="$PR_HEAD_SHA" ./scripts/devtool.sh event-base)
+          git diff --no-renames --name-status "$base" "$PR_HEAD_SHA" > /tmp/changed.txt
           args=(--changed-status /tmp/changed.txt --author "$PR_AUTHOR")
           if [ -n "${PR_NUMBER:-}" ]; then
             args+=(--pr "$PR_NUMBER")
@@ -1917,7 +2596,7 @@ jobs:
   lint:
     name: lint
     needs: [changes]
-    if: ${{ !cancelled() }}
+    if: ${{ !cancelled() && (github.event_name != 'push' || github.ref != 'refs/heads/main') }}
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
@@ -1931,7 +2610,7 @@ jobs:
   test:
     name: test
     needs: [changes]
-    if: ${{ !cancelled() }}
+    if: ${{ !cancelled() && (github.event_name != 'push' || github.ref != 'refs/heads/main') }}
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
@@ -1947,7 +2626,7 @@ jobs:
   race:
     name: race
     needs: [changes]
-    if: ${{ !cancelled() }}
+    if: ${{ !cancelled() && (github.event_name != 'push' || github.ref != 'refs/heads/main') }}
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
@@ -1958,7 +2637,7 @@ jobs:
   deadcode:
     name: deadcode
     needs: [changes]
-    if: ${{ !cancelled() }}
+    if: ${{ !cancelled() && (github.event_name != 'push' || github.ref != 'refs/heads/main') }}
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
@@ -1972,6 +2651,7 @@ jobs:
     if: >-
       !cancelled() &&
       github.event_name != 'merge_group' &&
+      (github.event_name != 'push' || github.ref != 'refs/heads/main') &&
       (github.event_name == 'workflow_dispatch' ||
       startsWith(github.ref, 'refs/tags/') ||
       needs.changes.outputs.code != 'false')
@@ -2010,19 +2690,10 @@ jobs:
       - uses: actions/checkout@v7
       - run: make test-integration
 
-  integration-fresh:
-    name: integration (docker build, fresh)
-    if: github.event_name == 'schedule'
-    runs-on: ubuntu-latest
-    timeout-minutes: 30
-    steps:
-      - uses: actions/checkout@v7
-      - run: make test-integration
-
   hermetic:
     name: hermetic
     needs: [changes]
-    if: ${{ !cancelled() && github.event_name != 'merge_group' }}
+    if: ${{ !cancelled() && github.event_name != 'merge_group' && (github.event_name != 'push' || github.ref != 'refs/heads/main') }}
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
@@ -2131,22 +2802,56 @@ const ciGuardsMutationContent = `on:
   workflow_dispatch:
 `
 
-// ciGuardsCodeQLContent is the fixture codeql.yml, carrying the same list under
-// both push and pull_request.
+// ciGuardsNightlyContent is the fixture nightly.yml with the five scheduled jobs.
+const ciGuardsNightlyContent = `name: nightly
+
+on:
+  schedule:
+    - cron: "43 2 * * *"
+
+permissions:
+  contents: read
+
+jobs:
+  integration-fresh:
+    name: integration (docker build, fresh)
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - run: make test-integration
+
+  integration-podman:
+    name: integration (podman build)
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - run: make test-integration
+
+  reviewed-releases:
+    name: reviewed releases
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - run: make reviewed-releases
+
+  coverage:
+    name: coverage
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - run: make coverage-junit
+
+  vulncheck:
+    name: vulncheck
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - run: make vulncheck
+`
+
+// ciGuardsCodeQLContent is the fixture codeql.yml, carrying the list only under
+// pull_request and the schedule/dispatch-only ruby matrix line.
 const ciGuardsCodeQLContent = `on:
-  push:
-    paths-ignore:
-      - '**.md'
-      - 'docs/**'
-      - '.operator-shared/**'
-      - 'Formula/**'
-      - '.github/ISSUE_TEMPLATE/**'
-      - '.agents-sandbox/**'
-      - '.agents/**'
-      - '.idea/**'
-      - 'opencode.jsonc'
-      - '.gitignore'
-      - '.coderabbit.yaml'
   pull_request:
     paths-ignore:
       - '**.md'
@@ -2160,6 +2865,17 @@ const ciGuardsCodeQLContent = `on:
       - 'opencode.jsonc'
       - '.gitignore'
       - '.coderabbit.yaml'
+  schedule:
+    - cron: "27 4 * * 1"
+  workflow_dispatch:
+
+jobs:
+  analyze:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    strategy:
+      matrix:
+        include: ${{ fromJSON(github.event_name == 'pull_request' && '[{"language":"actions","build-mode":"none"},{"language":"go","build-mode":"autobuild"}]' || '[{"language":"actions","build-mode":"none"},{"language":"go","build-mode":"autobuild"},{"language":"ruby","build-mode":"none"}]') }}
 `
 
 // ciGuardsChangelogCheckContent is the fixture changelog presence-exemption

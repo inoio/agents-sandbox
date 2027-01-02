@@ -32,8 +32,8 @@ read_if: 'Locating the contract for a subsystem, package seam, or behaviour; cha
 #### `specs/configuration/` - Config scopes, keys, decoding, validation, project root and trust
 
 - `specs/configuration/`
-  - Description: Config contracts: file decoding, keys, scopes, value validation, dialog answers, drop-in provisioning, main-config ownership, project root and trust.
-  - Read If: Reading/classifying/decoding config; a key's env var/flag; scope order or `ConfigPaths`; size validation; a recurring dialog; a lost in-VM setting; a refused `.agents-sandbox` change.
+  - Description: Config contracts: file decoding, keys, scopes, value validation, dialog answers, drop-in provisioning, agent state defaults, main-config ownership, project root and trust.
+  - Read If: Reading/classifying/decoding config; a key's env var/flag; scope order or `ConfigPaths`; size validation; a recurring dialog; agent state defaults (`StateDefaulter`, claude-code's trust and env-key pre-approval); a lost in-VM setting; a refused `.agents-sandbox` change.
 
 #### `specs/conventions/` - Repo-wide conventions
 

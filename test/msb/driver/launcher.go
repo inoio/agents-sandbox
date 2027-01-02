@@ -252,16 +252,6 @@ func BuildHarnessImages(tb TB, root string, pairs []ProjectAgent) error {
 			build.Env = withImageCache(baseEnv, inherited, imageCacheVariant(pair))
 			started := time.Now()
 			out, err := build.CombinedOutput()
-			// The prebuild is the suite's dominant one-off cost (a docker build
-			// plus an `EnsureLoaded` transfer of a multi-GB runner image into
-			// the microsandbox cache); the per-image duration separates build
-			// from transfer when -v is in use.
-			tb.Logf(
-				"prebuilt %s image for project %s in %s",
-				pair.Agent,
-				pair.Project,
-				time.Since(started).Round(time.Millisecond),
-			)
 			if err != nil {
 				buildErrors[index] = fmt.Errorf(
 					"prebuild image for %s (project %s): %w\n%s",
@@ -270,7 +260,20 @@ func BuildHarnessImages(tb TB, root string, pairs []ProjectAgent) error {
 					err,
 					out,
 				)
+				return
 			}
+			// The prebuild is the suite's dominant one-off cost (a docker build
+			// plus an `EnsureLoaded` transfer of a multi-GB runner image into
+			// the microsandbox cache); the per-image duration separates build
+			// from transfer when -v is in use. The journeys report reads this
+			// line as the image's build timing, so it is logged only when the
+			// build succeeded: a failure has no build timing to report.
+			tb.Logf(
+				"prebuilt %s image for project %s in %s",
+				pair.Agent,
+				pair.Project,
+				time.Since(started).Round(time.Millisecond),
+			)
 		})
 	}
 	builds.Wait()
@@ -708,8 +711,8 @@ func QuitUntilMarker(ses *Session, key []byte, marker string, budget time.Durati
 			nextPress = time.Now().Add(quitIntervalAfterPress(presses))
 		}
 		if time.Now().After(deadline) {
-			return fmt.Errorf("%q never appeared within %s (presses of %#x: %d, harness left: %t)",
-				marker, budget, key, presses, harnessLeft)
+			return fmt.Errorf("%q never appeared within %s (presses of %#x: %d, harness left: %t)\noutput tail:\n%s",
+				marker, budget, key, presses, harnessLeft, ses.QuitOutputTail())
 		}
 		// gomutants:disable-next-line STATEMENT_REMOVE reason="the sleep only sets the poll cadence; without it the loop polls faster with the same outcome"
 		time.Sleep(ptyPollInterval) //testenv:allow polls a live pty

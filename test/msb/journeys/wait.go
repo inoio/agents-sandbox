@@ -46,6 +46,13 @@ func (c *Context) launcherExitWait() time.Duration {
 	return launcherExitTimeout
 }
 
+// outputDrainGrace bounds how long a step wait that caught the child reaped
+// waits for the pty read loop to deliver output written just before the exit:
+// cmd.Wait can return before the reader has transferred that output, so a wait
+// that fails on an exit drains first (like the driver's own marker waits).
+// gomutants:disable-next-line INTEGER_DECREMENT,INTEGER_INCREMENT reason="a millisecond more or less of grace is not observable"
+const outputDrainGrace = 500 * time.Millisecond
+
 // animatedDialogSettle is the Context's animated-dialog settle, or the
 // production two-second default.
 func (c *Context) animatedDialogSettle() time.Duration {

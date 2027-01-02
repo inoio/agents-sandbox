@@ -185,6 +185,22 @@ func TestCheckTerminologyThroughCheck(t *testing.T) {
 		}
 	})
 
+	t.Run("crlf front matter is ignored", func(t *testing.T) {
+		root := checkFixture(t)
+		writeFixtureFile(
+			t,
+			fixturePath(root, "docs/include.md"),
+			"---\r\ntitle: harness simply above\r\n---\r\n\r\n# Clean\r\n",
+		)
+		violations, err := Check(root)
+		if err != nil {
+			t.Fatalf("Check() error = %v", err)
+		}
+		if len(violations) != 0 {
+			t.Fatalf("violations = %+v, want none", violations)
+		}
+	})
+
 	t.Run("emphasis-split word is joined", func(t *testing.T) {
 		root := checkFixture(t)
 		appendFixtureFile(t, fixturePath(root, "docs/introduction.md"), "\nThe har**ness** starts.\n")

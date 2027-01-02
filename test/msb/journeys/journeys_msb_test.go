@@ -10,6 +10,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -21,6 +22,7 @@ import (
 const (
 	journeySelectionEnv         = "AGENTS_SANDBOX_JOURNEYS_JOURNEY"
 	harnessSelectionEnv         = "AGENTS_SANDBOX_JOURNEYS_HARNESS"
+	shardSelectionEnv           = "AGENTS_SANDBOX_JOURNEYS_SHARD"
 	journeyRuntimeWarmupTimeout = 10 * time.Minute
 )
 
@@ -46,7 +48,15 @@ const (
 // therefore live in that journey's isolated HOME (a fresh t.TempDir per run, via
 // driver.IsolatedEnv), never in the shared volume or project dir.
 func TestHarnessJourneys(t *testing.T) {
+	suiteStarted := time.Now()
 	driver.Preflight(t)
+	journeys, selection, selected := journeySelection(t)
+	if !selected {
+		// The harness or journey selector belongs to another shard; this
+		// matrix entry has nothing to run and must not pay for a suite root.
+		t.Skipf("SHARD=%q selects no journey cell", os.Getenv(shardSelectionEnv))
+		return
+	}
 	root, binary := driver.Prepare(t)
 	rootReused := driver.SmokeRootReused()
 	driver.PreflightDocker(t, root)
@@ -74,7 +84,6 @@ func TestHarnessJourneys(t *testing.T) {
 			driver.SweepVolumes(t, root, binary, "journeys")
 		}
 	}
-	selection := journeySelection(t)
 	if !rootReused {
 		t.Cleanup(func() { driver.CleanupRunnerImagesFor(t, root, selection) })
 	}
@@ -85,7 +94,11 @@ func TestHarnessJourneys(t *testing.T) {
 	concurrency := driver.HarnessConcurrency()
 	slots := driver.NewSlotPool(concurrency, t.Logf)
 	t.Logf("running up to %d harness cells at once", concurrency)
-	runScheduledCells(scheduleJourneyCells(Journeys), concurrency, func(cell journeyCell) {
+	var logFirstCell sync.Once
+	runScheduledCells(scheduleJourneyCells(journeys), concurrency, func(cell journeyCell) {
+		logFirstCell.Do(func() {
+			t.Logf("first journey cell started %s after suite start", time.Since(suiteStarted).Round(time.Millisecond))
+		})
 		t.Run(cell.journey.Name+"/"+cell.harness, func(t *testing.T) {
 			runHarnessCell(slots, t, time.Now, func() {
 				runJourney(
@@ -209,16 +222,23 @@ func journeyContext(t *testing.T, root, binary string, rootReused bool, journey 
 	}
 }
 
-// journeySelection is the images the make target's JOURNEY/HARNESS selection
-// drives. A selection
-// that names no cell fails, so a typo cannot pass as an empty green run.
-func journeySelection(t *testing.T) []driver.ProjectAgent {
+// journeySelection returns the shard-filtered journeys and the images the make
+// target's JOURNEY/HARNESS/SHARD selection drives. A selection that names no
+// cell fails, so a typo cannot pass as an empty green run; a valid selection
+// that belongs to another shard reports false so that shard skips cleanly.
+func journeySelection(t *testing.T) ([]Journey, []driver.ProjectAgent, bool) {
 	t.Helper()
-	//testenv:allow the make target passes the JOURNEY/HARNESS selection through the environment
-	journey, harness := os.Getenv(journeySelectionEnv), os.Getenv(harnessSelectionEnv)
-	selection := selectedProjectAgents(Journeys, journey, harness)
-	if len(selection) == 0 && (journey != "" || harness != "") {
+	//testenv:allow the make target passes the JOURNEY/HARNESS/SHARD selection through the environment
+	journey := os.Getenv(journeySelectionEnv)
+	harness := os.Getenv(harnessSelectionEnv)
+	shard := os.Getenv(shardSelectionEnv)
+	if len(selectedProjectAgents(Journeys, journey, harness)) == 0 && (journey != "" || harness != "") {
 		t.Fatalf("JOURNEY=%q HARNESS=%q selects no journey cell", journey, harness)
 	}
-	return selection
+	journeys, ok := journeysForHarnessGroup(Journeys, shard)
+	if !ok {
+		t.Fatalf("SHARD=%q names no harness group", shard)
+	}
+	selection := selectedProjectAgents(journeys, journey, harness)
+	return journeys, selection, len(selection) > 0
 }

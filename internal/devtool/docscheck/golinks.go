@@ -44,36 +44,35 @@ func parseGoDocTargets(rel, content string) ([]goDocTarget, error) {
 				targets = append(targets, target)
 			}
 		case *ast.BasicLit:
-			value, ok := stringLiteralValue(typed)
-			if !ok {
-				return true
-			}
+			value, _ := stringLiteralValue(typed)
 			targets = append(targets, literalURLTargets(fileSet, typed, value)...)
 		}
 		return true
 	})
-	slices.SortFunc(targets, func(left, right goDocTarget) int {
-		if left.Line != right.Line {
-			return left.Line - right.Line
-		}
-		if left.Page != right.Page {
-			return strings.Compare(left.Page, right.Page)
-		}
-		return strings.Compare(left.Anchor, right.Anchor)
-	})
+	slices.SortFunc(targets, compareGoDocTargets)
 	return targets, nil
+}
+
+func compareGoDocTargets(left, right goDocTarget) int {
+	if left.Line != right.Line {
+		return left.Line - right.Line
+	}
+	if left.Page != right.Page {
+		return strings.Compare(left.Page, right.Page)
+	}
+	return strings.Compare(left.Anchor, right.Anchor)
 }
 
 func sectionURLCallTarget(fileSet *token.FileSet, call *ast.CallExpr) (goDocTarget, bool) {
 	if !isSectionURL(calleeName(call.Fun)) || len(call.Args) != 2 {
 		return goDocTarget{}, false
 	}
-	page, ok := stringLiteralValue(call.Args[0])
-	if !ok || !goPagePattern.MatchString(page) {
+	page, _ := stringLiteralValue(call.Args[0])
+	if !goPagePattern.MatchString(page) {
 		return goDocTarget{}, false
 	}
-	anchor, ok := stringLiteralValue(call.Args[1])
-	if !ok || !goAnchorPattern.MatchString(anchor) {
+	anchor, _ := stringLiteralValue(call.Args[1])
+	if !goAnchorPattern.MatchString(anchor) {
 		return goDocTarget{}, false
 	}
 	return goDocTarget{
@@ -110,7 +109,9 @@ func stringLiteralValue(expression ast.Expr) (string, bool) {
 func literalURLTargets(fileSet *token.FileSet, literal *ast.BasicLit, value string) []goDocTarget {
 	startLine := fileSet.Position(literal.Pos()).Line
 	var targets []goDocTarget
+	// gomutants:disable-next-line INTEGER_INCREMENT reason="regexp treats every negative FindAll limit as all matches, so -2 matches -1"
 	for _, match := range goLiteralURL.FindAllStringSubmatchIndex(value, -1) {
+		// gomutants:disable-next-line INTEGER_INCREMENT reason="a URL match contains no newline, so its end and start have the same newline count"
 		line := startLine + strings.Count(value[:match[0]], "\n")
 		targets = append(targets, goDocTarget{
 			Line:   line,
@@ -133,21 +134,17 @@ func goSourceFiles(root string) ([]string, error) {
 	var files []string
 	for _, tree := range []string{"cmd", "internal"} {
 		treeDir := filepath.Join(root, tree)
-		info, err := os.Stat(treeDir)
-		if err != nil {
+		if _, err := os.Stat(treeDir); err != nil {
 			if os.IsNotExist(err) {
 				continue
 			}
 			return nil, err
 		}
-		if !info.IsDir() {
-			continue
-		}
-		err = walkDirectory(treeDir, func(path string, entry fs.DirEntry, walkErr error) error {
+		err := walkDirectory(treeDir, func(path string, entry fs.DirEntry, walkErr error) error {
 			if walkErr != nil {
 				return walkErr
 			}
-			if entry.IsDir() || !entry.Type().IsRegular() || !strings.HasSuffix(entry.Name(), ".go") {
+			if !entry.Type().IsRegular() || !strings.HasSuffix(entry.Name(), ".go") {
 				return nil
 			}
 			relative, _ := filepath.Rel(root, path)

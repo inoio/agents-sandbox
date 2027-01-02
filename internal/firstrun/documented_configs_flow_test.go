@@ -121,11 +121,13 @@ var documentedConfigs = []documentedConfig{
 			"hooks: unsupported-path",
 		},
 		asked: []string{
-			"leave out blocked hook PostToolUse",
+			"import hook PostToolUse",
 			"leave out blocked hook Notification",
 		},
+		takes: []string{
+			"hooks.PostToolUse",
+		},
 		leftOutHooks: []string{
-			"PostToolUse",
 			"Notification",
 		},
 	},
@@ -304,7 +306,7 @@ var documentedConfigs = []documentedConfig{
 		source:  "https://learn.chatgpt.com/docs/extend/mcp",
 		outcome: documentedAsked,
 		refused: []string{
-			"mcp_servers.figma.bearer_token_env_var: excluded-path",
+			"mcp_servers.figma.bearer_token_env_var: dependency-missing",
 			"mcp_servers.figma.http_headers: excluded-path",
 		},
 		asked: []string{

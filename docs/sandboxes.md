@@ -107,7 +107,8 @@ Pruning removes:
   renders as unknown (`-`), never `0`.
 - Dangling Docker images: after a rebuild the previous runner image is no longer referenced by any tag and is reclaimed
   by a scoped Docker image prune, gated by the `--older-than` threshold. Tagged images (base images and the current
-  `:latest` runner) are left untouched; `--dry-run` enumerates and lists them without deleting.
+  `:latest` runner) are left untouched; `--dry-run` enumerates and lists them without deleting. An image still in use by
+  a container is skipped: an explicit `prune` warns about it, while auto-prune logs it verbosely.
 - Unused runtime RAM: the published branch/snapshot memory backings that no live VM holds and that are older than the
   age threshold are reclaimed. The runtime revalidates ownership under its own locks, so the phase never races a live
   VM.
@@ -395,7 +396,7 @@ This section is background: it explains why agents-sandbox does not use a micros
 do not need it to use the sandboxes this page describes.
 
 agents-sandbox provisions its own isolated microsandbox runtime under its data directory
-(`~/.local/share/agents-sandbox/msb`, or `$XDG_DATA_HOME/agents-sandbox/msb`), so it neither depends on nor interferes
+(`~/.local/share/agents-sandbox/msb`, `$XDG_DATA_HOME/agents-sandbox/msb`, or the shortened `~/.asb/msb`), so it neither depends on nor interferes
 with a microsandbox you installed yourself. A system-wide microsandbox is therefore not required, and no particular
 `msb` version has to be present. agents-sandbox never uses `~/.microsandbox` as its runtime and never writes to it. The
 only exception is the one-time legacy home-volume migration, which reads that directory to copy your old volumes; see

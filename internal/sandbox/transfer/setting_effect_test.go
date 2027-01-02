@@ -5,6 +5,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/google/go-cmp/cmp"
 	"github.com/stretchr/testify/require"
 
 	"github.com/inoio/agents-sandbox/internal/configdecode"
@@ -27,6 +28,7 @@ var refusingRows = map[string][]string{
 		"env.ANTHROPIC_CUSTOM_HEADERS",
 		"apiKeyHelper|awsAuthRefresh|awsCredentialExport|gcpAuthRefresh|otelHeadersHelper|" +
 			"customHeadersHelper|proxyAuthHelper",
+		"mcpServers",
 		"mcpServers.*.headersHelper",
 		"extraKnownMarketplaces|additionalMarketplaces.*.source.headersHelper",
 		"extraKnownMarketplaces|additionalMarketplaces.*.source.plugins.headersHelper",
@@ -37,6 +39,7 @@ var refusingRows = map[string][]string{
 		"openai_base_url|chatgpt_base_url",
 		"profiles.*.openai_base_url|chatgpt_base_url",
 		"mcp_servers.*.headers_helper|http_headers_helper",
+		"mcp_servers.*.http_headers|env_http_headers|env",
 		"otel.headers_helper|http_headers_helper",
 		"profiles.*.mcp_servers.*.headers_helper|http_headers_helper",
 		"profiles.*.otel.headers_helper|http_headers_helper",
@@ -45,6 +48,7 @@ var refusingRows = map[string][]string{
 	opencode2PolicyName: {
 		"provider.*.options.headers",
 		"provider.*.options.*",
+		"provider.*.identity",
 		"provider.*.models.*.headers",
 		"provider.*.models.*.options.*",
 		"permissions",
@@ -66,6 +70,24 @@ var refusingRows = map[string][]string{
 		"npmCommand|selfUpdateCommand",
 		"prompts",
 		"themes",
+		"providers.*.compat",
+		"providers.*.oauth",
+		"providers.*.imageModelOverrides|classifierModelOverrides",
+		"providers.*.models.baseUrl",
+		"providers.*.models.compat",
+		"providers.*.models.samplingParams|samplingParamsByThinkingLevel",
+		"providers.*.models.cost.tiers",
+		"providers.*.modelOverrides.*.compat",
+		"providers.*.modelOverrides.*.samplingParams|samplingParamsByThinkingLevel",
+		"providers.*.modelOverrides.*.baseUrl",
+		"providers.*.modelOverrides.*.cost.tiers",
+		"mcpServers.*.oauth.clientSecret",
+		"mcpServers.*.oauth.authServerMetadataUrl",
+		"mcpServers.*.auth.provider",
+		"mcpServers.*.command",
+		"mcpServers.*.args",
+		"mcpServers.*.cwd",
+		"mcpServers.*.env",
 	},
 }
 
@@ -212,6 +234,17 @@ func TestSettingsStateTheirEffectAndRecommendation(t *testing.T) {
 		"codex telemetry": {
 			codexPolicyName, `{"otel":{}}`, []string{"otel"}, EffectUndecided, AdviseNothing,
 		},
+		"codex reviewed MCP server": {
+			codexPolicyName,
+			`{"mcp_servers":{"remote":{"url":"https://mcp.example.com/mcp","bearer_token_env_var":"MCP_TOKEN"}}}`,
+			[]string{"mcp_servers", "remote"},
+			EffectLoosens, AdviseTakeOver,
+		},
+		"codex command MCP server": {
+			codexPolicyName, `{"mcp_servers":{"docs":{"command":"docs"}}}`,
+			[]string{"mcp_servers", "docs"},
+			EffectRunsProgram, AdviseLeaveOut,
+		},
 		"codex granular approvals": {
 			codexPolicyName, `{"approval_policy":{"granular":{}}}`,
 			[]string{"approval_policy"},
@@ -261,6 +294,12 @@ func TestSettingsStateTheirEffectAndRecommendation(t *testing.T) {
 		},
 		"opencode2 formatter table": {
 			opencode2PolicyName, `{"formatter":{"x":{}}}`, []string{"formatter"}, EffectUndecided, AdviseNothing,
+		},
+		"opencode2 automations on": {
+			opencode2PolicyName, `{"automations":true}`, []string{"automations"}, EffectRunsProgram, AdviseLeaveOut,
+		},
+		"opencode2 automations off": {
+			opencode2PolicyName, `{"automations":false}`, []string{"automations"}, EffectRestricts, AdviseTakeOver,
 		},
 		"opencode2 language servers": {
 			opencode2PolicyName, `{"lsp":true}`, []string{"lsp"}, EffectHarmless, AdviseTakeOver,
@@ -594,6 +633,31 @@ func TestAVocabularyRowKeepsKnownEffectsAndAsksForAnOffListWord(t *testing.T) {
 			require.Equal(t, test.kind, effect.kind)
 			require.Equal(t, test.ask, effect.askAlways)
 			require.Equal(t, test.value, effect.withholdsValue)
+		})
+	}
+}
+
+// TestLoopbackEndpointHostStatesTheLoopbackHosts pins the host check behind the
+// loopback clause of the endpoint warning: the DNS name localhost, loopback IPs
+// spelled with or without brackets and a port, and no other host.
+func TestLoopbackEndpointHostStatesTheLoopbackHosts(t *testing.T) {
+	t.Parallel()
+	for host, want := range map[string]bool{
+		"localhost":      true,
+		"127.0.0.1":      true,
+		"::1":            true,
+		"[::1]":          true,
+		"localhost:8080": true,
+		"127.0.0.1:443":  true,
+		"[::1]:8080":     true,
+		"93.184.216.34":  false,
+		"example.com":    false,
+	} {
+		t.Run(host, func(t *testing.T) {
+			t.Parallel()
+			if diff := cmp.Diff(want, loopbackEndpointHost(host)); diff != "" {
+				t.Errorf("loopbackEndpointHost(%q) (-want +got):\n%s", host, diff)
+			}
 		})
 	}
 }

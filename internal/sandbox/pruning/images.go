@@ -70,9 +70,20 @@ func PruneImages(
 	dryRun bool,
 	ui termio.Reporter,
 ) (ImageReport, error) {
+	return pruneImages(ctx, dclient, pruneState, dryRun, ui, false)
+}
+
+func pruneImages(
+	ctx context.Context,
+	dclient docker.Client,
+	pruneState PruneState,
+	dryRun bool,
+	ui termio.Reporter,
+	verboseInUseDockerImages bool,
+) (ImageReport, error) {
 	client := msb.Get()
 	report, lockedState, err := pruneImagesUnderLock(
-		ctx, dclient, client, pruneState, dryRun, ui,
+		ctx, dclient, client, pruneState, dryRun, ui, verboseInUseDockerImages,
 	)
 	if err != nil {
 		// gomutants:disable-next-line RETURN_ZERO reason="report is still its zero value on the only error paths, so returning it is identical to a fresh zero ImageReport"
@@ -95,6 +106,7 @@ func pruneImagesUnderLock(
 	pruneState PruneState,
 	dryRun bool,
 	ui termio.Reporter,
+	verboseInUseDockerImages bool,
 ) (ImageReport, PruneState, error) {
 	var report ImageReport
 	if !dryRun {
@@ -136,7 +148,7 @@ func pruneImagesUnderLock(
 		// A docker failure is warned inside pruneDockerImages and must not fail the
 		// prune; the count and details fall back to zero and empty.
 		dockerPruned, dockerDetails, _ := pruneDockerImages(
-			ctx, dclient, pruneState.Age, dryRun, ui,
+			ctx, dclient, pruneState.Age, dryRun, ui, verboseInUseDockerImages,
 		)
 		report.DockerImagesPruned = dockerPruned
 		report.Details = append(report.Details, dockerDetails...)
@@ -250,6 +262,7 @@ func pruneDockerImages(
 	age time.Duration,
 	dryRun bool,
 	ui termio.Reporter,
+	verboseInUseDockerImages bool,
 ) (int, []StaleEntry, error) {
 	listResult, err := dclient.ImageList(ctx, client.ImageListOptions{
 		Filters: client.Filters{}.Add("dangling", "true"),
@@ -288,7 +301,11 @@ func pruneDockerImages(
 		if _, err := dclient.ImageRemove(ctx, detail.Name, client.ImageRemoveOptions{
 			PruneChildren: true,
 		}); err != nil {
-			warnPhaseFailuref(ctx, ui, "failed to remove docker image %s: %v", detail.Name, err)
+			if docker.IsConflict(err) && verboseInUseDockerImages {
+				ui.Verbosef("skipping in-use docker image %s: %v", detail.Name, err)
+			} else {
+				warnPhaseFailuref(ctx, ui, "failed to remove docker image %s: %v", detail.Name, err)
+			}
 			continue
 		}
 		removed = append(removed, detail)

@@ -126,7 +126,7 @@ func (run seedRun) chooseCodexHooks(hostHome string, opts SeedOptions) codexHook
 	review, _ := transfer.ReviewCodexHooks(sources.document, run.hookScripts.check)
 	review = review.Withholding(run.holdsCredential)
 	if len(review.Runnable) == 0 {
-		choice.selected.leftOut = review.Blocked
+		choice.selected.leftOut, choice.selected.report = review.Blocked, review.Blocked
 		return choice
 	}
 	needs, groupOnly, err := run.hookNeeds(sources.document, review.Runnable)
@@ -142,14 +142,14 @@ func (run seedRun) chooseCodexHooks(hostHome string, opts SeedOptions) codexHook
 		Blocked:            review.Blocked,
 		Needs:              needs,
 		GroupOnlyVariables: groupOnly,
-		NeedsNode:          run.hookScripts.needingNode(review.Runnable),
+		NeedsNode:          run.needsNodeHooks(review.Runnable),
 		TurnedOffOnHost:    sources.turnedOff,
 		Unsure:             unsureOfHooks(run.hookScripts, review.Runnable),
 		DeclinedUnsure:     map[transfer.Hook]bool{},
 	}, opts)
 	if !accepted {
 		choice.outcome.Declined = true
-		choice.selected.leftOut = selected.leftOut
+		choice.selected.leftOut, choice.selected.report = selected.leftOut, selected.report
 		return choice
 	}
 	choice.selected, choice.selection = selected, selectionOf(review, selected.chosen)
@@ -167,8 +167,8 @@ func (run seedRun) installCodexHooks(
 	}
 	refused := func(problem string) codexHookChoice {
 		choice.outcome.Problems = append(choice.outcome.Problems, problem)
-		//exhaustruct:ignore // the zero selection imports nothing
-		choice.selected = selectedHooks{}
+		//exhaustruct:ignore // only what stays on the host remains to report
+		choice.selected = selectedHooks{report: refusedReport(choice.selected)}
 		return choice
 	}
 	if present := run.presentCodexHooks(); present != "" {
@@ -201,6 +201,17 @@ func (run seedRun) installCodexHooks(
 	choice.outcome.Imported = len(choice.selected.chosen)
 	choice.unconfirmed = unconfirmed
 	return choice
+}
+
+// refusedReport is every hook of a refused install: the ones the question
+// already reported, plus the chosen hooks the install could not take.
+func refusedReport(selected selectedHooks) []transfer.Hook {
+	report := slices.Clone(selected.report)
+	for _, hook := range selected.chosen {
+		hook.Reason = notInstalledReason
+		report = append(report, hook)
+	}
+	return report
 }
 
 // writeCodexHooks writes the scripts before the hooks.json that calls them, and

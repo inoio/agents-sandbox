@@ -235,7 +235,9 @@ portability features.
   image data, dangling Docker images, runtime RAM, and stale internal state (a
   `state.yaml` recording no home volume, unheld `claims/*.claim`, stale
   `clients/*.lock` leases, and empty slug subtrees — an emptied `clients/` and
-  agent dir as well as the slug dir). It **never removes a home volume** or
+  agent dir as well as the slug dir). A Docker image still in use is an expected
+  skip: an explicit `prune` warns about the conflict, while auto-prune logs it
+  verbosely. It **never removes a home volume** or
   the state that points at a surviving one — a state recording a home volume and
   root-state adoption claims are reclaimed only by
   `prune --purge`/`sandbox remove --purge` — so `prune --yes` cannot destroy

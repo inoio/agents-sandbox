@@ -1,6 +1,7 @@
 package firstrun
 
 import (
+	"cmp"
 	"maps"
 	"slices"
 	"strings"
@@ -85,17 +86,22 @@ func (run seedRun) offerMemberCommands(
 			collected.importNothing = true
 			return
 		}
-		for _, command := range leftOut {
-			collected.leftOutNames = append(collected.leftOutNames, command.Slot)
-		}
+		collected.leaveOutCommands(leftOut, member.hostPath)
 		return
 	}
 	collected.commands[member.hostPath] = commandSelectionOf(review, chosen)
 	collected.askedCommands[member.hostPath] = asked
-	for _, command := range leftOut {
-		collected.leftOutNames = append(collected.leftOutNames, command.Slot)
-	}
+	collected.leaveOutCommands(leftOut, member.hostPath)
 	collected.nodeSettings = append(collected.nodeSettings, selected.nodeSettings...)
+}
+
+func (collected *declarations) leaveOutCommands(commands []transfer.Command, hostPath string) {
+	for _, command := range commands {
+		collected.leftOutNames = append(collected.leftOutNames, command.Slot)
+		collected.leftOutCommands = append(collected.leftOutCommands, NotImported{
+			Item: command.Slot, Reason: cmp.Or(command.Reason, notSelectedReason), File: hostPath,
+		})
+	}
 }
 
 func (run seedRun) commandOffer(hostPath string, review transfer.CommandReview) CommandOffer {

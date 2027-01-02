@@ -49,6 +49,14 @@ import (
 // stable across a moved home and is what a recorded decision compares against. A
 // walk error yields no files and an empty hash: a host config the probe cannot
 // read offers no seed rather than a partial one.
+// hostFile is one host file the probe enumerates: its home-relative path, its
+// host path, and the content the hash covers.
+type hostFile struct {
+	rel  string
+	path string
+	data []byte
+}
+
 func HostFiles(a agent.Agent, hostHome string, strictTransfer bool) ([]string, string) {
 	provisioner, ok := agent.AsProvisioner(a)
 	if !ok {
@@ -56,18 +64,15 @@ func HostFiles(a agent.Agent, hostHome string, strictTransfer bool) ([]string, s
 	}
 	agentName := a.Name()
 
-	type hostFile struct {
-		rel  string
-		path string
-		data []byte
-	}
 	var selected []hostFile
+	ruleSelected := map[string]bool{}
 	for _, rule := range agent.ProvisionRulesWithoutContentTrees(provisioner.ProvisionRules()) {
 		if rule.Dir == "" {
 			continue
 		}
 		for _, hostPath := range selectHostPaths(rule, hostHome) {
-			unitMember := transferUnitMember(agentName, hostRelativePath(hostHome, hostPath), strictTransfer)
+			rel := hostRelativePath(hostHome, hostPath)
+			unitMember := transferUnitMember(agentName, rel, strictTransfer)
 			if !unitMember && !seedableHostFile(agentName, hostHome, hostPath) {
 				continue
 			}
@@ -80,13 +85,11 @@ func HostFiles(a agent.Agent, hostHome string, strictTransfer bool) ([]string, s
 				// member stays; its content is unknown, so it hashes as a marker.
 				content = []byte(unreadableMemberMarker)
 			}
-			selected = append(selected, hostFile{
-				rel:  hostRelativePath(hostHome, hostPath),
-				path: hostPath,
-				data: content,
-			})
+			ruleSelected[rel] = true
+			selected = append(selected, hostFile{rel: rel, path: hostPath, data: content})
 		}
 	}
+	selected = append(selected, strictUnitMembers(agentName, hostHome, strictTransfer, ruleSelected)...)
 	if content, ok := codexHooksFile(agentName, hostHome, strictTransfer); ok {
 		selected = append(selected, hostFile{
 			rel: codexHooksPath, path: filepath.Join(hostHome, codexHooksPath), data: content,
@@ -137,6 +140,36 @@ func selectHostPaths(rule agent.ProvisionRule, hostHome string) []string {
 		return nil
 	})
 	return paths
+}
+
+// strictUnitMembers enumerates the transfer-unit members the agent's drop-in
+// rules do not select, under the strict switch: the seed reviews them whole
+// even where the raw copy keeps them on the host, so a host that holds only
+// such a member still gets the offer. A member that does not exist is not one
+// the host holds; an unreadable or over-cap one is a unit member still, so it
+// is enumerated with the marker the seed refuses on.
+func strictUnitMembers(agentName, hostHome string, strictTransfer bool, selected map[string]bool) []hostFile {
+	if _, strict := strictTransferPolicy(agentName, strictTransfer); !strict {
+		return nil
+	}
+	profile, _ := agent.Lookup(agentName)
+	unit, _ := agent.ConfigUnitOf(profile)
+	var members []hostFile
+	for _, rel := range unit.HomePaths() {
+		if selected[rel] {
+			continue
+		}
+		hostPath := filepath.Join(hostHome, rel)
+		if info, err := readback.StatInHome(hostHome, rel); err != nil || !info.Mode().IsRegular() {
+			continue
+		}
+		content, ok := readback.ReadCappedFile(hostPath, readback.MaxHashedBytes)
+		if !ok {
+			content = []byte(unreadableMemberMarker)
+		}
+		members = append(members, hostFile{rel: rel, path: hostPath, data: content})
+	}
+	return members
 }
 
 // unreadableMemberMarker is the content an unreadable transfer-unit member

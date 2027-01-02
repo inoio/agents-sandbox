@@ -84,10 +84,10 @@ func LstatInHome(home, rel string) (fs.FileInfo, error) {
 	return root.Lstat(rel)
 }
 
-// statInHome describes the file the home-relative rel leads to, following
+// StatInHome describes the file the home-relative rel leads to, following
 // symlinks inside home only, so a store reached through a symlink that leads
 // out of the home is refused.
-func statInHome(home, rel string) (fs.FileInfo, error) {
+func StatInHome(home, rel string) (fs.FileInfo, error) {
 	root, err := os.OpenRoot(home)
 	if err != nil {
 		return nil, err

@@ -43,23 +43,24 @@ concurrency:
 
 jobs:
   msb:
+    name: msb (${{ matrix.suite }}${{ matrix.shard && format(', {0}', matrix.shard) || '' }})
     permissions:
       contents: read
       # This job owns a distinct ref (`:msb-buildcache`) from the integration
       # cache writer (`ghcr.io/inoio/agents-sandbox:buildcache`), so it can
       # export its own cache without touching the integration tags.
       packages: write
-    # Run smoke and journeys as sibling jobs: fail-fast off keeps one suite's
-    # failure from cancelling the other. A manual dispatch can narrow the matrix
-    # to one suite via the `suite` input; the schedule has no inputs and runs
-    # both.
+    # Run smoke and the two journeys harness-group shards as sibling jobs:
+    # fail-fast off keeps one job's failure from cancelling the others. A
+    # manual dispatch can narrow the matrix to one suite via the `suite` input;
+    # the schedule has no inputs and runs all three.
     strategy:
       fail-fast: false
-      matrix:
-        suite: ${{ fromJSON(inputs.suite == 'smoke' && '["smoke"]' || inputs.suite == 'journeys' && '["journeys"]' || '["smoke","journeys"]') }}
+      matrix: ${{ fromJSON(inputs.suite == 'smoke' && '{"include":[{"suite":"smoke","shard":""}]}' || inputs.suite == 'journeys' && '{"include":[{"suite":"journeys","shard":"group-a"},{"suite":"journeys","shard":"group-b"}]}' || '{"include":[{"suite":"smoke","shard":""},{"suite":"journeys","shard":"group-a"},{"suite":"journeys","shard":"group-b"}]}') }}
     uses: ./.github/workflows/msb-suite.yml
     with:
       suite: ${{ matrix.suite }}
+      shard: ${{ matrix.shard }}
       journey: ${{ inputs.journey }}
       harness: ${{ inputs.harness }}
       cache-ref: ghcr.io/inoio/agents-sandbox:msb-buildcache

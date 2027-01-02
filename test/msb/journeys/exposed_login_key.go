@@ -55,19 +55,20 @@ var exposedLoginKeys = map[string]exposedLoginKey{
 		envRoute: &loginKeyEnvRoute{
 			StubEndpoint: claudeCodeStubEndpoint,
 			Header:       "x-api-key",
-			// claude-code asks once per key (it remembers the key's last 20
-			// characters in customApiKeyResponses) and preselects "No".
+			// claude-code used to ask once per key whether to use the one
+			// it found in its environment ("Detected a custom API key in
+			// your environment", "No" preselected) and remembered the answer
+			// by the key's last 20 characters in customApiKeyResponses.
+			// agents-sandbox pre-approves the ${ANTHROPIC_API_KEY} placeholder
+			// — the only value that variable takes in the VM, and one no real
+			// key can match — so only the question's marker stays, for the
+			// check that notices the dialog coming back.
 			Approval: keyApproval{
-				Marker:      "Detected a custom API key in your environment",
-				SelectKeys:  []byte(arrowUp),
-				ConfirmKeys: []byte{'\r'},
+				Marker: "Detected a custom API key in your environment",
 			},
 		},
 	},
 }
-
-// arrowUp is the terminal's Up-arrow key sequence.
-const arrowUp = "\x1b[A"
 
 // exposedLoginKeyValue is the dummy key a journey stores and asserts in the
 // per-slug scope.
@@ -130,7 +131,7 @@ var loginKeyEnvRouteJourney = Journey{
 		When(StepRemoveExposedLoginKey()),
 		And(StepRouteLoginKeyToStub()),
 		And(StepLaunch("run")),
-		Then(StepApproveEnvLoginKey()),
+		Then(StepAssertEnvKeyTakenWithoutAsking()),
 		When(StepSendPrompt(loginKeyEnvRoutePrompt)),
 		Then(StepAssertStubServed()),
 		And(StepAssertReplyShown()),

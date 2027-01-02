@@ -240,7 +240,8 @@ func codexHookOfferProblem(prompt string) error {
 // StepAssertCodexSecretOffer waits for the seed's offer to create the secret
 // the gateway's env_key names.
 func StepAssertCodexSecretOffer() Step {
-	return stepAssertSecretOffer(codexSeedKeyVariable, codexSeedGatewayHost, codexSeedKeyValue)
+	return stepAssertSecretOffer(codexSeedKeyVariable+" -> "+codexSeedGatewayHost+" (authorization header only)",
+		codexSeedKeyValue)
 }
 
 // StepAssertCodexKeySecret asserts the secret of the gateway's env_key: the
@@ -284,7 +285,7 @@ func StepAssertCodexConfigSaved() Step {
 // continue".
 func StepTrustCodexHooks() Step {
 	return Step{Name: "codex asks to review the hooks, and the user trusts them", Run: func(c *Context) error {
-		return approveEnvLoginKey(c, codexHooksReview, codexComposerHint, c.scaled(driver.TuiReadyTimeout))
+		return answerKeyApproval(c, codexHooksReview, codexComposerHint, c.scaled(driver.TuiReadyTimeout))
 	}}
 }
 

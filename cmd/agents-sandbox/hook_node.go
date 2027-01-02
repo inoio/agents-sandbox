@@ -60,6 +60,17 @@ func nodeNeedLine(state firstrun.NodeAddState) string {
 	return nodeNeedLines[state]
 }
 
+// block is what adds node to a Dockerfile the user has: the marker line the
+// runner replaces with the pinned node copy.
+func (n *nodeAddition) block() string {
+	return image.NodeMarker + "\n"
+}
+
+// dockerfile is the project Dockerfile the launcher creates.
+func (n *nodeAddition) dockerfile() string {
+	return image.NodeDockerfile
+}
+
 // nodeAddState reports whether the launcher can create the project Dockerfile
 // and where its question stands.
 func (n *nodeAddition) nodeAddState() firstrun.NodeAddState {
@@ -127,7 +138,7 @@ func (n *nodeAddition) offerFor(ui loggerPrompterUI, subject string, needing []s
 	lines := []string{"These " + subject + " need node, which the sandbox image lacks:"}
 	lines = append(lines, needing...)
 	lines = append(lines,
-		fmt.Sprintf("Write `%s` with these lines?", termio.EscapeControl(path)), indented(image.NodeDockerfile),
+		fmt.Sprintf("Write `%s` with these lines?", termio.EscapeControl(path)), indented(n.dockerfile()),
 		"The file is part of your project: if you commit it, your team gets node in the image too.")
 	accepted, err := ui.Confirm(strings.Join(lines, "\n"), false)
 	n.asked, n.agreed = true, err == nil && accepted
@@ -164,7 +175,7 @@ func (n *nodeAddition) write(checkoutSlug string) error {
 	if !ok {
 		return errors.New("the project Dockerfile changed since the question")
 	}
-	content := []byte(image.NodeDockerfile)
+	content := []byte(n.dockerfile())
 	if err := createFile(path, content); err != nil {
 		return err
 	}
@@ -258,19 +269,20 @@ func warnNodeNeeded(ui termio.Logger, addition *nodeAddition, hooks []transfer.H
 	case missing:
 		lines = append(lines,
 			fmt.Sprintf("If your image lacks it, create %s with these lines and rebuild:", termio.EscapeControl(path)),
-			indented(image.NodeDockerfile))
+			indented(addition.dockerfile()))
 	case errors.Is(statErr, fs.ErrNotExist):
 		lines = append(lines,
 			fmt.Sprintf("This run reads %s, which does not exist, not the checkout root's Dockerfile.",
 				termio.EscapeControl(path)),
-			"If your image lacks it, run agents-sandbox from the checkout root and add these lines to its",
-			".agents-sandbox/Dockerfile, in its final stage and before a non-root USER instruction, and rebuild:",
-			indented(image.NodeBlock))
+			fmt.Sprintf("If your image lacks it, run agents-sandbox from the checkout root and add a `%s` line to its",
+				image.NodeMarker),
+			".agents-sandbox/Dockerfile, in its final stage before the steps that need node, and rebuild:",
+			indented(addition.block()))
 	default:
 		lines = append(lines,
-			fmt.Sprintf("If your image lacks it, add these lines to %s,", termio.EscapeControl(path)),
-			"in its final stage and before a non-root USER instruction, and rebuild:",
-			indented(image.NodeBlock))
+			fmt.Sprintf("If your image lacks it, add a `%s` line to %s,", image.NodeMarker, termio.EscapeControl(path)),
+			"in its final stage before the steps that need node, and rebuild:",
+			indented(addition.block()))
 	}
 	consequence := "Until node is there they do not work"
 	if len(hooks) > 0 {

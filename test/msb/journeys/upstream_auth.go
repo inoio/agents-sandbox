@@ -86,8 +86,7 @@ var upstreamAuths = map[string]upstreamAuth{
 			return []Step{
 				StepAcceptImportSummary("model", "stored as a secret for "+claudeSeedKeyHost),
 				StepExitHarnessSetup(),
-				StepAssertClaudeAsksToApproveTheKey(),
-				StepApproveClaudeKey(),
+				StepAssertEnvKeyTakenWithoutAsking(),
 			}
 		},
 	},
@@ -115,7 +114,8 @@ env_key = "` + upstreamCodexEnvVar + `"
 		hostEnv: map[string]string{upstreamCodexEnvVar: upstreamCodexKey},
 		dialog: func() []Step {
 			return []Step{
-				stepAssertSecretOffer(upstreamCodexEnvVar, upstreamCodexHost, upstreamCodexKey),
+				stepAssertSecretOffer(
+					upstreamCodexEnvVar+" -> "+upstreamCodexHost+" (authorization header only)", upstreamCodexKey),
 				StepAcceptSecretOffer(),
 				StepAcceptImportSummary("model_provider"),
 				// The provider's id is the user's own, so its host is not reviewed
@@ -189,8 +189,10 @@ func StepLetTheSandboxReachPublicHosts() Step {
 
 // StepKeepTheHarnessStateInTheVM ends the provisioning of the harness's startup
 // seeds as `home:` files. The launcher writes those again for every client that
-// attaches, over what the harness recorded there since, such as claude-code's
-// approval of the key. The home volume keeps what the first start was given.
+// attaches, over what the harness recorded there since. The env-key approval is
+// not at stake in those seeds: the launcher pre-approves the placeholder within
+// its own provisioning of claude-code's state file, and it never rewrites an
+// answer claude-code stored there.
 func StepKeepTheHarnessStateInTheVM() Step {
 	return Step{Name: "the harness's state is no longer provisioned from the host", Run: func(c *Context) error {
 		path := filepath.Join(c.Home, isolatedConfigDir, launcherConfigDirName, "config.json")

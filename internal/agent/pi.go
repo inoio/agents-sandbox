@@ -75,8 +75,8 @@ func (piProfile) ProvisionRules() []ProvisionRule {
 func (piProfile) ReadBackPaths() []string {
 	return []string{
 		piAgentDir + "/" + settingsFileName,
-		piAgentDir + "/models.json",
-		piAgentDir + "/mcp.json",
+		piAgentDir + "/" + modelsFileName,
+		piAgentDir + "/" + mcpFileName,
 		piAgentDir + "/" + piLoginFileName,
 	}
 }
@@ -107,19 +107,27 @@ func (piProfile) AttachCommand(_ string, args []string) string {
 }
 
 // piConfigUnit is the config pi reads together from its agent directory, in
-// load order. models.json and mcp.json join the unit when the reviewed
-// transfer policies for them land; auth.json is pi's login store and stays
-// outside the unit on every path.
+// load order. auth.json is pi's login store and stays outside the unit on every
+// path.
 var piConfigUnit = ConfigUnit{
 	Dir:              piAgentDir,
-	Files:            []string{settingsFileName},
+	Files:            []string{settingsFileName, modelsFileName, mcpFileName},
 	Managed:          settingsFileName,
 	ProviderKey:      "providers",
 	CredentialStores: []string{piAgentDir + "/" + piLoginFileName},
 	Retired:          nil,
 }
 
-// ConfigUnit returns the files pi reads together: its settings file.
+// modelsFileName is pi's provider file inside its agent dir and mcpFileName
+// its MCP server file.
+const (
+	modelsFileName = "models.json"
+	mcpFileName    = "mcp.json"
+)
+
+// ConfigUnit returns the files pi reads together: its settings file, its
+// provider file and its MCP server file. The provider and MCP files hold no
+// state pi writes back, so the managed file stays the settings file.
 func (piProfile) ConfigUnit() ConfigUnit { return piConfigUnit }
 
 func (piProfile) VersionCmd() string { return "pi --version" }

@@ -67,7 +67,7 @@ func TestSelectHooksHoldsUnansweredUnsureScriptsOut(t *testing.T) {
 		Agent: "claude-code", Runnable: []transfer.Hook{hook},
 		Unsure: map[transfer.Hook]UnsureSecret{hook: {Line: 2}}, DeclinedUnsure: map[transfer.Hook]bool{},
 	}
-	run := seedRun{hookScripts: scripts}
+	run := seedRun{profile: claudeCodeAgent(t), hookScripts: scripts}
 
 	_, accepted := run.selectHooks(offer, SeedOptions{
 		SelectHooks: func(HookOffer) ([]transfer.Hook, bool) { return nil, false },
@@ -84,7 +84,7 @@ func TestSelectHooksDoesNotApproveAScriptOfANonUnsureHook(t *testing.T) {
 		Agent: "claude-code", Runnable: []transfer.Hook{hook},
 		Unsure: nil, DeclinedUnsure: map[transfer.Hook]bool{},
 	}
-	run := seedRun{hookScripts: scripts}
+	run := seedRun{profile: claudeCodeAgent(t), hookScripts: scripts}
 
 	chosen, accepted := run.selectHooks(offer, SeedOptions{
 		SelectHooks: func(offer HookOffer) ([]transfer.Hook, bool) { return offer.Runnable, true },
@@ -103,7 +103,7 @@ func TestSelectHooksApprovesNoUnsureScriptWhenNotAccepted(t *testing.T) {
 		Unsure:         map[transfer.Hook]UnsureSecret{hook: {Line: 2}},
 		DeclinedUnsure: map[transfer.Hook]bool{hook: true},
 	}
-	run := seedRun{hookScripts: scripts}
+	run := seedRun{profile: claudeCodeAgent(t), hookScripts: scripts}
 
 	_, accepted := run.selectHooks(offer, SeedOptions{
 		SelectHooks: func(HookOffer) ([]transfer.Hook, bool) {
@@ -127,7 +127,7 @@ func TestSelectHooksApprovesEveryChosenUnsureScript(t *testing.T) {
 		},
 		DeclinedUnsure: map[transfer.Hook]bool{},
 	}
-	run := seedRun{hookScripts: scripts}
+	run := seedRun{profile: claudeCodeAgent(t), hookScripts: scripts}
 
 	chosen, accepted := run.selectHooks(offer, SeedOptions{
 		SelectHooks: func(offer HookOffer) ([]transfer.Hook, bool) { return offer.Runnable, true },
@@ -137,6 +137,45 @@ func TestSelectHooksApprovesEveryChosenUnsureScript(t *testing.T) {
 	require.Len(t, chosen.chosen, 2)
 	require.Empty(t, scripts.check(hookcheck.ScriptCall{Path: "one.sh", Interpreter: "sh"}))
 	require.Empty(t, scripts.check(hookcheck.ScriptCall{Path: "two.sh", Interpreter: "sh"}))
+}
+
+func TestUnchosenHooksNamesTheRunnableHooksTheUserDidNotChoose(t *testing.T) {
+	t.Parallel()
+	first := transfer.Hook{Event: "Stop", Command: "echo one"}
+	second := transfer.Hook{Event: "Stop", Command: "echo two"}
+	declined := transfer.Hook{Event: "Stop", Command: "echo three"}
+	offer := HookOffer{
+		Runnable:       []transfer.Hook{first, second, declined},
+		DeclinedUnsure: map[transfer.Hook]bool{declined: true},
+	}
+
+	unchosen := unchosenHooks(offer, []transfer.Hook{first}, true)
+
+	// The chosen hook and the declined one stay out on their own answers; only
+	// the unchosen hook is named here.
+	if diff := cmp.Diff(
+		[]transfer.Hook{{Event: "Stop", Command: "echo two", Reason: notSelectedReason}},
+		unchosen,
+	); diff != "" {
+		t.Errorf("unchosen (-want +got):\n%s", diff)
+	}
+}
+
+func TestUnchosenHooksNamesChosenHooksTooWhenTheOfferIsNotAccepted(t *testing.T) {
+	t.Parallel()
+	first := transfer.Hook{Event: "Stop", Command: "echo one"}
+	second := transfer.Hook{Event: "Stop", Command: "echo two"}
+	offer := HookOffer{Runnable: []transfer.Hook{first, second}}
+
+	unchosen := unchosenHooks(offer, []transfer.Hook{first}, false)
+
+	// Nothing was accepted, so even the chosen hook stays on the host.
+	if diff := cmp.Diff([]transfer.Hook{
+		{Event: "Stop", Command: "echo one", Reason: notSelectedReason},
+		{Event: "Stop", Command: "echo two", Reason: notSelectedReason},
+	}, unchosen); diff != "" {
+		t.Errorf("unchosen (-want +got):\n%s", diff)
+	}
 }
 
 const fallbackHookScript = "#!/bin/sh\n" +
@@ -152,7 +191,7 @@ func TestSelectHooksKeepsADeclinedUnsureScriptOutForEveryReferrer(t *testing.T) 
 		}},
 		DeclinedUnsure: map[transfer.Hook]bool{hook: true},
 	}
-	run := seedRun{hookScripts: scripts}
+	run := seedRun{profile: claudeCodeAgent(t), hookScripts: scripts}
 
 	selected, accepted := run.selectHooks(offer, SeedOptions{
 		SelectHooks: func(HookOffer) ([]transfer.Hook, bool) { return []transfer.Hook{hook}, false },
@@ -177,7 +216,7 @@ func TestSelectHooksReportsADeclinedUnsureScriptAfterAnUnselectedOne(t *testing.
 		},
 		DeclinedUnsure: map[transfer.Hook]bool{declinedHook: true},
 	}
-	run := seedRun{hookScripts: scripts}
+	run := seedRun{profile: claudeCodeAgent(t), hookScripts: scripts}
 
 	selected, accepted := run.selectHooks(offer, SeedOptions{
 		SelectHooks: func(HookOffer) ([]transfer.Hook, bool) { return nil, false },
@@ -203,7 +242,7 @@ func TestSelectHooksReportsTheLeftOutWhenTurningNodeDownEmptiesTheSelection(t *t
 		Unsure:         map[transfer.Hook]UnsureSecret{unsure: {Line: 2}},
 		DeclinedUnsure: map[transfer.Hook]bool{unsure: true},
 	}
-	run := seedRun{hookScripts: scripts}
+	run := seedRun{profile: claudeCodeAgent(t), hookScripts: scripts}
 
 	selected, accepted := run.selectHooks(offer, SeedOptions{
 		// The question kept the declined hook out of the selection, and the

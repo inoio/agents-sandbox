@@ -89,9 +89,10 @@ parse:
 		}
 		repository = workdir
 	}
-	resolved, absoluteErr := filepath.Abs(repository)
+	// filepath.Abs leaves the resolved path empty on error, which Stat rejects below.
+	resolved, _ := filepath.Abs(repository)
 	directoryInfo, statErr := os.Stat(resolved)
-	if repository == "" || absoluteErr != nil || statErr != nil || !directoryInfo.IsDir() {
+	if repository == "" || statErr != nil || !directoryInfo.IsDir() {
 		fmt.Fprintf(stderr, "fetch-base: directory not found: %s\n", repository)
 		return 2
 	}

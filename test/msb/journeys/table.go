@@ -153,8 +153,7 @@ var Exemptions = map[string]map[string]string{
 	),
 	strictPiSeedJourney.Name: exemptionsFor(
 		strictPiSeedJourney,
-		"the strict-pi-seed journey drives pi's settings.json seed; pi's provider and MCP files take their own "+
-			"journeys with their rows (#1461)",
+		"the strict-pi-seed journey drives pi's settings.json, models.json and mcp.json seed (#1461)",
 		nil,
 	),
 	setupInstructionsJourney.Name: exemptionsFor(

@@ -1,11 +1,17 @@
 package image
 
-// NodeBlock is what adds node to a project Dockerfile for hooks that need it. It
-// does nothing where node, npm and npx are there already.
-const NodeBlock = "# node for imported hooks and commands (added by agents-sandbox)\n" +
-	"RUN command -v node >/dev/null && command -v npm >/dev/null && command -v npx >/dev/null || " +
-	"{ apt-get update && " +
-	"apt-get install -y --no-install-recommends nodejs npm && rm -rf /var/lib/apt/lists/*; }\n"
+// NodeMarker is the comment line a project Dockerfile can place in its final
+// stage to have the pinned Node (node, npm, npx, and nodejs) copied into the
+// image there.
+// It follows the docker marker mechanics: exact, final-stage-only spelling, the
+// first line replaces itself with nodeMergeBlock's copy, heredoc bodies are
+// read through, and an earlier-stage marker is reported as ignored. There is no
+// config key to the marker and nothing for it to download, so a build behind a
+// configured CA needs no variant of its own.
+const NodeMarker = "# agents-sandbox:node"
 
-// NodeDockerfile is the project Dockerfile that adds node to the managed base.
-const NodeDockerfile = "FROM " + managedBaseRef + ":latest\n" + NodeBlock
+// NodeDockerfile is the project Dockerfile the launcher offers to create when
+// imported hooks or settings need node: the managed base with the marker.
+const NodeDockerfile = managedFrom + NodeMarker + "\n"
+
+const managedFrom = "FROM " + managedBaseRef + ":latest\n"

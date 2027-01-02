@@ -39,7 +39,9 @@ func Prune(
 	}
 	vmReport, vmErr := PruneSandboxes(ctx, pruneState, opts.DryRun, ui)
 	pruneState = pruneState.keeping(vmReport.LeftInPlace)
-	imgReport, imgErr := PruneImages(ctx, dclient, pruneState, opts.DryRun, ui)
+	imgReport, imgErr := pruneImages(
+		ctx, dclient, pruneState, opts.DryRun, ui, opts.VerboseInUseDockerImages,
+	)
 	storageReport, storageErr := PruneStorage(ctx, pruneState, opts.DryRun, ui)
 	// The state phase runs after the sandbox/image phases so a just-retired
 	// key's state is swept, and never in a dry-run: reclaiming a state file is a

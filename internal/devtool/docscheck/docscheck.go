@@ -256,12 +256,9 @@ func beforeFragment(target string) string {
 }
 
 func extractJekyllTarget(target string) (string, string) {
-	before, after, found := strings.Cut(target, "%}")
+	before, after, _ := strings.Cut(target, "%}")
 	path := strings.TrimPrefix(before, "{% link ")
 	path = strings.TrimSuffix(path, " ")
-	if !found {
-		return path, ""
-	}
 	return path, strings.TrimPrefix(after, "#")
 }
 
@@ -276,21 +273,17 @@ func rootMarkdownFiles(root string) ([]string, error) {
 			files = append(files, entry.Name())
 		}
 	}
-	slices.Sort(files)
 	return files, nil
 }
 
 func docsMarkdownFiles(root string) ([]string, error) {
 	docsDir := filepath.Join(root, "docs")
-	info, err := os.Stat(docsDir)
+	_, err := os.Stat(docsDir)
 	if err != nil {
 		if os.IsNotExist(err) {
 			return nil, nil
 		}
 		return nil, err
-	}
-	if !info.IsDir() {
-		return nil, nil
 	}
 	var files []string
 	err = walkDirectory(docsDir, func(path string, entry fs.DirEntry, walkErr error) error {

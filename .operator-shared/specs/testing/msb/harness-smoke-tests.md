@@ -161,7 +161,7 @@ coverage.
 | `pi` | `0x04` (Ctrl-D) | documented `app.exit`; leaves on the first tap |
 | `oh-my-pi` | `0x04` (Ctrl-D) | documented `app.exit`, inherited from pi, which it forks; readied on its no-model startup warning |
 | `claude-code` | `0x03` (Ctrl-C) | seeded past its first-run onboarding (below), it lands on its prompt; repeated presses leave it — its screen announces "Press Ctrl-C again to exit", and three is what a user found; readied on its startup-splash marker |
-| `codex` | `0x03` (Ctrl-C) | quits on Ctrl-C; its TUI uses the alternate screen, so readiness is the alternate-screen marker |
+| `codex` | `0x04` (Ctrl-D) | Ctrl-C only interrupts a running turn (codex 0.180) and Ctrl-D leaves; its TUI uses the alternate screen, so readiness is the alternate-screen marker |
 | `hermes` | `0x04` (Ctrl-D) | its classic CLI's REPL exits on Ctrl-D; readied on its banner marker and seeded (below) so it starts the REPL instead of its first-run setup guard |
 | `kimi-code` | `0x04` (Ctrl-D) | its TUI renders in the normal buffer; seeded past its workspace-trust dialog it lands at the prompt, and Ctrl-D exits on a second press, which the repeated tap covers; readied on its welcome banner |
 | `grok-build` | `0x03` (Ctrl-C) | quits on Ctrl-C; with no credential it comes up on its device-code sign-in screen, which is its alternate-screen TUI |
@@ -259,10 +259,10 @@ configuration or state. Each run creates one temp root, shared by all subtests, 
 - the root is created under a **short base** — `smokeRootBaseDefault` (`/tmp`) or the `AGENTS_SANDBOX_MSB_ROOT_BASE`
   override — not the host's `TMPDIR`: microsandbox
   derives its sandbox control-socket path from the private home under `XDG_DATA_HOME` (`<root>/data/agents-sandbox/msb`)
-  and rejects a derived path that does not fit a Unix socket's `sun_path` (104 bytes on macOS, the tighter
+  and rejects a derived path that does not fit a Unix socket's `sun_path` (104 bytes on macOS, 108 on Linux; the tighter
   target), so a long `TMPDIR` — macOS's default is ~49 bytes — would fail every harness before its TUI with
   "sandbox runtime socket path is too long"; a created root (fresh or reused) is validated against the budget and
-  rejected when it does not fit, and a fast unit test pins the default and the budget (`msb` appends a fixed 50-byte
+  rejected when it does not fit, and a fast unit test pins the default and the budget (`msb` appends a fixed 52-byte
   suffix and rejects a home above 55 bytes on Linux, microsandbox v0.7.8). The override exists because `/tmp` is a
   RAM-backed tmpfs where systemd mounts it as one, which the 10+ GiB image cache would exhaust or spend the RAM; the
   Makefile points it at the disk-backed `$(MSB_REUSE_ROOT)`;
@@ -402,7 +402,7 @@ exhausts at the largest runner image or spends the RAM — while `/opt` is disk-
 socket budget. The `msb-reuse-root` target creates it as the current user where the parent allows it and otherwise
 prints the `sudo install -d` command. The root may not sit under a
 group- or other-writable ancestor: microsandbox refuses such a storage root as vulnerable to path substitution, so the
-hosted `msb` workflow overrides the default with `$HOME/asb-reuse` (the runner image's `/opt` is group-writable) and
+hosted `msb` workflow overrides the default with `$HOME/asb` (the runner image's `/opt` is group-writable, and `$HOME/asb-reuse/smoke` left no room for the 52-byte suffix under the 104-byte `sun_path` limit) and
 runs under `umask 022`. The default (unset) is a fresh
 root removed after the run; the reused directory is left in place. A reused root is held under an exclusive lock beside it for
 the run's lifetime, so a second run that shares the root waits rather than racing: the run that finishes first

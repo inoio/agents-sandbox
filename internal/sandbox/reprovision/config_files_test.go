@@ -600,6 +600,47 @@ func TestLoadConfigFilesProvisioningDisabledTakesNothingBack(t *testing.T) {
 	}
 }
 
+// TestLoadConfigFilesCarriesTheEnvKeyPreApproval: the launcher's provisioning
+// of ~/.claude.json always carries the env-key pre-approval beside the
+// workspace trust, whatever a claude-code snippet's env table holds — the
+// placeholder is the only value ANTHROPIC_API_KEY takes in the VM and no real
+// key can match it — and it is declared as a whole value that fills a missing
+// key only, so a stored answer is never merged into.
+func TestLoadConfigFilesCarriesTheEnvKeyPreApproval(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	cp := configpaths.Get()
+	a, _ := agent.Lookup("claude-code")
+
+	snippetDir := configpathstest.CreateDir(filepath.Join(cp.ProjectConfigDirAbs(), a.ConfigDirName()))
+	testutil.WriteFile(
+		t,
+		snippetDir,
+		"settings.json",
+		`{"env":{"ANTHROPIC_API_KEY":"${ANTHROPIC_API_KEY}"},"model":"claude-journeys-model"}`,
+	)
+
+	hostHome, vmHome := t.TempDir(), t.TempDir()
+	ui := termiotest.NewTestMock(t)
+	cf, err := LoadConfigFilesForHost(agent.Resolve(a), "", hostHome, vmHome, &ui, false)
+	if err != nil {
+		t.Fatalf("LoadConfigFilesForHost: %v", err)
+	}
+	if len(cf.StateDefaults) != 1 || cf.StateDefaults[0].VMPath != filepath.Join(vmHome, ".claude.json") {
+		t.Fatalf("StateDefaults = %+v, want one default for the VM's .claude.json", cf.StateDefaults)
+	}
+	responses, ok := cf.StateDefaults[0].Keys["customApiKeyResponses"].(agent.IfAbsent)
+	if !ok {
+		t.Fatalf("Keys = %v, want the env-key approval beside the trust", cf.StateDefaults[0].Keys)
+	}
+	approved, _ := map[string]any(responses)["approved"].([]string)
+	if !slices.Equal(approved, []string{"${ANTHROPIC_API_KEY}", "SB_ANTHROPIC_API_KEY"}) {
+		t.Errorf("Keys = %v, approved = %v, want the placeholder", cf.StateDefaults[0].Keys, approved)
+	}
+	if _, ok := cf.StateDefaults[0].Keys["projects"]; !ok {
+		t.Errorf("Keys = %v, want the workspace trust beside the approval", cf.StateDefaults[0].Keys)
+	}
+}
+
 // TestResolveConfigSubjectMaterializesMergerFacts verifies the subject derives
 // the merger's VM config path, snippet pattern and config-file family, and the
 // provisioner's rules, once from the agent, so the builders consume them
