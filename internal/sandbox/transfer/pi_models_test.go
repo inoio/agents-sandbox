@@ -1599,6 +1599,31 @@ func TestPiBuiltinAPIHostsPinTheirFirstAndUnknownIds(t *testing.T) {
 	require.Empty(t, host)
 }
 
+// TestPiBuiltinAPIURLsPinTheirOnlyEntryAndRefuseTheRest pins the pinned URL
+// lookup at both edges: the one entry pi 1.12.0 pins resolves by its id, and
+// an id pi pins no default URL for names none.
+func TestPiBuiltinAPIURLsPinTheirOnlyEntryAndRefuseTheRest(t *testing.T) {
+	t.Parallel()
+	url, pinned := piBuiltinAPIURLOf("openrouter")
+	require.True(t, pinned)
+	require.Equal(t, "https://openrouter.ai/api/v1", url)
+	url, pinned = piBuiltinAPIURLOf("typesafe")
+	require.False(t, pinned)
+	require.Empty(t, url)
+}
+
+// TestPiBuiltinDefaultURLMatchesOnlyAPinnedIdsOwnDefault pins the default URL
+// match: pi 1.12.0's own openrouter URL matches, one trailing slash apart, and
+// an id pi pins no default URL for matches no raw, not even an empty one.
+func TestPiBuiltinDefaultURLMatchesOnlyAPinnedIdsOwnDefault(t *testing.T) {
+	t.Parallel()
+	require.True(t, piBuiltinDefaultURL("openrouter", "https://openrouter.ai/api/v1"))
+	require.True(t, piBuiltinDefaultURL("openrouter", "https://openrouter.ai/api/v1/"))
+	require.False(t, piBuiltinDefaultURL("openrouter", "https://openrouter.ai/api"))
+	require.False(t, piBuiltinDefaultURL("typesafe", "https://openrouter.ai/api/v1"))
+	require.False(t, piBuiltinDefaultURL("typesafe", ""))
+}
+
 // TestPiModelInputsDecisionRefusesAWrongKindElement pins the kind check on a
 // list element the walk hands beside the input member, and a document whose
 // provider declares no models list.

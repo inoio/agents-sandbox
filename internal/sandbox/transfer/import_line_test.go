@@ -764,6 +764,16 @@ func TestLineTextsHideTheCredentialLiteralsBesideAProviderName(t *testing.T) {
 	})
 }
 
+// TestIsProviderNameCredentialKeepsAnEmptyValueWithNoProvider pins the
+// exemption's guard: a possible credential outside any provider entry with an
+// empty value names no provider's name, so the exemption never drops it.
+func TestIsProviderNameCredentialKeepsAnEmptyValueWithNoProvider(t *testing.T) {
+	t.Parallel()
+	//exhaustruct:ignore // only the path and the empty value matter
+	credential := locatedCredential{path: []string{"model"}}
+	require.False(t, isProviderNameCredential(piTransferPolicy(), credential))
+}
+
 func TestLineTextsKeepEveryLocatedCredentialPastAShortOne(t *testing.T) {
 	t.Parallel()
 	texts := &lineTexts{}
