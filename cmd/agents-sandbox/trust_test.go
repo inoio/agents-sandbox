@@ -429,7 +429,7 @@ func groupDirsInEffect() []string {
 
 func groupApprovalRecorded(t *testing.T, groupDir string) bool {
 	t.Helper()
-	_, found, err := projecttrust.LoadGroupApproval(groupDir)
+	_, found, err := projecttrust.LoadGroupApprovals(groupDir, configpaths.Get().WorkspaceRoot())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -492,7 +492,7 @@ func TestGateApprovesGroupLauncherConfigAndReapprovesOnChange(t *testing.T) {
 			recorded, groupDirsInEffect())
 	}
 	firstProjection := mustGroupProjection(t, groupConfig)
-	firstApproval, found, err := projecttrust.LoadGroupApproval(groupConfig)
+	firstApproval, found, err := projecttrust.LoadGroupApprovals(groupConfig, configpaths.Get().WorkspaceRoot())
 	if err != nil || !found {
 		t.Fatalf("load group approval: found %v, err %v", found, err)
 	}
@@ -509,7 +509,7 @@ func TestGateApprovesGroupLauncherConfigAndReapprovesOnChange(t *testing.T) {
 	if err := f.gate(t, cmdRun); !errors.Is(err, projecttrust.ErrGroupApprovalRequired) {
 		t.Fatalf("gate after change without terminal = %v, want ErrGroupApprovalRequired", err)
 	}
-	if approval, _, err := projecttrust.LoadGroupApproval(groupConfig); err != nil {
+	if approval, _, err := projecttrust.LoadGroupApprovals(groupConfig, configpaths.Get().WorkspaceRoot()); err != nil {
 		t.Fatal(err)
 	} else if diff := cmp.Diff(firstApproval, approval); diff != "" {
 		t.Errorf("a refused change altered the recorded approval (-want +got):\n%s", diff)
@@ -527,7 +527,7 @@ func TestGateApprovesGroupLauncherConfigAndReapprovesOnChange(t *testing.T) {
 	if !prompted {
 		t.Error("re-approval did not prompt")
 	}
-	newApproval, found, err := projecttrust.LoadGroupApproval(groupConfig)
+	newApproval, found, err := projecttrust.LoadGroupApprovals(groupConfig, configpaths.Get().WorkspaceRoot())
 	if err != nil || !found {
 		t.Fatalf("load new group approval: found %v, err %v", found, err)
 	}
@@ -566,7 +566,7 @@ func TestGateApprovesGroupAgentConfigAndReapprovesOnChange(t *testing.T) {
 			recorded, groupDirsInEffect())
 	}
 	firstProjection := mustGroupProjection(t, groupConfig)
-	firstApproval, found, err := projecttrust.LoadGroupApproval(groupConfig)
+	firstApproval, found, err := projecttrust.LoadGroupApprovals(groupConfig, configpaths.Get().WorkspaceRoot())
 	if err != nil || !found {
 		t.Fatalf("load group approval: found %v, err %v", found, err)
 	}
@@ -583,7 +583,7 @@ func TestGateApprovesGroupAgentConfigAndReapprovesOnChange(t *testing.T) {
 	if err := f.gate(t, cmdRun); !errors.Is(err, projecttrust.ErrGroupApprovalRequired) {
 		t.Fatalf("gate after agent config change without terminal = %v, want ErrGroupApprovalRequired", err)
 	}
-	if approval, _, err := projecttrust.LoadGroupApproval(groupConfig); err != nil {
+	if approval, _, err := projecttrust.LoadGroupApprovals(groupConfig, configpaths.Get().WorkspaceRoot()); err != nil {
 		t.Fatal(err)
 	} else if diff := cmp.Diff(firstApproval, approval); diff != "" {
 		t.Errorf("a refused change altered the recorded approval (-want +got):\n%s", diff)
@@ -601,7 +601,7 @@ func TestGateApprovesGroupAgentConfigAndReapprovesOnChange(t *testing.T) {
 	if !prompted {
 		t.Error("re-approval did not prompt")
 	}
-	newApproval, found, err := projecttrust.LoadGroupApproval(groupConfig)
+	newApproval, found, err := projecttrust.LoadGroupApprovals(groupConfig, configpaths.Get().WorkspaceRoot())
 	if err != nil || !found {
 		t.Fatalf("load new group approval: found %v, err %v", found, err)
 	}
@@ -1022,7 +1022,9 @@ func TestGateWarnsOtherCommandsAndGuardsApprovedGroupReads(t *testing.T) {
 
 	f2, groupConfig2 := newGroupGateFixture(t)
 	approveProjectConfig(t)
-	if err := projecttrust.RecordGroupApproval(groupConfig2, mustGroupProjection(t, groupConfig2)); err != nil {
+	if err := projecttrust.RecordGroupApprovals(
+		groupConfig2, configpaths.Get().WorkspaceRoot(), mustGroupProjection(t, groupConfig2),
+	); err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(projectguard.Install(nil, nil))
