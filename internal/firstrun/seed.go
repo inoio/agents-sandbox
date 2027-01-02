@@ -83,22 +83,8 @@ func SeedFromHost(f Facts, paths configpaths.ConfigPaths, hostHome string, opts 
 // seedFromHost is SeedFromHost's import itself; the exported entry appends
 // claude-code's state-file note while the import reports no error.
 func seedFromHost(f Facts, paths configpaths.ConfigPaths, hostHome string, opts SeedOptions) (SeedResult, error) {
-	if f.Slug == "" {
-		return SeedResult{}, errors.New("firstrun: seed needs a repo slug for the per-slug scope")
-	}
-	profile, ok := agent.Lookup(f.Agent)
-	if !ok {
-		return SeedResult{}, fmt.Errorf("firstrun: unknown agent %q", f.Agent)
-	}
-	dirNames, err := agent.ConfigDirNames(profile)
+	profile, dirNames, targetScope, err := resolveSeedTarget(f, paths)
 	if err != nil {
-		return SeedResult{}, fmt.Errorf("firstrun: agent %s config dir names: %w", f.Agent, err)
-	}
-	targetScope := configpaths.ConfigScope{
-		Kind: configpaths.ScopePerSlugUser,
-		Dir:  paths.UserSlugConfigDir(f.Slug),
-	}
-	if err = symlinkedDestination(profile, targetScope); err != nil {
 		return SeedResult{}, err
 	}
 	targetDir := targetScope.AgentConfigDir(dirNames[0])
@@ -192,6 +178,35 @@ func seedFromHost(f Facts, paths configpaths.ConfigPaths, hostHome string, opts 
 	run.addCodexHooks(&result, codexHooks)
 	skips.unconfirmedWrites = append(skips.unconfirmedWrites, codexHooks.unconfirmed...)
 	return result, skips.err()
+}
+
+// resolveSeedTarget validates the slug and agent and resolves the per-slug
+// user scope directory the seed writes into, refusing a symlinked destination.
+func resolveSeedTarget(
+	f Facts, paths configpaths.ConfigPaths,
+) (agent.Agent, []string, configpaths.ConfigScope, error) {
+	if f.Slug == "" {
+		return nil, nil, configpaths.ConfigScope{},
+			errors.New("firstrun: seed needs a repo slug for the per-slug scope")
+	}
+	profile, ok := agent.Lookup(f.Agent)
+	if !ok {
+		return nil, nil, configpaths.ConfigScope{},
+			fmt.Errorf("firstrun: unknown agent %q", f.Agent)
+	}
+	dirNames, err := agent.ConfigDirNames(profile)
+	if err != nil {
+		return nil, nil, configpaths.ConfigScope{},
+			fmt.Errorf("firstrun: agent %s config dir names: %w", f.Agent, err)
+	}
+	targetScope := configpaths.ConfigScope{
+		Kind: configpaths.ScopePerSlugUser,
+		Dir:  paths.UserSlugConfigDir(f.Slug),
+	}
+	if err = symlinkedDestination(profile, targetScope); err != nil {
+		return nil, nil, configpaths.ConfigScope{}, err
+	}
+	return profile, dirNames, targetScope, nil
 }
 
 // withClaudeMCPMembersForSeed adds claude-code's host state file to the seed's
