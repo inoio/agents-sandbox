@@ -772,6 +772,134 @@ func TestConfigAgentMarksMissingConfigDirs(t *testing.T) {
 			t.Errorf("expected line %q, got:\n%s", line, strings.Join(ui.OutCalls, "\n"))
 		}
 	}
+	for _, line := range ui.OutCalls {
+		if strings.HasPrefix(line, "  group:") {
+			t.Errorf("no-group output must not label a dir group: %q", line)
+		}
+	}
+}
+
+func TestConfigAgentShowsGroupAndUserDirs(t *testing.T) {
+	outerConfigDir, innerConfigDir := configPathsGroupFixture(t)
+	cp := configpaths.Get()
+	slug := git.MustRepoSlug()
+	genericDir := configpathstest.CreateDir(filepath.Join(cp.UserConfigDir(), "opencode2"))
+	outerDir := configpathstest.CreateDir(filepath.Join(outerConfigDir, "opencode2"))
+	innerDir := configpathstest.CreateDir(filepath.Join(innerConfigDir, "opencode2"))
+	perSlugDir := configpathstest.CreateDir(filepath.Join(cp.UserSlugConfigDir(slug), "opencode2"))
+	projectDir := configpathstest.CreateDir(filepath.Join(cp.ProjectConfigDirAbs(), "opencode2"))
+	testutil.WriteFile(t, outerDir, "opencode-model.json", `{"model":"group-model"}`)
+	approveGroupConfigs(t)
+	ui := &termiotest.Mock{}
+
+	if err := execute([]string{cmdConfig, cmdAgent, "opencode2"}, ui); err != nil {
+		t.Fatalf("config agent opencode2: %v", err)
+	}
+
+	want := []string{
+		fmt.Sprintf("  user: %q", genericDir),
+		fmt.Sprintf("  group: %q", outerDir),
+		fmt.Sprintf("  group: %q", innerDir),
+		fmt.Sprintf("  user: %q", perSlugDir),
+		fmt.Sprintf("  project: %q", projectDir),
+	}
+	cursor := 0
+	for _, line := range want {
+		offset := slices.Index(ui.OutCalls[cursor:], line)
+		if offset < 0 {
+			t.Fatalf("stdout missing %q in order; got:\n%s", line, strings.Join(ui.OutCalls, "\n"))
+		}
+		cursor += offset + 1
+	}
+	if joined := strings.Join(ui.OutCalls, "\n"); !strings.Contains(joined, `"model": "group-model"`) {
+		t.Errorf("expected the group snippet merged, got:\n%s", joined)
+	}
+}
+
+func TestConfigDirLabelDefaultsToUser(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		kinds []configpaths.ScopeKind
+		index int
+		want  string
+	}{
+		{name: "no kinds", index: 0, want: "user"},
+		{name: "short kinds", kinds: []configpaths.ScopeKind{configpaths.ScopeGroup}, index: 1, want: "user"},
+		{name: "generic user", kinds: []configpaths.ScopeKind{configpaths.ScopeGenericUser}, index: 0, want: "user"},
+		{name: "group", kinds: []configpaths.ScopeKind{configpaths.ScopeGroup}, index: 0, want: "group"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := configDirLabel(tc.kinds, tc.index); got != tc.want {
+				t.Errorf("configDirLabel = %q, want %q", got, tc.want)
+			}
+		})
+	}
+}
+
+func TestConfigAgentOmitsUnapprovedGroup(t *testing.T) {
+	_, groupConfig := newGroupGateFixture(t)
+	agentDir := configpathstest.CreateDir(filepath.Join(groupConfig, "opencode2"))
+	testutil.WriteFile(t, agentDir, "opencode-model.json", `{"model":"group-model"}`)
+	ui := &termiotest.Mock{}
+
+	if err := execute([]string{cmdConfig, cmdAgent}, ui); err != nil {
+		t.Fatalf("config agent: %v", err)
+	}
+
+	for _, line := range ui.OutCalls {
+		if strings.HasPrefix(line, "  group:") {
+			t.Errorf("unapproved group dir must not be listed: %q", line)
+		}
+	}
+	warnings := strings.Join(ui.WarnCalls, "\n")
+	if !strings.Contains(warnings, groupConfig) || !strings.Contains(warnings, "not approved yet") {
+		t.Errorf("WarnCalls = %q, want the unapproved group named", ui.WarnCalls)
+	}
+}
+
+func TestConfigProvisionMaterializesApprovedGroupAgentConfig(t *testing.T) {
+	outerConfigDir, _ := configPathsGroupFixture(t)
+	outerDir := configpathstest.CreateDir(filepath.Join(outerConfigDir, "opencode2"))
+	testutil.WriteFile(t, outerDir, "opencode-model.json", `{"model":"group-model"}`)
+	approveGroupConfigs(t)
+	target := t.TempDir()
+	ui := &termiotest.Mock{}
+
+	if err := execute([]string{cmdConfig, cmdProvision, "--" + flagTarget, target, "opencode2"}, ui); err != nil {
+		t.Fatalf("config provision: %v", err)
+	}
+
+	got, err := os.ReadFile(filepath.Join(target, ".config", "opencode", "opencode.jsonc"))
+	if err != nil {
+		t.Fatalf("read materialized merged config: %v", err)
+	}
+	if !strings.Contains(string(got), "group-model") {
+		t.Errorf("materialized config = %q, want the group value", got)
+	}
+}
+
+func TestConfigProvisionOmitsUnapprovedGroupAgentConfig(t *testing.T) {
+	outerConfigDir, _ := configPathsGroupFixture(t)
+	outerDir := configpathstest.CreateDir(filepath.Join(outerConfigDir, "opencode2"))
+	testutil.WriteFile(t, outerDir, "opencode-model.json", `{"model":"group-model"}`)
+	target := t.TempDir()
+	ui := &termiotest.Mock{}
+
+	if err := execute([]string{cmdConfig, cmdProvision, "--" + flagTarget, target, "opencode2"}, ui); err != nil {
+		t.Fatalf("config provision: %v", err)
+	}
+
+	got, err := os.ReadFile(filepath.Join(target, ".config", "opencode", "opencode.jsonc"))
+	if err != nil && !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("read materialized merged config: %v", err)
+	}
+	if strings.Contains(string(got), "group-model") {
+		t.Errorf("materialized config = %q, must omit the unapproved group value", got)
+	}
+	warnings := strings.Join(ui.WarnCalls, "\n")
+	if !strings.Contains(warnings, outerConfigDir) || !strings.Contains(warnings, "not approved yet") {
+		t.Errorf("WarnCalls = %q, want the unapproved group named", ui.WarnCalls)
+	}
 }
 
 func TestConfigAgentDoesNotMarkExistingConfigDir(t *testing.T) {

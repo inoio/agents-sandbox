@@ -1,6 +1,8 @@
 package projecttrust
 
 import (
+	"crypto/sha256"
+	"fmt"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -9,6 +11,7 @@ import (
 
 	"github.com/stretchr/testify/require"
 
+	"github.com/inoio/agents-sandbox/internal/agent"
 	"github.com/inoio/agents-sandbox/internal/configpaths"
 	"github.com/inoio/agents-sandbox/internal/configpaths/configpathstest"
 	"github.com/inoio/agents-sandbox/internal/configread"
@@ -43,19 +46,37 @@ func TestComputeGroupProjectsOnlyConsumedInputs(t *testing.T) {
 		"config.yaml",
 		"memory: 8G\nhome:\n  .profile: {source: dotfiles/profile, hook: startup}\n",
 	)
-	require.NoError(t, os.MkdirAll(filepath.Join(groupDir, "opencode2"), 0o750))
+	writeGroupFile(t, filepath.Join(groupDir, "opencode2"), "opencode-model.json", `{"model":"x"}`+"\n")
+	writeGroupFile(t, filepath.Join(groupDir, "opencode"), "tui.json", `{"theme":"dark"}`+"\n")
+	writeGroupFile(t, groupDir, "notes.txt", "unrelated\n")
 
 	projection, err := ComputeGroup(groupDir)
 	require.NoError(t, err)
 	require.NotEmpty(t, projection.Inputs)
 	for _, input := range projection.Inputs {
-		require.Contains(t, []InputKind{KindLauncherConfig, KindEnv, KindSecrets}, input.Kind)
+		require.Contains(t, []InputKind{KindLauncherConfig, KindEnv, KindSecrets, KindFile}, input.Kind)
 		if input.Kind == KindLauncherConfig {
 			require.Equal(t, filepath.Join(groupDir, "config.yaml"), input.Path)
 			require.Contains(t, input.Entries, `memory: "8G"`)
 			require.Contains(t, input.Entries, `home..profile.source: "dotfiles/profile"`)
 			require.Contains(t, input.Entries, `home..profile.hook: "startup"`)
 		}
+	}
+	for _, agentFile := range []struct {
+		rel     string
+		content string
+	}{
+		{"opencode2/opencode-model.json", `{"model":"x"}` + "\n"},
+		{"opencode/tui.json", `{"theme":"dark"}` + "\n"},
+	} {
+		path := filepath.Join(groupDir, filepath.FromSlash(agentFile.rel))
+		input := inputAt(t, projection, path, KindFile)
+		require.Equal(t, []string{strings.TrimSuffix(agentFile.content, "\n")}, input.Entries)
+		require.Equal(
+			t,
+			fmt.Sprintf("sha256:%x", sha256.Sum256([]byte(agentFile.content))),
+			input.Digest,
+		)
 	}
 	var lines []string
 	for _, input := range projection.Inputs {
@@ -68,6 +89,186 @@ func TestComputeGroupProjectsOnlyConsumedInputs(t *testing.T) {
 	require.NotContains(t, rendered, "super-secret-value")
 	require.NotContains(t, rendered, "legacy-secret")
 	require.NotContains(t, rendered, "FROM scratch")
+	require.NotContains(t, rendered, "unrelated")
+	require.False(t, hasInput(projection, filepath.Join(groupDir, "notes.txt")))
+	require.False(t, hasInput(projection, filepath.Join(groupDir, configpaths.DockerFileName)))
+}
+
+func TestComputeGroupAgentConfigTreeChangesRequireApproval(t *testing.T) {
+	for _, tc := range []struct {
+		name         string
+		mutate       func(t *testing.T, groupDir string)
+		wantApproved bool
+	}{
+		{
+			name:         "unchanged",
+			mutate:       func(*testing.T, string) {},
+			wantApproved: true,
+		},
+		{
+			name: "changed content",
+			mutate: func(t *testing.T, groupDir string) {
+				writeGroupFile(
+					t,
+					filepath.Join(groupDir, "opencode2"),
+					"opencode-model.json",
+					`{"model":"other"}`+"\n",
+				)
+			},
+		},
+		{
+			name: "added file",
+			mutate: func(t *testing.T, groupDir string) {
+				writeGroupFile(t, filepath.Join(groupDir, "opencode2"), "extra.json", `{}`+"\n")
+			},
+		},
+		{
+			name: "removed file",
+			mutate: func(t *testing.T, groupDir string) {
+				require.NoError(
+					t,
+					os.Remove(filepath.Join(groupDir, "opencode2", "opencode-model.json")),
+				)
+			},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			groupDir := filepath.Join(t.TempDir(), configpaths.ProjectConfigDir)
+			writeGroupFile(t, groupDir, configpaths.EnvFileName, "GROUP=1\n")
+			writeGroupFile(
+				t,
+				filepath.Join(groupDir, "opencode2"),
+				"opencode-model.json",
+				`{"model":"x"}`+"\n",
+			)
+			initial, err := ComputeGroup(groupDir)
+			require.NoError(t, err)
+			approval := toApproval(initial)
+			require.True(t, Evaluate(initial, approval).Approved)
+
+			tc.mutate(t, groupDir)
+			current, err := ComputeGroup(groupDir)
+			require.NoError(t, err)
+			require.Equal(t, tc.wantApproved, Evaluate(current, approval).Approved)
+		})
+	}
+}
+
+func TestComputeGroupProjectsMalformedAgentConfigAsContent(t *testing.T) {
+	groupDir := filepath.Join(t.TempDir(), configpaths.ProjectConfigDir)
+	content := "{not valid json\n"
+	writeGroupFile(t, filepath.Join(groupDir, "opencode2"), "opencode-model.json", content)
+
+	projection, err := ComputeGroup(groupDir)
+	require.NoError(t, err)
+	input := inputAt(t, projection, filepath.Join(groupDir, "opencode2", "opencode-model.json"), KindFile)
+	require.Equal(t, []string{"{not valid json"}, input.Entries)
+	require.Equal(t, fmt.Sprintf("sha256:%x", sha256.Sum256([]byte(content))), input.Digest)
+}
+
+// TestComputeGroupResolvesARootAgentConfigSymlink pins that a symlinked agent
+// config dir at the group root is followed like the readers follow it, so its
+// files are projected under the group path.
+func TestComputeGroupResolvesARootAgentConfigSymlink(t *testing.T) {
+	groupDir := filepath.Join(t.TempDir(), configpaths.ProjectConfigDir)
+	agentDir := filepath.Join(groupDir, "opencode2")
+	shared := filepath.Join(t.TempDir(), "shared-opencode2")
+	writeGroupFile(t, shared, "opencode-model.json", `{"model":"x"}`+"\n")
+	require.NoError(t, os.MkdirAll(groupDir, 0o750))
+	require.NoError(t, os.Symlink(shared, agentDir))
+
+	projection, err := ComputeGroup(groupDir)
+	require.NoError(t, err)
+	linked := inputAt(t, projection, filepath.Join(agentDir, "opencode-model.json"), KindFile)
+	require.Equal(t, []string{`{"model":"x"}`}, linked.Entries)
+	require.False(t, hasInput(projection, filepath.Join(shared, "opencode-model.json")))
+}
+
+// TestComputeGroupRootSymlinkToNonDirectory pins the root-link fallback: a link
+// to a regular file stays as spelled and projects that file, while a link loop
+// fails to read like any other unreadable input.
+func TestComputeGroupRootSymlinkToNonDirectory(t *testing.T) {
+	t.Run("file", func(t *testing.T) {
+		groupDir := filepath.Join(t.TempDir(), configpaths.ProjectConfigDir)
+		agentDir := filepath.Join(groupDir, "opencode2")
+		target := filepath.Join(t.TempDir(), "not-a-dir")
+		writeGroupFile(t, filepath.Dir(target), filepath.Base(target), `{"model":"x"}`+"\n")
+		require.NoError(t, os.MkdirAll(groupDir, 0o750))
+		require.NoError(t, os.Symlink(target, agentDir))
+
+		projection, err := ComputeGroup(groupDir)
+		require.NoError(t, err)
+		input := inputAt(t, projection, agentDir, KindFile)
+		require.Equal(t, []string{`{"model":"x"}`}, input.Entries)
+	})
+
+	t.Run("loop", func(t *testing.T) {
+		groupDir := filepath.Join(t.TempDir(), configpaths.ProjectConfigDir)
+		require.NoError(t, os.MkdirAll(groupDir, 0o750))
+		require.NoError(t, os.Symlink("opencode2", filepath.Join(groupDir, "opencode2")))
+
+		_, err := ComputeGroup(groupDir)
+		require.Error(t, err)
+	})
+}
+
+// TestComputeGroupSkipsDirectorySymlinksInAgentConfigTree pins that a
+// directory symlink inside a group agent config tree is skipped like the
+// provisioning readers skip it, while a regular-file symlink stays approved by
+// its target's content and a dangling symlink is ignored as absent.
+func TestComputeGroupSkipsDirectorySymlinksInAgentConfigTree(t *testing.T) {
+	groupDir := filepath.Join(t.TempDir(), configpaths.ProjectConfigDir)
+	agentDir := filepath.Join(groupDir, "opencode2")
+	shared := filepath.Join(t.TempDir(), "shared-skills")
+	writeGroupFile(t, shared, "skill.md", "shared skill\n")
+	writeGroupFile(t, agentDir, "opencode-model.json", `{"model":"x"}`+"\n")
+	require.NoError(t, os.Symlink(shared, filepath.Join(agentDir, "skills")))
+	link := filepath.Join(agentDir, "model-link.json")
+	require.NoError(t, os.Symlink(filepath.Join(agentDir, "opencode-model.json"), link))
+	dangling := filepath.Join(agentDir, "dangling.json")
+	require.NoError(t, os.Symlink(filepath.Join(agentDir, "missing.json"), dangling))
+
+	projection, err := ComputeGroup(groupDir)
+	require.NoError(t, err)
+	require.False(t, hasInput(projection, filepath.Join(agentDir, "skills")))
+	require.False(t, hasInput(projection, filepath.Join(agentDir, "skills", "skill.md")))
+	require.True(t, hasInput(projection, filepath.Join(agentDir, "opencode-model.json")))
+	require.False(t, hasInput(projection, dangling))
+	linked := inputAt(t, projection, link, KindFile)
+	require.Equal(t, []string{`{"model":"x"}`}, linked.Entries)
+}
+
+// TestComputeGroupRejectsUnreadableAgentConfigFile pins that an unreadable
+// file under a group agent config tree fails ComputeGroup rather than being
+// skipped as an absent input.
+func TestComputeGroupRejectsUnreadableAgentConfigFile(t *testing.T) {
+	t.Run("non-regular file", func(t *testing.T) {
+		groupDir := filepath.Join(t.TempDir(), configpaths.ProjectConfigDir)
+		agentDir := filepath.Join(groupDir, "opencode2")
+		require.NoError(t, os.MkdirAll(agentDir, 0o750))
+		link := filepath.Join(agentDir, "opencode-model.json")
+		require.NoError(t, os.Symlink("/dev/zero", link))
+
+		_, err := ComputeGroup(groupDir)
+		require.Error(t, err)
+		require.ErrorIs(t, err, errNotRegularFile)
+	})
+
+	t.Run("unreadable file", func(t *testing.T) {
+		if os.Geteuid() == 0 {
+			t.Skip("root can read a file without read permission")
+		}
+		groupDir := filepath.Join(t.TempDir(), configpaths.ProjectConfigDir)
+		agentDir := filepath.Join(groupDir, "opencode2")
+		path := filepath.Join(agentDir, "opencode-model.json")
+		writeGroupFile(t, agentDir, "opencode-model.json", `{"model":"x"}`+"\n")
+		require.NoError(t, os.Chmod(path, 0o000))
+		t.Cleanup(func() { _ = os.Chmod(path, 0o600) })
+
+		_, err := ComputeGroup(groupDir)
+		require.Error(t, err)
+		require.ErrorIs(t, err, fs.ErrPermission)
+	})
 }
 
 // TestGroupSettingEntriesSortsRawKeysAheadOfResolvedValues pins that the raw-key
@@ -557,8 +758,26 @@ func TestComputeGroupKeepsMissingAndNonRegularInputsAbsent(t *testing.T) {
 	require.NotErrorIs(t, err, fs.ErrNotExist)
 }
 
+// TestGroupGuardLayerEmptyGroupDirHasNoRoots pins that an empty group dir
+// yields the supplied projection without relative roots that would resolve
+// against the process working directory.
+func TestGroupGuardLayerEmptyGroupDirHasNoRoots(t *testing.T) {
+	groupDir := filepath.Join(t.TempDir(), configpaths.ProjectConfigDir)
+	writeGroupFile(t, groupDir, configpaths.EnvFileName, "GROUP=1\n")
+	projection, err := ComputeGroup(groupDir)
+	require.NoError(t, err)
+	require.NotEmpty(t, projection.Inputs)
+
+	layer := GroupGuardLayer("", projection)
+	require.Equal(t, projection, layer.Projection)
+	require.Empty(t, layer.Roots)
+	require.Empty(t, layer.ExactFileRoots)
+	require.Empty(t, layer.GroupLocations)
+}
+
 // TestGroupGuardLayerIncludesEnvAndSecretFilesInExactFileRoots pins that the
-// guard layer exact-file scopes every group input beside the config candidates.
+// guard layer exact-file scopes every group input beside the config candidates
+// and roots every registered agent config dir under the spelled group dir.
 func TestGroupGuardLayerIncludesEnvAndSecretFilesInExactFileRoots(t *testing.T) {
 	groupDir := filepath.Join(t.TempDir(), configpaths.ProjectConfigDir)
 	require.NoError(t, os.MkdirAll(groupDir, 0o750))
@@ -569,9 +788,14 @@ func TestGroupGuardLayerIncludesEnvAndSecretFilesInExactFileRoots(t *testing.T) 
 		scope.EnvSecretFile(),
 		scope.EnvSecretYAMLFile(),
 	)
+	var wantRoots []string
+	for _, name := range agent.RegisteredConfigDirNames() {
+		wantRoots = append(wantRoots, scope.AgentConfigDir(name))
+	}
 
 	layer := GroupGuardLayer(groupDir, Projection{})
 	require.Equal(t, want, layer.ExactFileRoots)
+	require.Equal(t, wantRoots, layer.Roots)
 }
 
 // TestGroupGuardLayerCapturesAnIdentityWhenTheProjectionHasNone pins the

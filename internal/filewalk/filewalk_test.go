@@ -178,6 +178,85 @@ func TestWalkSkipsUnreadableEntry(t *testing.T) {
 	}
 }
 
+// TestWalkSkipsNestedDirectorySymlinkBeforeGuardedRead pins that a nested
+// directory symlink is skipped before the guarded read, so it records no
+// violation when the projection omitted it.
+func TestWalkSkipsNestedDirectorySymlinkBeforeGuardedRead(t *testing.T) {
+	root := t.TempDir()
+	writeFile(t, filepath.Join(root, "keep.txt"), "keep")
+	shared := t.TempDir()
+	writeFile(t, filepath.Join(shared, "skill.md"), "shared skill")
+	if err := os.Symlink(shared, filepath.Join(root, "skills")); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(projectguard.Install([]string{root}, map[string]projectguard.Approval{
+		filepath.Join(root, "keep.txt"): projectguard.ApprovalOf([]byte("keep")),
+	}))
+
+	got := collectRels(t, root, func(string, bool) bool { return true })
+	if diff := cmp.Diff([]string{"keep.txt"}, got, cmpopts.EquateEmpty()); diff != "" {
+		t.Errorf("visited %v, want [keep.txt] (-want +got):\n%s", got, diff)
+	}
+	if err := projectguard.Violation(); err != nil {
+		t.Errorf("Violation() = %v, want nil", err)
+	}
+}
+
+// TestWalkIgnoresARootSymlinkThatIsNotADirectory pins that a root link to a
+// file or a missing target visits nothing instead of walking the link itself.
+func TestWalkIgnoresARootSymlinkThatIsNotADirectory(t *testing.T) {
+	file := filepath.Join(t.TempDir(), "file")
+	writeFile(t, file, "content")
+	fileLink := filepath.Join(t.TempDir(), "opencode2")
+	if err := os.Symlink(file, fileLink); err != nil {
+		t.Fatal(err)
+	}
+	danglingLink := filepath.Join(t.TempDir(), "opencode2")
+	if err := os.Symlink(filepath.Join(t.TempDir(), "missing"), danglingLink); err != nil {
+		t.Fatal(err)
+	}
+	for name, root := range map[string]string{"file": fileLink, "dangling": danglingLink} {
+		t.Run(name, func(t *testing.T) {
+			var visited int
+			if err := Walk(root, func(string, bool) bool { return true }, func(Entry) error {
+				visited++
+				return nil
+			}); err != nil {
+				t.Fatalf("Walk() error = %v", err)
+			}
+			if visited != 0 {
+				t.Errorf("visited %d entries, want 0", visited)
+			}
+		})
+	}
+}
+
+// TestWalkFollowsARootDirectorySymlink pins that a symlinked root directory is
+// traversed while entries keep the spelled root path the readers name.
+func TestWalkFollowsARootDirectorySymlink(t *testing.T) {
+	shared := t.TempDir()
+	writeFile(t, filepath.Join(shared, "plugin.ts"), "plugin")
+	root := filepath.Join(t.TempDir(), "opencode2")
+	if err := os.Symlink(shared, root); err != nil {
+		t.Fatal(err)
+	}
+
+	var entries []Entry
+	if err := Walk(root, func(string, bool) bool { return true }, func(entry Entry) error {
+		entries = append(entries, entry)
+		return nil
+	}); err != nil {
+		t.Fatalf("Walk() error = %v", err)
+	}
+	if len(entries) != 1 {
+		t.Fatalf("visited %d entries, want 1: %+v", len(entries), entries)
+	}
+	wantPath := filepath.Join(root, "plugin.ts")
+	if entries[0].Path != wantPath || entries[0].Rel != "plugin.ts" || string(entries[0].Data) != "plugin" {
+		t.Errorf("entry = %+v, want path %q rel plugin.ts", entries[0], wantPath)
+	}
+}
+
 func TestWalkCallsFilterOnceForADirectoryThatVanishes(t *testing.T) {
 	root := t.TempDir()
 	sub := filepath.Join(root, "sub")

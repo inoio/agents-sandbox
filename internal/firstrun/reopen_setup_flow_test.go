@@ -545,6 +545,38 @@ func TestReopenSetupUsesTheCurrentConfigConflict(t *testing.T) {
 	require.NoError(t, facts.seedConflict)
 }
 
+// TestReopenSetupRefusesInstructionsThatDisplaceAnActiveGroupLegacyConfig pins
+// that an instruction-only host import sees an approved group's legacy config
+// namespace and refuses to create the per-slug primary directory that would
+// switch all scopes away from it.
+func TestReopenSetupRefusesInstructionsThatDisplaceAnActiveGroupLegacyConfig(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	base := configpaths.Get()
+	home, err := base.UserHomeDir()
+	require.NoError(t, err)
+	groupConfig := filepath.Join(home, "group", configpaths.ProjectConfigDir)
+	projectRoot := filepath.Join(home, "group", "proj")
+	legacy := filepath.Join(groupConfig, "opencode")
+	require.NoError(t, os.MkdirAll(legacy, 0o750))
+	require.NoError(t, os.MkdirAll(projectRoot, 0o750))
+	paths := groupHookPaths{ConfigPaths: base, root: projectRoot}
+	hostHome := t.TempDir()
+	writeHostFile(t, hostHome, ".config/opencode/AGENTS.md", "Host instructions\n")
+	const slug = "widget-abc"
+
+	facts, err := BuildFacts("opencode2", slug, hostHome, Gates{Learn: true, StrictTransfer: true}, paths)
+	require.NoError(t, err)
+	require.Empty(t, facts.HostFiles)
+	facts.ReopenSetup(paths, hostHome, false)
+	require.ErrorContains(t, facts.instructionConflict, "would displace the active legacy config directory")
+	require.ErrorContains(t, facts.instructionConflict, legacy)
+
+	result, err := SeedFromHost(facts, paths, hostHome, SeedOptions{})
+	require.ErrorContains(t, err, "would displace the active legacy config directory")
+	require.Zero(t, result.InstructionFiles)
+	require.NoDirExists(t, filepath.Join(paths.UserSlugConfigDir(slug), "opencode2"))
+}
+
 func TestReopenSetupChecksExistingConfigUnderTheSeedLock(t *testing.T) {
 	configpathstest.WithMockConfigPaths(t)
 	paths := configpaths.Get()

@@ -91,8 +91,8 @@ not read, so it cannot stop a run.
 ## Shared project groups
 
 A directory strictly inside your home that contains a `.agents-sandbox/` directory is a **project group**. Projects
-under that directory inherit the group's `env`, `env.secret`, and `env.secret.yaml` (and its launcher config file; see
-[launcher.md]({% link configuration/launcher.md %}#shared-project-groups)):
+under that directory inherit the group's `env`, `env.secret`, and `env.secret.yaml` (and its launcher config file and
+agent config directories; see [launcher.md]({% link configuration/launcher.md %}#shared-project-groups)):
 
 ```text
 ~/projects/
@@ -126,8 +126,9 @@ Group rules:
   again. Without a terminal an applying command refuses, `--dry-run` reports the change and leaves the group out, and
   other commands warn and ignore it. An unapproved project config layer is left out while an approved group scope
   stays.
-- Project groups are currently read for the launcher config file, `env`, `env.secret`, and `env.secret.yaml`; group
-  agent config and group `home:` content are not read yet.
+- Project groups are currently read for the launcher config file, `env`, `env.secret`, `env.secret.yaml`, and the
+  agent config directories (`<group>/.agents-sandbox/<agent>/`, approved per group like the launcher config);
+  group `home:` content is not read yet.
 
 ## Precedence
 

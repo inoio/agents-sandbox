@@ -36,7 +36,7 @@ func (f Facts) checkSetupInstructions(paths configpaths.ConfigPaths) error {
 	if !found {
 		return fmt.Errorf("firstrun: unknown agent %q", f.Agent)
 	}
-	return setupInstructionConflict(profile, configpaths.ConfigScopes(paths, f.Slug))
+	return setupInstructionConflict(profile, configpaths.ConfigScopesWithGroups(paths, f.Slug))
 }
 
 // setupInstructionConflict reports why a reopened setup must not copy
@@ -132,7 +132,7 @@ func (f Facts) checkSetupSeed(paths configpaths.ConfigPaths, hostHome string) er
 		return fmt.Errorf("firstrun: unknown agent %q", f.Agent)
 	}
 	policy, _ := strictTransferPolicy(f.Agent, f.StrictTransfer)
-	snippets, err := setupSeedSnippets(profile, configpaths.ConfigScopes(paths, f.Slug), policy)
+	snippets, err := setupSeedSnippets(profile, configpaths.ConfigScopesWithGroups(paths, f.Slug), policy)
 	if err != nil {
 		return err
 	}
