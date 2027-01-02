@@ -3573,6 +3573,28 @@ func TestLatestReviewedHeadSelection(t *testing.T) {
 		}
 	})
 
+	t.Run("summary-only orders by comment time and keeps conservative base-change epoch", func(t *testing.T) {
+		commitAt := sweepNow.Add(-40 * time.Minute)
+		committed := gh.IssueEvent{Event: "committed", SHA: commitID("summarycommit")}
+		committed.Committer.Date = commitAt.UTC().Format(time.RFC3339)
+		got, epoch := latestReviewedHead(
+			[]gh.Review{validReview("reviewa", sweepNow.Add(-30*time.Minute))},
+			[]gh.IssueComment{comment(
+				"coderabbitai[bot]",
+				"summarycommit",
+				sweepNow.Add(-10*time.Minute),
+				time.Time{},
+			)},
+			[]gh.IssueEvent{committed},
+		)
+		if got != commitID("summarycommit") {
+			t.Fatalf("latestReviewedHead() = %q, want summarycommit", got)
+		}
+		if epoch != commitAt.Unix() {
+			t.Fatalf("latestReviewedHead() epoch = %d, want %d", epoch, commitAt.Unix())
+		}
+	})
+
 	t.Run("rate-limited summary retains its reviewed commit", func(t *testing.T) {
 		body := strings.Replace(
 			sweepSummaryForCommit(commitID("noticecommit")),

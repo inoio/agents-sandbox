@@ -798,7 +798,7 @@ func latestReviewedHead(
 		if commit == "" {
 			continue
 		}
-		evidenceEpoch := summaryReviewEpoch(reviews, timeline, commit)
+		evidenceEpoch := summaryReviewEpoch(reviews, commit)
 		order, ok := summaryOrder(comment, evidenceEpoch)
 		if !ok {
 			continue
@@ -806,7 +806,7 @@ func latestReviewedHead(
 		if order > latestOrder {
 			latestOrder = order
 			head = commit
-			reviewEpoch = evidenceEpoch
+			reviewEpoch = summaryBaseChangeEpoch(timeline, commit)
 		}
 	}
 	return head, reviewEpoch
@@ -828,14 +828,10 @@ func summaryOrder(comment gh.IssueComment, evidenceEpoch int64) (int64, bool) {
 }
 
 // summaryReviewEpoch dates a summary comment's review from the latest matching
-// CodeRabbit review, or from the covered commit when the review object is
-// absent. A summary comment can be created early and edited in place later, so
-// its own timestamps are not a reliable review epoch.
-func summaryReviewEpoch(
-	reviews []gh.Review,
-	timeline []gh.IssueEvent,
-	commit string,
-) int64 {
+// CodeRabbit review, or -1 when no review object carries a usable timestamp.
+// A summary comment can be created early and edited in place later, so its
+// own timestamps are not a reliable review epoch.
+func summaryReviewEpoch(reviews []gh.Review, commit string) int64 {
 	epoch := int64(-1)
 	for _, review := range reviews {
 		if review.Login() != sweepCodeRabbitLogin || review.CommitID != commit {
@@ -852,9 +848,15 @@ func summaryReviewEpoch(
 			epoch = at.Unix()
 		}
 	}
-	if epoch >= 0 {
-		return epoch
-	}
+	return epoch
+}
+
+// summaryBaseChangeEpoch returns the conservative review time used to detect
+// base changes for a summary-selected head. It dates the review from the
+// covered commit, so a base change after that commit counts as after the
+// review and keeps the since-review scores neutral.
+func summaryBaseChangeEpoch(timeline []gh.IssueEvent, commit string) int64 {
+	epoch := int64(-1)
 	for _, event := range timeline {
 		if event.Event != committedEvent || event.SHA != commit {
 			continue
@@ -867,8 +869,6 @@ func summaryReviewEpoch(
 			epoch = at.Unix()
 		}
 	}
-	// Without review evidence, any base change counts as after the review so
-	// the comparison stays neutral.
 	return epoch
 }
 
