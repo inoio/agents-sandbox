@@ -159,6 +159,24 @@ func (c *checker) checkChangelogJob(changelogBlock string) {
 		"GH_PR_BASE_REF",
 		"ci.yml: 'changelog' does not pass the pull request's own base (GH_PR_BASE_REF); a stacked PR would diff against the stack trunk",
 	)
+	if blockMatches(changelogBlock, stepLevelGithubShaPattern) {
+		c.report(
+			"ci.yml: 'changelog' sets a step-level GITHUB_SHA, which GitHub Actions ignores (pass PR_HEAD_SHA instead)",
+		)
+	}
+	c.hasToken(
+		changelogBlock,
+		"PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}",
+		"ci.yml: 'changelog' does not pass the pull request head as PR_HEAD_SHA; a stacked PR would diff the merge ref and pick up the trunk's changes",
+	)
+	c.hasToken(
+		changelogBlock,
+		`base=$(GITHUB_SHA="$PR_HEAD_SHA" ci/event-base.sh)`,
+		"ci.yml: 'changelog' does not forward PR_HEAD_SHA as GITHUB_SHA to ci/event-base.sh; the resolver would read the merge ref",
+	)
+	if !blockMatches(changelogBlock, changelogHeadDiffPattern) {
+		c.report("ci.yml: 'changelog' diff does not target PR_HEAD_SHA; a stacked PR would diff the merge ref")
+	}
 	c.hasToken(changelogBlock, "--changed-status /tmp/changed.txt",
 		"ci.yml: 'changelog' does not pass the pull request's changed list with statuses")
 	c.hasToken(changelogBlock, `--author "$PR_AUTHOR"`,

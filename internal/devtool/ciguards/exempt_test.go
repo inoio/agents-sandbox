@@ -139,6 +139,14 @@ func TestGlobsFromChangelogCheckConditionClauses(t *testing.T) {
 			wantViolations: 0,
 		},
 		{
+			name: "leading && continuation line is skipped and later clauses are kept",
+			content: "if [[ ! \"$line\" =~ \\.md$ ]] \\\n" +
+				"  && \\\n" +
+				"  && [[ \"$line\" != \"opencode.jsonc\" ]]; then\n",
+			wantGlobs:      []string{"**.md", "opencode.jsonc"},
+			wantViolations: 0,
+		},
+		{
 			name: "unrecognized clause reports but later clauses are kept",
 			content: "if [[ ! \"$line\" =~ \\.rs$ ]] \\\n" +
 				"  && [[ \"$line\" != \".gitignore\" ]]; then\n",
@@ -229,6 +237,7 @@ func TestNormalizeChangelogExpression(t *testing.T) {
 		{raw: `    if [[ ! "$line" =~ \.md$ ]] \`, want: `! "$line" =~ \.md$`},
 		{raw: `      && [[ "$line" != ".gitignore" ]] \`, want: `"$line" != ".gitignore"`},
 		{raw: `      && [[ "$line" != "opencode.jsonc" ]]; then`, want: `"$line" != "opencode.jsonc"`},
+		{raw: `      && \`, want: ``},
 	}
 	for _, tc := range cases {
 		if got := normalizeChangelogExpression(tc.raw); got != tc.want {

@@ -118,6 +118,17 @@ func TestCIGuards(t *testing.T) {
 		ciGuardsExpect(t, f.root, 1, "exec derivation line")
 	})
 
+	t.Run("check-changelog.sh with a leading && continuation passes", func(t *testing.T) {
+		t.Parallel()
+		f := newCIGuardsFixture(t)
+		f.replace(
+			"ci/check-changelog.sh",
+			"\n      && [[ ! \"$line\" =~ \\.md$ ]]",
+			"\n      && \\\n      && [[ ! \"$line\" =~ \\.md$ ]]",
+		)
+		ciGuardsExpect(t, f.root, 0, "")
+	})
+
 	t.Run("check-changelog.sh dropping the .gitignore clause", func(t *testing.T) {
 		t.Parallel()
 		f := newCIGuardsFixture(t)
@@ -483,6 +494,52 @@ func TestCIGuards(t *testing.T) {
 		ciGuardsExpect(t, f.root, 1, "does not pass the pull request's own base")
 	})
 
+	t.Run("changelog setting a step-level GITHUB_SHA override", func(t *testing.T) {
+		t.Parallel()
+		f := newCIGuardsFixture(t)
+		f.replace(
+			".github/workflows/ci.yml",
+			"          PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}\n",
+			"          PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}\n          GITHUB_SHA: ${{ github.event.pull_request.head.sha }}\n",
+		)
+		ciGuardsExpect(t, f.root, 1, "sets a step-level GITHUB_SHA")
+	})
+
+	t.Run("changelog dropping PR_HEAD_SHA", func(t *testing.T) {
+		t.Parallel()
+		f := newCIGuardsFixture(t)
+		f.replace(
+			".github/workflows/ci.yml",
+			"          PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}\n",
+			"",
+		)
+		ciGuardsExpect(t, f.root, 1, "does not pass the pull request head as PR_HEAD_SHA")
+	})
+
+	t.Run("changelog not forwarding PR_HEAD_SHA as GITHUB_SHA to the resolver", func(t *testing.T) {
+		t.Parallel()
+		f := newCIGuardsFixture(t)
+		f.replaceInJob(
+			"changelog",
+			`base=$(GITHUB_SHA="$PR_HEAD_SHA" ci/event-base.sh)`,
+			`base=$(ci/event-base.sh)`,
+			false,
+		)
+		ciGuardsExpect(t, f.root, 1, "does not forward PR_HEAD_SHA as GITHUB_SHA")
+	})
+
+	t.Run("changelog diffing the merge ref instead of the pull request head", func(t *testing.T) {
+		t.Parallel()
+		f := newCIGuardsFixture(t)
+		f.replaceInJob(
+			"changelog",
+			`git diff --no-renames --name-status "$base" "$PR_HEAD_SHA" > /tmp/changed.txt`,
+			`git diff --no-renames --name-status "$base" "$GITHUB_SHA" > /tmp/changed.txt`,
+			false,
+		)
+		ciGuardsExpect(t, f.root, 1, "diff does not target PR_HEAD_SHA")
+	})
+
 	t.Run("changelog dropping the changed list", func(t *testing.T) {
 		t.Parallel()
 		f := newCIGuardsFixture(t)
@@ -512,7 +569,7 @@ func TestCIGuards(t *testing.T) {
 		f := newCIGuardsFixture(t)
 		f.replaceInJob(
 			"changelog",
-			"base=$(ci/event-base.sh)\n",
+			"base=$(GITHUB_SHA=\"$PR_HEAD_SHA\" ci/event-base.sh)\n",
 			"base=$(ci/event-base.sh || true)\n",
 			false,
 		)
@@ -524,8 +581,8 @@ func TestCIGuards(t *testing.T) {
 		f := newCIGuardsFixture(t)
 		f.replaceInJob(
 			"changelog",
-			`git diff --no-renames --name-status "$base" "$GITHUB_SHA" > /tmp/changed.txt`,
-			`git diff --no-renames --name-status "$base" "$GITHUB_SHA" > /tmp/changed.txt || true`,
+			`git diff --no-renames --name-status "$base" "$PR_HEAD_SHA" > /tmp/changed.txt`,
+			`git diff --no-renames --name-status "$base" "$PR_HEAD_SHA" > /tmp/changed.txt || true`,
 			false,
 		)
 		ciGuardsExpect(t, f.root, 1, "hides a failed diff behind '||'")
@@ -536,7 +593,7 @@ func TestCIGuards(t *testing.T) {
 		f := newCIGuardsFixture(t)
 		f.replaceInJob(
 			"changelog",
-			"base=$(ci/event-base.sh)\n",
+			"base=$(GITHUB_SHA=\"$PR_HEAD_SHA\" ci/event-base.sh)\n",
 			"base=$(ci/event-base.sh || :)\n",
 			false,
 		)
@@ -548,8 +605,8 @@ func TestCIGuards(t *testing.T) {
 		f := newCIGuardsFixture(t)
 		f.replaceInJob(
 			"changelog",
-			`git diff --no-renames --name-status "$base" "$GITHUB_SHA" > /tmp/changed.txt`,
-			"git diff --no-renames --name-status \"$base\" \"$GITHUB_SHA\" > /tmp/changed.txt \\\n          || true",
+			`git diff --no-renames --name-status "$base" "$PR_HEAD_SHA" > /tmp/changed.txt`,
+			"git diff --no-renames --name-status \"$base\" \"$PR_HEAD_SHA\" > /tmp/changed.txt \\\n          || true",
 			false,
 		)
 		ciGuardsExpect(t, f.root, 1, "hides a failed diff behind '||'")
@@ -560,7 +617,7 @@ func TestCIGuards(t *testing.T) {
 		f := newCIGuardsFixture(t)
 		f.replaceInJob(
 			"changelog",
-			"base=$(ci/event-base.sh)\n",
+			"base=$(GITHUB_SHA=\"$PR_HEAD_SHA\" ci/event-base.sh)\n",
 			"base=$(ci/event-base.sh | cat) || true\n",
 			false,
 		)
@@ -572,8 +629,8 @@ func TestCIGuards(t *testing.T) {
 		f := newCIGuardsFixture(t)
 		f.replaceInJob(
 			"changelog",
-			`git diff --no-renames --name-status "$base" "$GITHUB_SHA" > /tmp/changed.txt`,
-			`git diff --no-renames --name-status "$base" "$GITHUB_SHA" > /tmp/changed.txt | tee /tmp/x || true`,
+			`git diff --no-renames --name-status "$base" "$PR_HEAD_SHA" > /tmp/changed.txt`,
+			`git diff --no-renames --name-status "$base" "$PR_HEAD_SHA" > /tmp/changed.txt | tee /tmp/x || true`,
 			false,
 		)
 		ciGuardsExpect(t, f.root, 1, "hides a failed diff behind '||'")
@@ -604,8 +661,8 @@ func TestCIGuards(t *testing.T) {
 		f := newCIGuardsFixture(t)
 		f.replaceInJob(
 			"changelog",
-			"base=$(ci/event-base.sh)\n",
-			"set +Ee\n          base=$(ci/event-base.sh)\n",
+			"base=$(GITHUB_SHA=\"$PR_HEAD_SHA\" ci/event-base.sh)\n",
+			"set +Ee\n          base=$(GITHUB_SHA=\"$PR_HEAD_SHA\" ci/event-base.sh)\n",
 			false,
 		)
 		ciGuardsExpect(t, f.root, 1, "disables errexit")
@@ -628,8 +685,8 @@ func TestCIGuards(t *testing.T) {
 		f := newCIGuardsFixture(t)
 		f.replaceInJob(
 			"changelog",
-			"base=$(ci/event-base.sh)\n",
-			"set +o errexit\n          base=$(ci/event-base.sh)\n",
+			"base=$(GITHUB_SHA=\"$PR_HEAD_SHA\" ci/event-base.sh)\n",
+			"set +o errexit\n          base=$(GITHUB_SHA=\"$PR_HEAD_SHA\" ci/event-base.sh)\n",
 			false,
 		)
 		ciGuardsExpect(t, f.root, 1, "disables errexit")
@@ -640,8 +697,8 @@ func TestCIGuards(t *testing.T) {
 		f := newCIGuardsFixture(t)
 		f.replaceInJob(
 			"changelog",
-			"base=$(ci/event-base.sh)\n",
-			"# Never wrap this in `git diff ... || true`: presence is the gate.\n          base=$(ci/event-base.sh)\n",
+			"base=$(GITHUB_SHA=\"$PR_HEAD_SHA\" ci/event-base.sh)\n",
+			"# Never wrap this in `git diff ... || true`: presence is the gate.\n          base=$(GITHUB_SHA=\"$PR_HEAD_SHA\" ci/event-base.sh)\n",
 			false,
 		)
 		ciGuardsExpect(t, f.root, 0, "")
@@ -652,8 +709,8 @@ func TestCIGuards(t *testing.T) {
 		f := newCIGuardsFixture(t)
 		f.replaceInJob(
 			"changelog",
-			`git diff --no-renames --name-status "$base" "$GITHUB_SHA" > /tmp/changed.txt`,
-			`git diff --no-renames --name-status "$base" "$GITHUB_SHA" > /tmp/changed.txt  # never || true`,
+			`git diff --no-renames --name-status "$base" "$PR_HEAD_SHA" > /tmp/changed.txt`,
+			`git diff --no-renames --name-status "$base" "$PR_HEAD_SHA" > /tmp/changed.txt  # never || true`,
 			false,
 		)
 		ciGuardsExpect(t, f.root, 0, "")
@@ -2043,15 +2100,15 @@ jobs:
         if: github.event_name == 'pull_request'
         env:
           GITHUB_EVENT_NAME: ${{ github.event_name }}
-          GITHUB_SHA: ${{ github.sha }}
+          PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
           GITHUB_BASE_REF: ${{ github.base_ref }}
           GH_PR_BASE_REF: ${{ github.event.pull_request.base.ref }}
           PR_NUMBER: ${{ github.event.pull_request.number }}
           PR_AUTHOR: ${{ github.event.pull_request.user.login }}
         run: |
           set -euo pipefail
-          base=$(ci/event-base.sh)
-          git diff --no-renames --name-status "$base" "$GITHUB_SHA" > /tmp/changed.txt
+          base=$(GITHUB_SHA="$PR_HEAD_SHA" ci/event-base.sh)
+          git diff --no-renames --name-status "$base" "$PR_HEAD_SHA" > /tmp/changed.txt
           args=(--changed-status /tmp/changed.txt --author "$PR_AUTHOR")
           if [ -n "${PR_NUMBER:-}" ]; then
             args+=(--pr "$PR_NUMBER")

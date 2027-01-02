@@ -87,7 +87,9 @@ name, so these files have their own walk in place of the provider walk above:
 - In a models file, `apiKey` and every `headers` table below a provider (models and override maps included) are
   classified, scoped to the nearest `baseUrl` above them. In `mcp.json`, a server's `headers` and `env` are scoped to
   its `url` host; a stdio server has none. `oauth.clientSecret` goes to a token endpoint that only fetched metadata
-  names, so it is never proposed and only refuses copies.
+  names, so it is never proposed and only refuses copies. A credential header's derived name carries the pair tag of
+  its exact (provider or server, header) pair (`DerivedPiHeaderEnvVarName`, `DerivedPiMCPHeaderEnvVarName`) so folding
+  names keep apart.
 - oh-my-pi's `models.yml` also gets every provider-walk credential at a path its own walk did not classify (a short
   `apiKey`, an entry's `env` table).
 - A literal header value is a credential unless the header is on a short plain list; an `env` entry follows the
@@ -249,6 +251,11 @@ nor mtime and is compared on its row digest alone; that digest covers only the r
 store file, so a catalog change does not fire it. The same rule covers a session's large non-config trees: exclude
 codex's `~/.codex/.tmp/` (a cloned plugin marketplace, ~62 MB), claude-code's `~/.claude/plugins/`, opencode2's
 `node_modules` and `.npm` cache, and oh-my-pi's `~/.omp/natives/` (~155 MB).
+pi's settings entry is compared on its state-free digest alone (`readback.piStateFreeHash`, #1799): the digest is
+taken over the settings at both points, session start and after-run, without the keys pi writes about its own use
+(`readback.PiSettingsStateKeys`, which the pi walk's `DropState` shares, plus the `$schema` link pi rewrites), and a
+size or mtime difference alone is no change. The file pi starts with is merged from the generic, per-slug, project,
+and sibling snippets, so only its own before-and-after state judges a session.
 
 ## Open validation
 

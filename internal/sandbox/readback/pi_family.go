@@ -2,6 +2,8 @@ package readback
 
 import (
 	"bytes"
+	"encoding/hex"
+	"hash/fnv"
 	"maps"
 	"path/filepath"
 	"regexp"
@@ -27,6 +29,8 @@ type piFamilyFile struct {
 	// inside a value; nil for a harness that reads a value whole.
 	interpolation *regexp.Regexp
 	classify      func(piFamilyWalk, map[string]any)
+	// headerEnvVar is the env-var name a credential header's secret takes.
+	headerEnvVar func(owner, header string) string
 	// keepsProviderWalk adds what the provider walk of every other harness
 	// finds, for a file that walk already classified.
 	keepsProviderWalk bool
@@ -38,6 +42,7 @@ var piFamilyFiles = []piFamilyFile{
 		isReference:   piIsReference,
 		interpolation: piReferenceToken,
 		classify:      piFamilyWalk.providers,
+		headerEnvVar:  DerivedPiHeaderEnvVarName,
 
 		keepsProviderWalk: false,
 	},
@@ -46,6 +51,7 @@ var piFamilyFiles = []piFamilyFile{
 		isReference:   piIsReference,
 		interpolation: piReferenceToken,
 		classify:      piFamilyWalk.mcpServers,
+		headerEnvVar:  DerivedPiMCPHeaderEnvVarName,
 
 		keepsProviderWalk: false,
 	},
@@ -56,6 +62,7 @@ var piFamilyFiles = []piFamilyFile{
 		isReference:   secretshape.IsReferenceValue,
 		interpolation: nil,
 		classify:      piFamilyWalk.providers,
+		headerEnvVar:  DerivedPiHeaderEnvVarName,
 
 		keepsProviderWalk: true,
 	},
@@ -312,6 +319,12 @@ func (w piFamilyWalk) providerNode(provider string, node any, hosts, path []stri
 // the headers that are known to carry no credential anywhere.
 var plainHeaderNames = []string{"http-referer", "referer", "x-title"}
 
+// IsPlainPiHeaderName reports whether a header of a pi provider or model is
+// known to carry no credential.
+func IsPlainPiHeaderName(name string) bool {
+	return secretshape.IsPlainHeaderName(name) || slices.Contains(plainHeaderNames, strings.ToLower(name))
+}
+
 // headerName is an HTTP field name. Anything else comes from the sandbox and
 // names neither a secret nor a header to scope it to.
 var headerName = regexp.MustCompile("^[A-Za-z0-9!#$%&'*+.^_`|~-]+$")
@@ -323,8 +336,8 @@ func (w piFamilyWalk) headers(provider, owner string, hosts []string, table map[
 		// A value that is no string reads as "", which add ignores.
 		value, _ := table[name].(string)
 		literal := w.literalPart(value)
-		isPlain := secretshape.IsPlainHeaderName(name) || slices.Contains(plainHeaderNames, strings.ToLower(name))
-		if isPlain && !secretshape.LooksLikeSecretValue(literal) || !looksSecret(owner, name, literal) {
+		if IsPlainPiHeaderName(name) && !secretshape.LooksLikeSecretValue(literal) ||
+			!looksSecret(owner, name, literal) {
 			continue
 		}
 		site := credentialSite{
@@ -332,11 +345,52 @@ func (w piFamilyWalk) headers(provider, owner string, hosts []string, table map[
 			path: appendPathSegment(path, name), headerFields: nil,
 		}
 		if headerName.MatchString(name) {
-			site.envVar = envVarSegment(owner) + "_" + envVarSegment(name)
+			site.envVar = w.file.headerEnvVar(owner, name)
 			site.field = strings.ToLower(name)
 		}
 		w.add(site, value)
 	}
+}
+
+// DerivedPiHeaderEnvVarName returns the env-var name a pi provider's credential
+// header stores under: <PROVIDER>_<HEADER>_<pair tag>, upper-cased with every
+// character that is no letter or digit an underscore and the tag the 8-digit
+// upper-case hex of the exact (provider id, header name) pair. Nothing else
+// derives the same name — another header of any provider, the provider's own
+// apiKey, or a variable the sandbox and its tools own — so the transfer stores
+// under it without a collision check.
+func DerivedPiHeaderEnvVarName(provider, header string) string {
+	return envVarSegment(provider) + "_" + envVarSegment(header) + "_" + piHeaderPairTag(provider, header)
+}
+
+// DerivedPiMCPHeaderEnvVarName returns the env-var name a pi MCP server's
+// credential header stores under: MCP_<SERVER>_<TOKEN|API_KEY|HEADER>_<pair
+// tag>, with TOKEN for Authorization, API_KEY for X-API-Key, and the upper-cased
+// header otherwise, and the tag the upper-case hex of the exact (server name,
+// header name) pair, so folding server names or header names keep their own
+// name.
+func DerivedPiMCPHeaderEnvVarName(server, header string) string {
+	suffix := envVarSegment(header)
+	switch strings.ToLower(header) {
+	case "authorization":
+		suffix = "TOKEN"
+	case "x-api-key":
+		suffix = "API_KEY"
+	}
+	return "MCP_" + envVarSegment(server) + "_" + suffix + "_" + piHeaderPairTag(server, header)
+}
+
+// piHeaderPairTag is the upper-case hex of the pair's digest's low-order four
+// bytes, hashed over the pair separated by a NUL that neither a provider id
+// nor a header name spells.
+func piHeaderPairTag(provider, header string) string {
+	digest := fnv.New64a()
+	// A memory hasher reports no write error.
+	_, _ = digest.Write([]byte(provider))
+	_, _ = digest.Write([]byte{0})
+	_, _ = digest.Write([]byte(header))
+	sum := digest.Sum(nil)
+	return strings.ToUpper(hex.EncodeToString(sum[4:]))
 }
 
 // envVarName is a name a secret can be declared under.
@@ -350,7 +404,7 @@ func (w piFamilyWalk) mcpServers(document map[string]any) {
 	for _, name := range slices.Sorted(maps.Keys(servers)) {
 		server := secretshape.StringKeyedEntries(servers[name])
 		hosts := endpointHosts(server)
-		provider, owner := "mcp-"+name, "MCP_"+name
+		provider, owner := "mcp-"+name, name
 		path := []string{"mcpServers", name}
 		w.headers(provider, owner, hosts, secretshape.StringKeyedEntries(server["headers"]),
 			appendPathSegment(path, "headers"))
