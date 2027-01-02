@@ -2,28 +2,49 @@ package reprovision
 
 import (
 	"bytes"
-	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
-	"os"
+	"io"
+	"io/fs"
+	"maps"
 	"path/filepath"
+	"reflect"
+	"slices"
 
 	"github.com/inoio/agents-sandbox/internal/agent"
-	"github.com/inoio/agents-sandbox/internal/atomicwrite"
-	"github.com/inoio/agents-sandbox/internal/sandbox/msb"
+	"github.com/inoio/agents-sandbox/internal/configread"
+	"github.com/inoio/agents-sandbox/internal/projectguard"
+	"github.com/inoio/agents-sandbox/internal/termio"
 )
 
 // stateFileMode keeps an agent's state file private: it holds login metadata.
 const stateFileMode = 0o600
 
+// stateTempSuffix names the temporary file a state default is written to before
+// it replaces the state file, so the agent never reads a half-written file.
+const stateTempSuffix = ".agents-sandbox.tmp"
+
 // StateDefault is an agent.StateDefault at its VM path.
 type StateDefault struct {
 	VMPath string
 	Keys   map[string]any
+	// Table, when set, names the launcher config-dir file whose entries at Key
+	// merge into the state file, each owned as a whole.
+	Table *agent.LauncherTable
+	// Owned are the merged launcher entries.
+	Owned map[string]any
+	// BasePath records the owned entries last written to VMPath, beside it.
+	BasePath string
+	// Incomplete marks that a launcher file named by Table exists but could not
+	// be read or decoded, so the launcher does not know the table's entries:
+	// the merge then leaves the owned table and its base alone, and a server
+	// the launcher wrote before is kept rather than removed.
+	Incomplete bool
 }
 
-// stateDefaultsFor returns the agent's state defaults at their VM paths.
+// stateDefaultsFor returns the agent's state defaults at their VM paths, with a
+// launcher table's base derived beside its state file.
 func stateDefaultsFor(a agent.Agent, vmHome string) []StateDefault {
 	defaulter, ok := agent.AsStateDefaulter(a)
 	if !ok {
@@ -31,39 +52,207 @@ func stateDefaultsFor(a agent.Agent, vmHome string) []StateDefault {
 	}
 	var defaults []StateDefault
 	for _, stateDefault := range defaulter.StateDefaults() {
-		defaults = append(
-			defaults,
-			StateDefault{VMPath: filepath.Join(vmHome, stateDefault.Path), Keys: stateDefault.Keys},
-		)
+		resolved := StateDefault{
+			VMPath:     filepath.Join(vmHome, stateDefault.Path),
+			Keys:       stateDefault.Keys,
+			Table:      nil,
+			Owned:      nil,
+			BasePath:   "",
+			Incomplete: false,
+		}
+		if stateDefault.LauncherTable != nil {
+			resolved.Table = stateDefault.LauncherTable
+			resolved.BasePath = mainConfigBasePath(vmHome, resolved.VMPath)
+		}
+		defaults = append(defaults, resolved)
 	}
 	return defaults
 }
 
-// mergeStateDefaults sets keys in the JSON state document content (empty when
-// the file does not exist yet), keeping every other key and the exact numbers.
-// It returns the merged document, whether it changed, and whether content was a
+// loadLauncherTables fills each state default's Owned entries from its launcher
+// file across the ordered agent config dirs, later dirs winning whole entries.
+func loadLauncherTables(defaults []StateDefault, dirs []string, ui termio.Logger) {
+	for index := range defaults {
+		table := defaults[index].Table
+		if table == nil {
+			continue
+		}
+		defaults[index].Owned, defaults[index].Incomplete = loadLauncherTable(dirs, table.File, table.Key, ui)
+	}
+}
+
+// loadLauncherTable merges the table at key from fileName in each dir, later
+// dirs winning whole entries by name, and reports whether a launcher file that
+// exists could not be read or decoded: the entries such a file might hold are
+// unknown, so the merge leaves the owned table and its base alone rather than
+// removing servers the launcher wrote before. Reads verify the project layer's
+// approval like every other project input, so a project file changed since the
+// approval holds the merge off like an unreadable one. A missing file is silent.
+func loadLauncherTable(dirs []string, fileName, key string, ui termio.Logger) (map[string]any, bool) {
+	var merged map[string]any
+	incomplete := false
+	for _, dir := range dirs {
+		if dir == "" {
+			continue
+		}
+		path := filepath.Join(dir, fileName)
+		content, err := projectguard.ReadFile(path, configread.ReadFile)
+		if errors.Is(err, fs.ErrNotExist) && !errors.Is(err, projectguard.ErrNotApproved) {
+			continue
+		}
+		entries := map[string]any{}
+		if err == nil {
+			entries, err = decodeLauncherTable(content, key)
+		}
+		if err != nil {
+			incomplete = true
+			ui.Warnf("skipping %s: %v", path, err)
+			continue
+		}
+		if len(entries) == 0 {
+			continue
+		}
+		if merged == nil {
+			merged = map[string]any{}
+		}
+		maps.Copy(merged, entries)
+	}
+	return merged, incomplete
+}
+
+// decodeLauncherTable decodes a launcher table file and returns the object at
+// key, with exact numbers and each entry's value kept whole. An empty or
+// whitespace-only file holds no table: it is invalid rather than an empty one,
+// so a file truncated to nothing cannot remove the servers a base recorded.
+func decodeLauncherTable(content []byte, key string) (map[string]any, error) {
+	if len(bytes.TrimSpace(content)) == 0 {
+		return nil, errors.New("empty file")
+	}
+	document, ok := decodeStateDocument(content)
+	if !ok {
+		return nil, errors.New("not a JSON object")
+	}
+	value, present := document[key]
+	if !present {
+		return nil, nil //nolint:nilnil // a missing table contributes no entries, which is not an error
+	}
+	entries, isTable := value.(map[string]any)
+	if !isTable {
+		return nil, fmt.Errorf("%s is not a JSON object", key)
+	}
+	return entries, nil
+}
+
+// stateOwnedFiles names the launcher files the state defaults own, so the
+// mirror does not copy them into the VM agent directory.
+func stateOwnedFiles(defaults []StateDefault) []string {
+	var files []string
+	for _, def := range defaults {
+		if def.Table != nil && !slices.Contains(files, def.Table.File) {
+			files = append(files, def.Table.File)
+		}
+	}
+	return files
+}
+
+// mergeStateDefault applies a state default's fill-missing keys to the JSON
+// state document content (empty when the file does not exist yet) and, when the
+// launcher's table is known, sets its entries whole under the table's key,
+// removing the entries recorded in base that it no longer sets. Every other key
+// stays, exact numbers included; entries are never merged field by field. It
+// returns the merged document, whether it changed, and whether content was a
 // JSON object: the agent's state file is never overwritten with a guess.
-func mergeStateDefaults(content []byte, keys map[string]any) ([]byte, bool, bool) {
+func mergeStateDefault(content, base []byte, def StateDefault) ([]byte, bool, bool) {
+	document, ok := decodeStateDocument(content)
+	if !ok {
+		return nil, false, false
+	}
+	changed := setKeys(document, def.Keys)
+	if def.Table != nil && !def.Incomplete {
+		baseEntries := stateBaseEntries(base, def.Table.Key)
+		if setOwnedEntries(document, def.Table.Key, baseEntries, def.Owned) {
+			changed = true
+		}
+	}
+	if !changed {
+		return nil, false, true
+	}
+	encoded, err := encodeStateDocument(document)
+	// gomutants:disable-next-line RETURN_TRUE reason="a document decoded from JSON always encodes again, so err is always nil"
+	return encoded, true, err == nil
+}
+
+// decodeStateDocument decodes a JSON state document with exact numbers; empty
+// content is an empty object, and anything but a JSON object is not one. Input
+// trailing the first value makes a file no document either: a truncated or
+// concatenated one must not read as the value it starts with.
+func decodeStateDocument(content []byte) (map[string]any, bool) {
 	document := map[string]any{}
 	if len(bytes.TrimSpace(content)) > 0 {
 		decoder := json.NewDecoder(bytes.NewReader(content))
 		decoder.UseNumber()
 		// A JSON null decodes into a nil document: not an object either.
 		if err := decoder.Decode(&document); err != nil || document == nil {
-			return nil, false, false
+			return nil, false
+		}
+		if _, err := decoder.Token(); !errors.Is(err, io.EOF) {
+			return nil, false
 		}
 	}
-	if !setKeys(document, keys) {
-		return nil, false, true
-	}
-	// HTML escaping is off, so only the keys set here change in the file.
+	return document, true
+}
+
+// encodeStateDocument encodes a state document with two-space indentation and
+// no HTML escaping, so only the keys set here change in the file.
+func encodeStateDocument(document map[string]any) ([]byte, error) {
 	var encoded bytes.Buffer
 	encoder := json.NewEncoder(&encoded)
 	encoder.SetEscapeHTML(false)
 	encoder.SetIndent("", "  ")
-	err := encoder.Encode(document)
-	// gomutants:disable-next-line RETURN_TRUE reason="a document decoded from JSON always encodes again, so err is always nil"
-	return encoded.Bytes(), true, err == nil
+	if err := encoder.Encode(document); err != nil {
+		return nil, err
+	}
+	return encoded.Bytes(), nil
+}
+
+// stateBaseEntries returns the launcher-owned entries recorded in base under
+// key; a missing or undecodable base counts as none.
+func stateBaseEntries(base []byte, key string) map[string]any {
+	document, _ := decodeStateDocument(base)
+	entries, _ := document[key].(map[string]any)
+	return entries
+}
+
+// setOwnedEntries replaces the owned entries of document[key] whole and removes
+// entries recorded in base that owned no longer sets, keeping every other
+// entry. It reports whether anything changed.
+func setOwnedEntries(document map[string]any, key string, base, owned map[string]any) bool {
+	current, isTable := document[key].(map[string]any)
+	if !isTable && len(owned) == 0 {
+		return false
+	}
+	changed := !isTable
+	if !isTable {
+		current = map[string]any{}
+		document[key] = current
+	}
+	for name := range base {
+		if _, stillOwned := owned[name]; stillOwned {
+			continue
+		}
+		if _, present := current[name]; present {
+			delete(current, name)
+			changed = true
+		}
+	}
+	for name, value := range owned {
+		if existing, present := current[name]; present && reflect.DeepEqual(existing, value) {
+			continue
+		}
+		current[name] = value
+		changed = true
+	}
+	return changed
 }
 
 // setKeys sets every key of keys that document lacks, descending into tables,
@@ -104,101 +293,70 @@ func setKeys(document, keys map[string]any) bool {
 	return changed
 }
 
-// stateTempSuffix names the temporary file a state default is written to before
-// it replaces the state file, so the agent never reads a half-written file.
-const stateTempSuffix = ".agents-sandbox.tmp"
-
-// applyStateDefaultsInSandbox merges each default into its state file in the
-// VM, writing only a file the merge changed, and returns what it created or
-// wrote for the caller's chown. A state file that is not a JSON object, or that
-// exists but cannot be read, is left alone: it holds the agent's login and
-// history, and is never replaced on a guess. The merged file replaces the old
-// one by a rename.
-func applyStateDefaultsInSandbox(
-	ctx context.Context, sb msb.SandboxExecutor, fs msb.SandboxFS, defaults []StateDefault,
-) ([]string, error) {
-	var written []string
-	for _, stateDefault := range defaults {
-		content, readable := readStateInSandbox(ctx, fs, stateDefault.VMPath)
-		if !readable {
-			continue
-		}
-		merged, changed, _ := mergeStateDefaults(content, stateDefault.Keys)
-		if !changed {
-			continue
-		}
-		made, err := mkdirAllFS(ctx, fs, filepath.Dir(stateDefault.VMPath))
-		written = append(written, made...)
-		if err != nil {
-			return written, err
-		}
-		if err := replaceStateInSandbox(ctx, sb, fs, stateDefault.VMPath, merged); err != nil {
-			return written, err
-		}
-		written = append(written, stateDefault.VMPath)
-	}
-	return written, nil
-}
-
-// readStateInSandbox returns a state file's content (nil when it does not
-// exist), and false when its existence or content cannot be read.
-func readStateInSandbox(ctx context.Context, fs msb.SandboxFS, path string) ([]byte, bool) {
-	exists, err := fs.Exists(ctx, path)
-	if err != nil {
-		return nil, false
-	}
-	if !exists {
-		return nil, true
-	}
-	content, err := fs.Read(ctx, path)
-	return content, err == nil
-}
-
-// replaceStateInSandbox writes data beside path, makes it private, and renames
-// it over path.
-func replaceStateInSandbox(
-	ctx context.Context,
-	sb msb.SandboxExecutor,
-	fs msb.SandboxFS,
-	path string,
-	data []byte,
+// applyStateDefaults merges each state default into its file at the store's
+// side, as one code path for Provision's VM home and Materialize's host target
+// (reconcileMainConfig is the same over the same interface). A state file or
+// its recorded base at or beneath a configured bind mount — lexically or
+// through a symlink — is left untouched, as the mounted main config is, so the
+// base is never written through a mount. It writes only a file the merge
+// changed, replacing it by rename with mode 0600, and leaves a file that cannot
+// be read or is not a JSON object alone with a warning, base untouched. An
+// owned table's base is recorded only when its launcher files were read
+// completely, so it tracks exactly the entries the launcher wrote.
+func applyStateDefaults(
+	store mainConfigStore, cf *ConfigFiles, resolved map[string]pathResolution, ui termio.Logger,
 ) error {
-	temporary := path + stateTempSuffix
-	if err := fs.Write(ctx, temporary, data); err != nil {
-		return fmt.Errorf("write agent state %s: %w", path, err)
-	}
-	if err := renamePrivate(ctx, sb, fs, temporary, path); err != nil {
-		_ = fs.Remove(ctx, temporary)
-		return fmt.Errorf("replace agent state %s: %w", path, err)
+	mountTargets := provisionedMountTargets(cf.BindMounts)
+	for _, def := range cf.StateDefaults {
+		if resolvedUnderMounts(resolved, mountTargets, def.VMPath) ||
+			resolvedUnderMounts(resolved, mountTargets, def.BasePath) {
+			continue
+		}
+		live, readable := store.read(def.VMPath)
+		if !readable {
+			ui.Warnf("agent state %s cannot be read; leaving it alone", def.VMPath)
+			continue
+		}
+		var base []byte
+		baseReadable := true
+		if def.BasePath != "" {
+			base, baseReadable = store.read(def.BasePath)
+		}
+		merged, changed, object := mergeStateDefault(live, base, def)
+		if !object {
+			ui.Warnf("agent state %s is not a JSON object; leaving it alone", def.VMPath)
+			continue
+		}
+		if changed {
+			if err := store.replace(def.VMPath, merged, stateFileMode); err != nil {
+				return err
+			}
+		}
+		if err := recordOwnedBase(store, def, base, baseReadable); err != nil {
+			return err
+		}
 	}
 	return nil
 }
 
-// renamePrivate makes temporary private and renames it over path.
-func renamePrivate(ctx context.Context, sb msb.SandboxExecutor, fs msb.SandboxFS, temporary, path string) error {
-	if err := chmodFile(ctx, sb, temporary, stateFileMode); err != nil {
-		return err
+// recordOwnedBase replaces an owned table's base with the launcher's own
+// entries, or removes it through the main config's rule when the launcher owns
+// none any more. A base already holding the entries stays, as does the base of
+// a table the launcher could not read completely. A default without a launcher
+// table has no entries and no base path, so the unchanged comparison keeps it
+// from touching a base.
+func recordOwnedBase(store mainConfigStore, def StateDefault, base []byte, baseReadable bool) error {
+	if def.Incomplete {
+		return nil
 	}
-	return fs.Rename(ctx, temporary, path)
-}
-
-// materializeStateDefaults is applyStateDefaultsInSandbox for a host directory.
-func materializeStateDefaults(defaults []StateDefault, vmHome, targetDir string) error {
-	for _, stateDefault := range defaults {
-		// A path outside the home maps to "", which reads as absent; the write
-		// below reports it.
-		dest, _ := targetPath(stateDefault.VMPath, vmHome, targetDir)
-		content, err := os.ReadFile(dest)
-		if err != nil && !errors.Is(err, os.ErrNotExist) {
-			continue
-		}
-		merged, changed, _ := mergeStateDefaults(content, stateDefault.Keys)
-		if !changed {
-			continue
-		}
-		if err := atomicwrite.WriteFileMode(dest, merged, stateFileMode); err != nil {
-			return fmt.Errorf("materialize agent state: %w", err)
-		}
+	// An owned table with no entries is no base; the entries decoded from JSON
+	// encode again, so the error is nil.
+	var desired []byte
+	if len(def.Owned) > 0 {
+		desired, _ = encodeStateDocument(map[string]any{def.Table.Key: def.Owned})
 	}
-	return nil
+	if baseReadable && bytes.Equal(base, desired) {
+		return nil
+	}
+	return recordMainConfigBase(store, def.BasePath, desired)
 }

@@ -67,7 +67,7 @@ func TestSelectHooksHoldsUnansweredUnsureScriptsOut(t *testing.T) {
 		Agent: "claude-code", Runnable: []transfer.Hook{hook},
 		Unsure: map[transfer.Hook]UnsureSecret{hook: {Line: 2}}, DeclinedUnsure: map[transfer.Hook]bool{},
 	}
-	run := seedRun{hookScripts: scripts}
+	run := seedRun{profile: claudeCodeAgent(t), hookScripts: scripts}
 
 	_, accepted := run.selectHooks(offer, SeedOptions{
 		SelectHooks: func(HookOffer) ([]transfer.Hook, bool) { return nil, false },
@@ -84,7 +84,7 @@ func TestSelectHooksDoesNotApproveAScriptOfANonUnsureHook(t *testing.T) {
 		Agent: "claude-code", Runnable: []transfer.Hook{hook},
 		Unsure: nil, DeclinedUnsure: map[transfer.Hook]bool{},
 	}
-	run := seedRun{hookScripts: scripts}
+	run := seedRun{profile: claudeCodeAgent(t), hookScripts: scripts}
 
 	chosen, accepted := run.selectHooks(offer, SeedOptions{
 		SelectHooks: func(offer HookOffer) ([]transfer.Hook, bool) { return offer.Runnable, true },
@@ -103,7 +103,7 @@ func TestSelectHooksApprovesNoUnsureScriptWhenNotAccepted(t *testing.T) {
 		Unsure:         map[transfer.Hook]UnsureSecret{hook: {Line: 2}},
 		DeclinedUnsure: map[transfer.Hook]bool{hook: true},
 	}
-	run := seedRun{hookScripts: scripts}
+	run := seedRun{profile: claudeCodeAgent(t), hookScripts: scripts}
 
 	_, accepted := run.selectHooks(offer, SeedOptions{
 		SelectHooks: func(HookOffer) ([]transfer.Hook, bool) {
@@ -127,7 +127,7 @@ func TestSelectHooksApprovesEveryChosenUnsureScript(t *testing.T) {
 		},
 		DeclinedUnsure: map[transfer.Hook]bool{},
 	}
-	run := seedRun{hookScripts: scripts}
+	run := seedRun{profile: claudeCodeAgent(t), hookScripts: scripts}
 
 	chosen, accepted := run.selectHooks(offer, SeedOptions{
 		SelectHooks: func(offer HookOffer) ([]transfer.Hook, bool) { return offer.Runnable, true },
@@ -191,7 +191,7 @@ func TestSelectHooksKeepsADeclinedUnsureScriptOutForEveryReferrer(t *testing.T) 
 		}},
 		DeclinedUnsure: map[transfer.Hook]bool{hook: true},
 	}
-	run := seedRun{hookScripts: scripts}
+	run := seedRun{profile: claudeCodeAgent(t), hookScripts: scripts}
 
 	selected, accepted := run.selectHooks(offer, SeedOptions{
 		SelectHooks: func(HookOffer) ([]transfer.Hook, bool) { return []transfer.Hook{hook}, false },
@@ -216,7 +216,7 @@ func TestSelectHooksReportsADeclinedUnsureScriptAfterAnUnselectedOne(t *testing.
 		},
 		DeclinedUnsure: map[transfer.Hook]bool{declinedHook: true},
 	}
-	run := seedRun{hookScripts: scripts}
+	run := seedRun{profile: claudeCodeAgent(t), hookScripts: scripts}
 
 	selected, accepted := run.selectHooks(offer, SeedOptions{
 		SelectHooks: func(HookOffer) ([]transfer.Hook, bool) { return nil, false },
@@ -242,7 +242,7 @@ func TestSelectHooksReportsTheLeftOutWhenTurningNodeDownEmptiesTheSelection(t *t
 		Unsure:         map[transfer.Hook]UnsureSecret{unsure: {Line: 2}},
 		DeclinedUnsure: map[transfer.Hook]bool{unsure: true},
 	}
-	run := seedRun{hookScripts: scripts}
+	run := seedRun{profile: claudeCodeAgent(t), hookScripts: scripts}
 
 	selected, accepted := run.selectHooks(offer, SeedOptions{
 		// The question kept the declined hook out of the selection, and the

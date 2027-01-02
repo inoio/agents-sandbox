@@ -54,7 +54,7 @@ image, 2027-01-01, the `strict-opencode2-commands` journey with temporary probes
   [formatters](https://opencode.ai/docs/formatters) (read on 2026-12-31, current release) document the same shapes,
   and name one extra local field, `pool`, that neither pinned schema carries; the installed 2.7.0 runtime's
   `/openapi.json` `Mcp.LocalConfigEncoded` does carry `pool` as a boolean, while the reviewed shape still refuses
-  it until the re-review admits it (`ci.yml`'s nightly `reviewed-releases` report and its `[Tracker] Strict transfer
+  it until the re-review admits it (`nightly.yml`'s `reviewed-releases` report and its `[Tracker] Strict transfer
   re-review` issue; see [CI pipeline](../specs/ci/ci-pipeline.md)).
 - **Local server connection.** opencode2 connects local MCP servers at attach, before any prompt or tool use; the
   daemon's `/api/mcp` lists configured servers with their status, and the in-VM stderr log is

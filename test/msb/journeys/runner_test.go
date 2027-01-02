@@ -622,6 +622,10 @@ func TestJourneySpecAppliesTheJourneysAndTheAdaptersOverrides(t *testing.T) {
 	if overridden.Network != "host" || overridden.ReadyMarker != "status line" {
 		t.Errorf("spec with overrides = %+v, want the journey's network and the adapter's marker", overridden)
 	}
+	if overridden.ReadyTimeout() != driver.TuiReadyTimeout {
+		t.Errorf("a marker-ready harness waits %s, want the TUI wait %s",
+			overridden.ReadyTimeout(), driver.TuiReadyTimeout)
+	}
 }
 
 func TestSelectedProjectAgentsFollowTheSelection(t *testing.T) {

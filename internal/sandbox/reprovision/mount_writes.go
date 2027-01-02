@@ -183,9 +183,9 @@ const resolveVerb = "resolve"
 
 // provisioningResolvedPaths returns the VM paths a provisioning run resolves
 // before its first write or removal: every path it touches (a write, a cleanup
-// path, the main config with its base, the state default's temporary file, and
-// the written-home-files record every pass reads) plus all mount targets
-// including /workspace. Its home writes are the loading's whole set rather
+// path, the main config with its base, the state defaults' temporary files and
+// their recorded bases, and the written-home-files record every pass reads)
+// plus all mount targets including /workspace. Its home writes are the loading's whole set rather
 // than the pass's plan: planHomeFiles narrows what validation judges, while
 // the request still carries every declared path, so a judged path never falls
 // back to its lexical reading. They are sorted and deduplicated, which is also
@@ -203,6 +203,11 @@ func provisioningResolvedPaths(cf *ConfigFiles) []string {
 	}
 	for _, stateDefault := range cf.StateDefaults {
 		touched = append(touched, stateDefault.VMPath+stateTempSuffix)
+		// The owned table's base is resolved like the main config's base:
+		// applyStateDefaults skips a write that resolves into a mount.
+		if stateDefault.BasePath != "" {
+			touched = append(touched, stateDefault.BasePath)
+		}
 	}
 	touched = append(touched, writtenHomeFilesPath)
 	touched = append(touched, cf.Remove...)
