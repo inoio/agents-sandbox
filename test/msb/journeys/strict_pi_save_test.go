@@ -138,3 +138,13 @@ func TestKeepingManagedModelsReturnsTheStepsError(t *testing.T) {
 		t.Errorf("err = %v, want %v", err, failure)
 	}
 }
+
+func TestPiSaveSettingsProblemReportsTheDecodeFailureItself(t *testing.T) {
+	t.Parallel()
+
+	err := piSaveSettingsProblem(`{`)
+
+	if err == nil || strings.Contains(err.Error(), "theme") {
+		t.Errorf("err = %v, want the decode failure", err)
+	}
+}

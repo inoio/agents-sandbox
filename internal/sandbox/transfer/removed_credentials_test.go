@@ -222,3 +222,13 @@ func TestABooleanUnderASecretKeyIsNoCredential(t *testing.T) {
 	require.Nil(t, refusal)
 	require.Empty(t, locatedDocumentCredentials("", document))
 }
+
+func TestNeitherBooleanWordIsAPossibleCredential(t *testing.T) {
+	t.Parallel()
+	var values removedValues
+
+	values.add("true", []string{"token"})
+	values.add("false", []string{"token"})
+
+	require.Empty(t, values)
+}
