@@ -510,6 +510,11 @@ Smaller projects in the same space. Stars as of the snapshot date.
 | [matchlock](https://github.com/jingkaihe/matchlock) | ~610 | Firecracker (Linux), Virtualization.framework (macOS) | MITM proxy, allowlists, placeholder secrets; experimental |
 | [tobi/wrap](https://github.com/tobi/wrap) | ~14 | microsandbox VM | Network denied except GitHub; Linux-focused |
 | [wirenboard/agent-vm](https://github.com/wirenboard/agent-vm) | ~4 | libkrun VM | TLS-proxy credentials, per-launch GitHub repository allowlist |
+| [LibreSBX](https://github.com/lirazsiri/libresbx) | 3 | microsandbox VM | Private Git copy by default. Guest commits return as branches for review |
+
+LibreSBX sources (checked 22 December 2026, after the October snapshot):
+[repository](https://github.com/lirazsiri/libresbx),
+[Git workflow](https://github.com/lirazsiri/libresbx#quick-start).
 
 ## Baselines and building blocks
 
