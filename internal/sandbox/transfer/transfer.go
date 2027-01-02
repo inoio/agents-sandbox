@@ -248,6 +248,13 @@ type Consent struct {
 	// the setting name suffices.
 	//exhaustruct:optional
 	Effect string
+	// Profiles is what a ConsentProfiles ask names: for each profile whose
+	// settings the session changed, the keys that changed below it, and for a
+	// changed sandbox_mode, approval_policy or web_search key also the new
+	// value and what the policy's rows word it does. Empty for every other
+	// consent kind.
+	//exhaustruct:optional
+	Profiles string
 }
 
 // TransferPolicy is a harness's reviewed transfer policy: which files it

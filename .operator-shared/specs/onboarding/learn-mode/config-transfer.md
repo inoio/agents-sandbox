@@ -1182,10 +1182,13 @@ rust-v0.180.0. Profile files (`<name>.config.toml`) are not copied.
   old and the new target: the old name is the launcher config's value while the baseline still records it, an absent
   `model_provider` is `openai`, and the profile one says when none was active; a target the launcher config no longer
   serves, a target whose entry the session changed, and a profile a line cannot show refuse like any other change.
-  The profiles table refuses what one line cannot judge inside it: programs, literal credentials, and the changed
-  endpoint or key of a provider the baseline holds a `model_providers` entry or profile of, with an admitted endpoint
-  for a new entry and a variable name for its key; removing `profile`, a `profiles` entry, or the table refuses the
-  whole save. A model changed in the same session joins the switch's part, so neither saves alone. A reviewed MCP
+  The profiles ask names, per profile, the keys that changed, and for a changed `sandbox_mode`, `approval_policy` or
+  `web_search` key also the value and the effect statement the reviewed top-level rows make for it; values of other
+  keys are not shown. The profiles table refuses what one line cannot judge inside it: programs, literal credentials,
+  the changed endpoint or key of a provider the baseline holds a `model_providers` entry or profile of, with an
+  admitted endpoint for a new entry and a variable name for its key, a security key whose value the top rows do not
+  show changed, and a profile's `model_provider` that neither codex defines nor the launch config's `model_providers`
+  holds, so the ask can name no target; removing `profile`, a `profiles` entry, or the table refuses the whole save. A model changed in the same session joins the switch's part, so neither saves alone. A reviewed MCP
   server's `url` and `bearer_token_env_var` are fixed rows. An admitted
   `model_providers.<id>.query_params` is part of its entry's fixed group: the
   session takes it over unchanged, a member that is not `api-version` refuses the unit, and a table the session changed

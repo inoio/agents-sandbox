@@ -552,9 +552,13 @@ refusing: the question names the old and the new target, the old one being what 
 agents-sandbox still recognizes it as the value the session started with, and `openai` when it holds none, because
 codex uses the OpenAI provider without `model_provider`. A switch to a provider id the launcher config no longer
 serves, or to a provider whose entry the session changed, refuses the save; a profile name a line cannot show
-refuses too. The full `profiles` table also asks when the session changed or added it, with the same limits inside it
-as elsewhere: programs, literal credentials, and a changed endpoint or key of a provider the launcher config held
-when the session started still refuse the whole save. Removing `profile`, the table or one of its entries refuses as
+refuses too. The full `profiles` table also asks when the session changed or added it. The question names, per profile,
+the keys that changed, and for a changed `sandbox_mode`, `approval_policy` or `web_search` key also the new value and
+what it changes — the same effect statements the top-level settings show; values of other keys stay unshown. The same
+limits refuse inside it as elsewhere: programs, literal credentials, and a changed endpoint or key of a provider the
+launcher config held when the session started; a profile's `model_provider` that neither codex defines nor the
+launcher config serves, and a security key whose value the reviewed top-level settings do not show changed, refuse
+too. Removing `profile`, the table or one of its entries refuses as
 well. If the session changes or removes an existing `model_providers` entry, or another fixed setting, agents-sandbox
 saves nothing from that session. Removing `sandbox_mode`, `approval_policy` or
 `web_search` refuses the whole save too, and so does `approval_policy = "untrusted"` or a non-string `approval_policy`,

@@ -1249,7 +1249,7 @@ func describeConsents(consents []transfer.Consent) string {
 				what = "switching the active profile from " + consent.Integration + " to " + consent.Provider
 			}
 		case transfer.ConsentProfiles:
-			what = "the profiles table (each profile's model and provider settings)"
+			what = "the profiles table: " + consent.Profiles
 		case transfer.ConsentAPIKey:
 			what = "an API key for " + consent.Provider
 			if consent.EnvVar != "" {

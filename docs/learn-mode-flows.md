@@ -146,7 +146,8 @@ and saved as a selector over the provider file it already carried, so the settin
 endpoint and key stay in `models.json`. For opencode2, a model moved to another provider is asked about before it is
 saved. For Codex, secrets, network rules, plain settings such as the model, the reviewed sandbox, approval and
 web search settings, and a switched `model_provider` or `profile` are saved today, and a changed or added
-`profiles` table is asked about with its limits inside. For pi, the same rules cover its own settings file, and a change in its provider
+`profiles` table is asked about, its question naming the keys it changed and, for the sandbox, approval and web search
+keys, the values and effects the top-level settings name, while its limits still refuse. For pi, the same rules cover its own settings file, and a change in its provider
 or MCP file is named and left out.
 
 ### What a session saves

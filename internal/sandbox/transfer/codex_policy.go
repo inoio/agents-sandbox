@@ -39,10 +39,14 @@ const (
 	keyCodexQueryParams    = "query_params"
 	keyCodexAPIVersion     = "api-version"
 	codexReadOnly          = "read-only"
+	codexWorkspaceWrite    = "workspace-write"
 	codexFullAccess        = "danger-full-access"
 	codexShellTool         = "shell_tool"
 	codexSearchOff         = "disabled"
 	codexApprovalNever     = "never"
+	// codexApprovalOnRequest is the policy codex starts with for the workspace
+	// the launcher trusts.
+	codexApprovalOnRequest = "on-request"
 	// codexAuthHeader is the header codex sends a provider's key in.
 	codexAuthHeader = "authorization"
 )
@@ -81,6 +85,10 @@ var (
 	codexProviderNumbers = []string{
 		"request_max_retries", "stream_max_retries", "stream_idle_timeout_ms", "websocket_connect_timeout_ms",
 	}
+	// codexSearchModes are the web_search values the rows review.
+	codexSearchModes = []string{codexSearchOff, "cached", "indexed", "live"}
+	// codexSandboxModes are the sandbox_mode values the rows review.
+	codexSandboxModes = []string{codexReadOnly, codexWorkspaceWrite, codexFullAccess}
 
 	// codexState is what codex records in its config about its own use.
 	codexState = [][]string{
@@ -328,10 +336,14 @@ func codexProfileSwitchConsent(
 }
 
 // codexProfilesTableConsent is the consent a changed or added profiles table
-// needs, asked as one part. A change that a line cannot judge asks nothing and
-// refuses as before: a program, a credential-shaped key or value, the endpoint
-// or key of a provider entry the baseline holds, and an endpoint the policy
-// would refuse.
+// needs, asked as one part. Its ask names, per profile, the keys that changed,
+// and for a changed sandbox_mode, approval_policy or web_search key also the
+// value and the effect the root rows word. A change that a line cannot judge
+// asks nothing and refuses as before: a program, a credential-shaped key or
+// value, the endpoint or key of a provider entry the baseline holds, an
+// endpoint the policy would refuse, a security value the root rows show no
+// effect for, and a profile's model_provider that aims neither at a provider
+// codex defines nor at an entry of the launch config's provider table.
 func codexProfilesTableConsent(
 	_ opencode2Policy, keyPath []string, _ *configdecode.TransferValue, ctx *PolicyContext,
 ) (Consent, bool) {
@@ -340,11 +352,15 @@ func codexProfilesTableConsent(
 		return Consent{}, false
 	}
 	table := lookupMember(ctx.Document, keyCodexProfiles)
-	if table == nil || codexProfilesChangeRefusesToSave(ctx, table) {
+	if table == nil {
+		return Consent{}, false
+	}
+	named, ok := codexProfilesAskText(ctx, table)
+	if !ok {
 		return Consent{}, false
 	}
 	return Consent{
-		Kind: ConsentProfiles, Provider: "", Host: "", EnvVar: "", Integration: "",
+		Kind: ConsentProfiles, Provider: "", Host: "", EnvVar: "", Integration: "", Profiles: named,
 	}, true
 }
 
@@ -352,29 +368,71 @@ func codexProfilesTableConsent(
 // loads something a single consent line cannot judge.
 var codexProfileProgramKeys = []string{hookCommand, "notify"}
 
-// codexProfilesChangeRefusesToSave reports whether the session's profiles
-// change holds a member that one consent line cannot judge: a changed program
-// member, or a changed endpoint or key where the baseline holds the provider
-// it configures. Subtrees the baseline still holds change nothing about the
-// ask, so a table that only added entries asks.
-func codexProfilesChangeRefusesToSave(ctx *PolicyContext, table *configdecode.TransferValue) bool {
-	return codexProfilesChangeRefusesAt(ctx, []string{keyCodexProfiles}, table)
+// codexProfileSecurityKeys are the reviewed security settings whose ask names
+// the value and its effect beside the key.
+var codexProfileSecurityKeys = []string{keyCodexSandboxMode, keyCodexApprovalPolicy, keyCodexWebSearch}
+
+// codexProfilesAskText names the session's profiles change for the ask: per
+// profile the keys that changed below it, with value and effect for a security
+// key. ok is false when a change holds what the line cannot name: a limit,
+// an unjudged security value or provider target, an unshowable profile or key,
+// or a changed profile with no key to name.
+func codexProfilesAskText(ctx *PolicyContext, table *configdecode.TransferValue) (string, bool) {
+	var pieces []string
+	tablePath := []string{keyCodexProfiles}
+	for _, profile := range table.Members {
+		profilePath := append(slices.Clone(tablePath), profile.Key)
+		if !codexProfilesMemberChanges(ctx, tablePath, profile) {
+			continue
+		}
+		if codexProfilesMemberRefuses(ctx, profilePath, tablePath, profile) || !PrintableName(profile.Key) {
+			return "", false
+		}
+		keys, ok := codexProfileChangedKeys(ctx, profilePath, profilePath, profile.Value)
+		if !ok || len(keys) == 0 {
+			return "", false
+		}
+		pieces = append(pieces, profile.Key+": "+strings.Join(keys, ", "))
+	}
+	if len(pieces) == 0 {
+		return "", false
+	}
+	return strings.Join(pieces, "; "), true
 }
 
-func codexProfilesChangeRefusesAt(ctx *PolicyContext, path []string, node *configdecode.TransferValue) bool {
+// codexProfileChangedKeys are the keys that changed below the profile at
+// profilePath, each with what the ask claims about it: the key's path below the
+// profile, and for a security key also the value and effect. Subtrees the
+// baseline still holds change nothing the ask names, so a profile that only
+// added entries names its additions.
+func codexProfileChangedKeys(
+	ctx *PolicyContext, profilePath, path []string, node *configdecode.TransferValue,
+) ([]string, bool) {
+	var keys []string
 	for _, member := range node.Members {
+		memberPath := append(slices.Clone(path), member.Key)
 		if !codexProfilesMemberChanges(ctx, path, member) {
 			continue
 		}
-		if codexProfilesMemberRefuses(ctx, path, member) {
-			return true
+		if codexProfilesMemberRefuses(ctx, profilePath, path, member) || !PrintableName(member.Key) {
+			return nil, false
 		}
-		if member.Value.Kind == configdecode.TransferObject &&
-			codexProfilesChangeRefusesAt(ctx, append(slices.Clone(path), member.Key), member.Value) {
-			return true
+		if member.Value.Kind == configdecode.TransferObject {
+			below, ok := codexProfileChangedKeys(ctx, profilePath, memberPath, member.Value)
+			if !ok {
+				return nil, false
+			}
+			keys = append(keys, below...)
+			continue
 		}
+		key := strings.Join(memberPath[len(profilePath):], ".")
+		if named, isSecurity := codexProfileSecurityText(ctx, profilePath, key, member); isSecurity {
+			keys = append(keys, named)
+			continue
+		}
+		keys = append(keys, key)
 	}
-	return false
+	return keys, true
 }
 
 // codexProfilesMemberChanges reports whether member differs from what the
@@ -387,17 +445,111 @@ func codexProfilesMemberChanges(
 }
 
 // codexProfilesMemberRefuses judges one changed member of a table below entry
-// path: a program, or a changed endpoint or key.
+// path under the profile at profilePath: a program, a changed endpoint or key
+// of a provider the baseline holds, a security value the root rows do not show
+// changed, or a provider target the ask names nothing about.
 func codexProfilesMemberRefuses(
-	ctx *PolicyContext, entryPath []string, member configdecode.TransferMember,
+	ctx *PolicyContext, profilePath, entryPath []string, member configdecode.TransferMember,
 ) bool {
 	if slices.Contains(codexProfileProgramKeys, member.Key) {
 		return true
+	}
+	if slices.Contains(codexProfileSecurityKeys, member.Key) {
+		_, judged := codexProfileSecurityText(ctx, profilePath, member.Key, member)
+		return !judged
+	}
+	if member.Key == keyCodexModelProvider {
+		return codexProfileProviderTargetRefuses(ctx, member.Value)
 	}
 	if member.Key != keyCodexBaseURL && member.Key != keyCodexEnvKey {
 		return false
 	}
 	return codexProfilesEndpointOrKeyRefuses(ctx, entryPath, member.Key, member.Value)
+}
+
+// codexProfileSecurityText is what the ask names about a changed security
+// member: the key, the value, and where the root rows word an effect for the
+// value in the sandbox the profile works with, that effect. ok is false when
+// the root rows do not show the value changed under a profile: an off-list
+// word, a reference, or an unreviewed approval policy.
+func codexProfileSecurityText(
+	ctx *PolicyContext, profilePath []string, key string, member configdecode.TransferMember,
+) (string, bool) {
+	if member.Value.Kind != configdecode.TransferString || holdsReference(member.Value.Scalar) {
+		return "", false
+	}
+	var effect settingEffect
+	switch member.Key {
+	case keyCodexSandboxMode:
+		known, ok := codexSandboxEffects[member.Value.Scalar]
+		if !ok {
+			return "", false
+		}
+		effect = known
+	case keyCodexApprovalPolicy:
+		switch member.Value.Scalar {
+		case codexApprovalNever:
+			effect = codexApprovalEffect(nil, member.Value, codexProfileSandboxContext(ctx, profilePath))
+		case codexApprovalOnRequest:
+			effect = harmless
+		default:
+			return "", false
+		}
+	case keyCodexWebSearch:
+		if !slices.Contains(codexSearchModes, member.Value.Scalar) {
+			return "", false
+		}
+		effect = codexWebSearchEffect(nil, member.Value, codexProfileSandboxContext(ctx, profilePath))
+	default:
+		return "", false
+	}
+	text := key + " " + member.Value.Scalar
+	if effect.reason != "" {
+		text += " (" + effect.reason + ")"
+	}
+	return text, true
+}
+
+// codexProfileProviderTargetRefuses judges a changed model_provider inside a
+// profile like the root switch's consent does: an id that is neither a provider
+// codex defines nor an entry of the launch config's provider table has nothing
+// the ask can name it by.
+func codexProfileProviderTargetRefuses(ctx *PolicyContext, value *configdecode.TransferValue) bool {
+	if value.Kind != configdecode.TransferString {
+		return true
+	}
+	return !slices.Contains(codexBuiltInProviders, value.Scalar) &&
+		lookupMember(ctx.Current, codexConfigUnit().ProviderKey, value.Scalar) == nil
+}
+
+// codexProfileSandboxContext is the document codexApprovalEffect and
+// codexWebSearchEffect read for a profile: the sandbox mode the profile works
+// with, its own sandbox_mode given or the config's, which the root rows' words
+// already judge.
+func codexProfileSandboxContext(ctx *PolicyContext, profilePath []string) *configdecode.TransferDocument {
+	root := objectValue()
+	root.Members = []configdecode.TransferMember{{
+		Key: keyCodexSandboxMode, KeyOffset: 0,
+		Value: &configdecode.TransferValue{Kind: configdecode.TransferString, Scalar: codexProfileSandbox(
+			ctx, profilePath,
+		), Tag: "", Members: nil, Elements: nil, Offset: -1},
+	}}
+	//exhaustruct:ignore // a judged document holds only the sandbox mode
+	return &configdecode.TransferDocument{Root: root}
+}
+
+// codexProfileSandbox is the sandbox mode the members of the profile at
+// profilePath work with: the profile's own sandbox_mode where it holds a plain
+// string, since codex merges a profile over the config, and otherwise the
+// config's.
+func codexProfileSandbox(ctx *PolicyContext, profilePath []string) string {
+	if profile := lookupMember(ctx.Document, profilePath...); profile != nil {
+		if sandbox := lookupChild(profile, keyCodexSandboxMode); sandbox != nil &&
+			sandbox.Kind == configdecode.TransferString {
+			return sandbox.Scalar
+		}
+	}
+	return codexSandboxMode(ctx.Document)
 }
 
 // codexProfilesEndpointOrKeyRefuses judges a changed base_url or env_key under
@@ -466,9 +618,7 @@ var codexRows = func() []policyRow {
 	switchRow := reviewedScalarRow(configdecode.TransferBool, jsonTrue, jsonFalse)
 	reasoningSummaries := []string{keyAuto, "concise", "detailed", jsonNone}
 	verbosityLevels := []string{"low", "medium", "high"}
-	searchModes := []string{codexSearchOff, "cached", "indexed", "live"}
 	fileOpeners := []string{"vscode", "vscode-insiders", "windsurf", "cursor", jsonNone}
-	sandboxModes := []string{codexReadOnly, "workspace-write", codexFullAccess}
 	return []policyRow{
 		row(pathRow(codexCredentialStoreDecision),
 			named(secretshape.CredentialStoreKey, secretshape.MCPCredentialStoreKey)).havingWordEffect(
@@ -504,11 +654,11 @@ var codexRows = func() []policyRow {
 		row(wordRow(verbosityLevels...), named("model_verbosity")).saved().
 			havingWordList(verbosityLevels, harmless),
 		row(
-			wordRow(searchModes...),
+			wordRow(codexSearchModes...),
 			named(keyCodexWebSearch),
 		).saved().comparing(CompareHeld).consenting(codexSecurityConsent).havingWordEffect(
 			func(_ []string, word string, _ *configdecode.TransferDocument) bool {
-				return slices.Contains(searchModes, word)
+				return slices.Contains(codexSearchModes, word)
 			},
 			codexWebSearchEffect,
 		),
@@ -533,13 +683,9 @@ var codexRows = func() []policyRow {
 		row(valueRow(codexApprovalDecision), named(keyCodexApprovalPolicy)).
 			saved().comparing(CompareHeld).consenting(codexSecurityConsent).
 			havingEffect(codexApprovalEffect),
-		row(wordRow(sandboxModes...), named(keyCodexSandboxMode)).
+		row(wordRow(codexSandboxModes...), named(keyCodexSandboxMode)).
 			saved().comparing(CompareHeld).consenting(codexSecurityConsent).
-			havingWordValues(map[string]settingEffect{
-				codexReadOnly:     restricts("codex keeps its commands from writing").otherwise(codexSandboxDefault),
-				"workspace-write": restricts("codex limits where its commands write").otherwise(codexSandboxDefault),
-				codexFullAccess:   harmless,
-			}, undecided),
+			havingWordValues(codexSandboxEffects, undecided),
 
 		row(objectRow, providers).saved().having(harmless),
 		row(pathRow(codexProviderDecision), providers, id).
@@ -667,6 +813,14 @@ func codexSandboxMode(document *configdecode.TransferDocument) string {
 		return mode.Scalar
 	}
 	return codexFullAccess
+}
+
+// codexSandboxEffects is the effect of each reviewed sandbox_mode value; the
+// profiles ask reads it to word what a profile's own mode changes.
+var codexSandboxEffects = map[string]settingEffect{
+	codexReadOnly:       restricts("codex keeps its commands from writing").otherwise(codexSandboxDefault),
+	codexWorkspaceWrite: restricts("codex limits where its commands write").otherwise(codexSandboxDefault),
+	codexFullAccess:     harmless,
 }
 
 // codexApprovalEffect judges an approval policy against on-request, codex's

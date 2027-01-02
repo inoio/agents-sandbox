@@ -927,7 +927,7 @@ model = "gpt-5"
 			},
 		},
 		"profiles table": {
-			description: "the profiles table (each profile's model and provider settings)",
+			description: "the profiles table: work: model",
 			baseline: `model = "gpt-5"
 profile = "work"
 model_reasoning_effort = "low"
@@ -1051,7 +1051,7 @@ model = "gpt-4"
 	save.ui.SelectFn = func(prompt string, choices []termio.Choice, defaultKey string) (string, error) {
 		prompts++
 		if prompts == 1 {
-			require.Contains(t, prompt, "the profiles table (each profile's model and provider settings)")
+			require.Contains(t, prompt, "the profiles table: work: model")
 			return saveSelectionChange, nil
 		}
 		return defaultKey, nil
