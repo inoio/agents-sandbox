@@ -216,7 +216,6 @@ func buildReconfigPlan(
 	if live.configUnreadable {
 		plan.Recreate = true
 		plan.Changes = append([]reconfig.Change{{Label: unreadableVMConfigChangeLabel}}, plan.Changes...)
-		plan.RecordingEnded = false
 	}
 	return plan, imageChanged
 }

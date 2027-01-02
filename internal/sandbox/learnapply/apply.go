@@ -286,9 +286,7 @@ func applyFinding(finding analyser.Finding, opts ApplyOptions, batch applyBatch)
 		return result
 	}
 	if !selectedByDialog {
-		var ok bool
-		finding, plans, ok = reviewedFinding(finding, plans, opts, batch, &result)
-		if !ok {
+		if !reviewedFinding(&finding, &plans, opts, batch, &result) {
 			return result
 		}
 	}
@@ -297,35 +295,38 @@ func applyFinding(finding analyser.Finding, opts ApplyOptions, batch applyBatch)
 
 // reviewedFinding asks about one finding and remembers a decline. Hosts left
 // out of an egress lock are carved from the finding and its writes planned
-// again. ok is false when the finding was declined or failed, as result says.
+// again. It reports false when the finding was declined or failed, as result
+// says; finding and plans are updated only for an accepted answer, so nothing
+// unplannable reaches the writes.
 func reviewedFinding(
-	finding analyser.Finding, plans []plannedWrite, opts ApplyOptions, batch applyBatch, result *ApplyResult,
-) (analyser.Finding, []plannedWrite, bool) {
-	shown := withSavedSecretWarning(findingAsPlanned(finding, plans), plans, opts)
-	accepted, excluded, err := askApplyOrAcceptAll(opts, shown, plans)
+	finding *analyser.Finding, plans *[]plannedWrite, opts ApplyOptions, batch applyBatch, result *ApplyResult,
+) bool {
+	shown := withSavedSecretWarning(findingAsPlanned(*finding, *plans), *plans, opts)
+	accepted, excluded, err := askApplyOrAcceptAll(opts, shown, *plans)
 	if err != nil {
 		result.Outcome = OutcomeFailed
 		result.Err = err.Error()
-		return finding, plans, false
+		return false
 	}
 	if !accepted {
 		result.Outcome = OutcomeDeclined
 		if !opts.RememberDeclinesOnlyIfAccepted {
 			rememberDecline(result, opts.Slug)
 		}
-		return finding, plans, false
+		return false
 	}
 	if len(excluded) == 0 {
-		return finding, plans, true
+		return true
 	}
-	finding = withEgressExceptions(finding, excluded)
-	plans, refusal, planErr := planWrites(finding, opts, batch)
+	*finding = withEgressExceptions(*finding, excluded)
+	planned, refusal, planErr := planWrites(*finding, opts, batch)
 	if refusal != nil || planErr != nil {
 		stopped, _ := stopPlanning(*result, refusal, planErr)
 		*result = stopped
-		return finding, plans, false
+		return false
 	}
-	return finding, plans, true
+	*plans = planned
+	return true
 }
 
 func selectManagedConfigForApply(

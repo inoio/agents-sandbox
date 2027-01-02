@@ -3,6 +3,7 @@ package reconfig
 import (
 	"context"
 	"errors"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -625,6 +626,17 @@ func TestPlanReconfigRecordingEnd(t *testing.T) {
 			wantRecreate: true,
 			wantListing:  []string{"image:"},
 		},
+		{
+			name: "an unchanged network records no end",
+			flags: ChangeFlags{
+				LearnRecording: true,
+				Network: SettingDiff{
+					Changed: false, AppliedRecorded: true, Applied: entries, Desired: entries,
+				},
+			},
+			wantRecreate:       false,
+			wantRecordingEnded: false,
+		},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -649,6 +661,48 @@ func TestPlanReconfigRecordingEnd(t *testing.T) {
 				if change.Label == changeLabelNetworkPolicy && tc.wantRecordingEnded {
 					t.Errorf("a recording end listed the network policy change %+v", change)
 				}
+			}
+		})
+	}
+}
+
+// TestNetworkRecordingEndNeedsTheRecordedEntries pins the recording-end check
+// directly: it needs the applied entries recorded and no entry difference, so a
+// state without the marker is never read as "the observation overlay is gone".
+func TestNetworkRecordingEndNeedsTheRecordedEntries(t *testing.T) {
+	used := network.Policy{
+		Profiles:    []network.Profile{network.ProfileNone},
+		EgressAllow: []string{"used.example"},
+	}
+	entries := used.Describe()
+
+	for _, tc := range []struct {
+		name string
+		diff SettingDiff
+		want bool
+	}{
+		{
+			name: "recorded entries that this run wants again",
+			diff: SettingDiff{Changed: true, AppliedRecorded: true, Applied: entries, Desired: entries},
+			want: true,
+		},
+		{
+			name: "entries that were never recorded",
+			diff: SettingDiff{Changed: true, AppliedRecorded: false},
+			want: false,
+		},
+		{
+			name: "an entry difference",
+			diff: SettingDiff{
+				Changed: true, AppliedRecorded: true, Applied: entries,
+				Desired: append(slices.Clone(entries), "egress-allow: telemetry.example"),
+			},
+			want: false,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if diff := cmp.Diff(tc.want, networkRecordingEnd(tc.diff)); diff != "" {
+				t.Errorf("networkRecordingEnd(%+v) = wrong bool (-want +got):\n%s", tc.diff, diff)
 			}
 		})
 	}

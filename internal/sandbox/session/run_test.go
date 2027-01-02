@@ -629,7 +629,7 @@ func TestRunLearnMarksTheRecording(t *testing.T) {
 		"sleep 1h": msbtest.NewTestResult(true, 0, "", "", nil),
 	}
 
-	base := network.Policy{}
+	base := network.Policy{EgressAllow: []string{"used.example"}}
 	for _, tc := range []struct {
 		name string
 		// overlay is the policy the fake returns from Overlay: for a passive
@@ -667,7 +667,7 @@ func TestRunLearnMarksTheRecording(t *testing.T) {
 
 			if err := Run(
 				context.Background(),
-				resolvedRunOptions(t, options.RunOptions{Learn: true, Agent: "opencode2"}),
+				resolvedRunOptions(t, options.RunOptions{Learn: true, Agent: "opencode2", Network: base}),
 				options.ModeSkipVM,
 				ui,
 			); err != nil {

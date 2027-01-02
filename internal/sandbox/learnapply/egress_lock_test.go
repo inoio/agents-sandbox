@@ -28,6 +28,10 @@ func excludableLockFinding() analyser.Finding {
 	return finding
 }
 
+// errNoScriptedAnswer is the input error the mock returns once its answer
+// queue is used up; tests assert it as the failure's cause.
+var errNoScriptedAnswer = errors.New("no scripted answer")
+
 // modifyUI returns an interactive UI whose Select answers modify and whose
 // Input answers come from the returned queue. prompts captures every prompt it was asked.
 func modifyUI() (*termiotest.Mock, *[]string, *[]string) {
@@ -41,7 +45,7 @@ func modifyUI() (*termiotest.Mock, *[]string, *[]string) {
 	ui.InputFn = func(prompt, _ string) (string, error) {
 		prompts = append(prompts, prompt)
 		if len(queue) == 0 {
-			return "", errors.New("no scripted answer")
+			return "", errNoScriptedAnswer
 		}
 		answer := queue[0]
 		queue = queue[1:]
@@ -74,46 +78,103 @@ func wroteSharedEgressAllow(t *testing.T, cp configpaths.ConfigPaths) []string {
 // takes the hosts the user left out of the additive write. A fully emptied entry list stays additive, so the planner
 // re-resolves the list instead of writing the analysed one.
 func TestWithEgressExceptionsCarvesTheNumberedHosts(t *testing.T) {
-	allow := excludableLockFinding().Writes[1].ConfigKey()
+	finding := excludableLockFinding()
+	sourceAllow := finding.Writes[1].ConfigKey()
 
-	finding := withEgressExceptions(excludableLockFinding(), []string{"telemetry.example"})
-	carved := finding.Writes[1].ConfigKey()
+	carvedFinding := withEgressExceptions(finding, []string{"telemetry.example"})
+	carved := carvedFinding.Writes[1].ConfigKey()
 	require.Equal(t, []string{"login.example", "used.example"}, carved.AddEntries)
 	require.Equal(t, []string{"login.example"}, carved.LoginHosts, "the carve leaves the login list to the planner")
 
-	emptied := withEgressExceptions(
-		excludableLockFinding(),
-		[]string{"used.example", "telemetry.example", "login.example"},
-	).Writes[1].ConfigKey()
+	emptiedFinding := withEgressExceptions(finding, []string{"used.example", "telemetry.example", "login.example"})
+	emptied := emptiedFinding.Writes[1].ConfigKey()
 	require.NotNil(t, emptied.AddEntries)
 	require.Empty(t, emptied.AddEntries)
-	require.Equal(t, []string{"login.example", "telemetry.example", "used.example"}, allow.AddEntries,
-		"the carve never mutates the finding it was derived from")
+
+	require.Same(t, sourceAllow, finding.Writes[1].ConfigKey(),
+		"the carve works on clipped-on writes and the finding it was derived from keeps its own")
+	require.Equal(t, []string{"login.example", "telemetry.example", "used.example"}, sourceAllow.AddEntries,
+		"and its entries are unchanged")
 }
 
 // TestNumberedDestinationsNumbersTheHostsItAdds pins that the dialog numbers
 // exactly the hosts the write adds, in the order rendered: used destinations
 // first, then the login hosts kept for the agent, one number each; the entries
-// already allowed and the denied destinations stay unnumbered.
+// already allowed and the denied destinations stay unnumbered. Shapes without
+// content stay unlisted: no observed destinations, an uncounted observation,
+// and no denied destination render no header, no request count, and no block.
 func TestNumberedDestinationsNumbersTheHostsItAdds(t *testing.T) {
-	finding := excludableLockFinding()
-	allow, ok := egressAllowWriteOf(finding)
-	require.True(t, ok)
-	numbered, lines := numberedDestinations(finding.Evidence, allow)
-
-	require.Equal(t, []string{"used.example", "telemetry.example", "login.example"}, numbered)
-	joined := strings.Join(lines, "\n")
-	require.Contains(t, joined, "Allowed (1 requests observed by the proxy):")
-	for _, want := range []string{
-		"  1. used.example",
-		"  2. telemetry.example",
-		"  3. login.example (kept for the agent's login)",
-		"  = already.example (already allowed)",
-		"  = old.example (already allowed)",
-		"Denied, not allowed:",
-		"  - evil.example",
+	for _, tc := range []struct {
+		name         string
+		finding      func() analyser.Finding
+		wantNumbered []string
+		wantLines    []string
+	}{
+		{
+			name:         "numbered in the order rendered",
+			finding:      excludableLockFinding,
+			wantNumbered: []string{"used.example", "telemetry.example", "login.example"},
+			wantLines: []string{
+				"Allowed (1 requests observed by the proxy):",
+				"  1. used.example",
+				"  2. telemetry.example",
+				"  3. login.example (kept for the agent's login)",
+				"  = already.example (already allowed)",
+				"  = old.example (already allowed)",
+				"Denied, not allowed:",
+				"  - evil.example",
+			},
+		},
+		{
+			name: "without observed destinations there is no Allowed header",
+			finding: func() analyser.Finding {
+				finding := excludableLockFinding()
+				finding.Evidence.Destinations = nil
+				allow := finding.Writes[1].ConfigKey()
+				allow.AddEntries = []string{"login.example"}
+				return finding
+			},
+			wantNumbered: []string{"login.example"},
+			wantLines: []string{
+				"  1. login.example (kept for the agent's login)",
+				"  = already.example (already allowed)",
+				"  = old.example (already allowed)",
+				"  = telemetry.example (already allowed)",
+				"  = used.example (already allowed)",
+				"Denied, not allowed:",
+				"  - evil.example",
+			},
+		},
+		{
+			name: "an uncounted observation shows no request count and no denied block",
+			finding: func() analyser.Finding {
+				finding := excludableLockFinding()
+				finding.Evidence.Count = 0
+				finding.Evidence.Destinations = []string{"telemetry.example"}
+				finding.Evidence.Denied = nil
+				allow := finding.Writes[1].ConfigKey()
+				allow.AddEntries = []string{"telemetry.example"}
+				allow.LoginHosts = nil
+				allow.Value = []string{"telemetry.example", "b.example"}
+				return finding
+			},
+			wantNumbered: []string{"telemetry.example"},
+			wantLines: []string{
+				"Allowed (observed by the proxy):",
+				"  1. telemetry.example",
+				"  = b.example (already allowed)",
+			},
+		},
 	} {
-		require.Contains(t, joined, want)
+		t.Run(tc.name, func(t *testing.T) {
+			finding := tc.finding()
+			allow, ok := egressAllowWriteOf(finding)
+			require.True(t, ok)
+			numbered, lines := numberedDestinations(finding.Evidence, allow)
+
+			require.Equal(t, tc.wantLines, lines)
+			require.Equal(t, tc.wantNumbered, numbered)
+		})
 	}
 }
 
@@ -227,12 +288,15 @@ func TestAskEgressLockSkipsAndAccepts(t *testing.T) {
 // TestAskEgressLockReadsTheExceptionsByNumber pins that Modify's exceptions
 // answer accepts space- or comma-separated numbers, deduplicates them, re-reads
 // an invalid answer with the problem named, and fails the lock after too many.
+// The failure wraps the input error that stopped it, so a retry keeps the
+// cause.
 func TestAskEgressLockReadsTheExceptionsByNumber(t *testing.T) {
 	for _, tc := range []struct {
 		name         string
 		answers      []string
 		wantExcluded []string
 		wantErr      string
+		wantCause    error
 		wantPrompts  []string
 	}{
 		{
@@ -263,14 +327,30 @@ func TestAskEgressLockReadsTheExceptionsByNumber(t *testing.T) {
 			wantPrompts:  []string{egressExceptionsPrompt, `"4" is not a number from 1 to 3. ` + egressExceptionsPrompt},
 		},
 		{
+			name:         "zero is not a number",
+			answers:      []string{"0", "2"},
+			wantExcluded: []string{"telemetry.example"},
+		},
+		{
+			name:         "a negative number is not one",
+			answers:      []string{"-3", "1"},
+			wantExcluded: []string{"used.example"},
+		},
+		{
+			name:         "a fourth invalid answer still re-reads",
+			answers:      []string{"no", "no", "no", "no", "2"},
+			wantExcluded: []string{"telemetry.example"},
+		},
+		{
 			name:    "too many invalid answers fail",
-			answers: []string{"no", "no", "no", "no", "no", "no"},
+			answers: []string{"no", "no", "no", "no", "no"},
 			wantErr: "too many invalid inputs naming the hosts to leave out",
 		},
 		{
-			name:    "end of input fails the lock",
-			answers: nil,
-			wantErr: "ask which hosts to leave out",
+			name:      "end of input fails the lock",
+			answers:   nil,
+			wantErr:   "ask which hosts to leave out",
+			wantCause: errNoScriptedAnswer,
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -289,6 +369,9 @@ func TestAskEgressLockReadsTheExceptionsByNumber(t *testing.T) {
 				require.False(t, accepted)
 				require.Nil(t, excluded)
 				require.Contains(t, err.Error(), tc.wantErr)
+				if tc.wantCause != nil {
+					require.ErrorIs(t, err, tc.wantCause, "the failure wraps the input error as its cause")
+				}
 				return
 			}
 			require.NoError(t, err)
@@ -303,16 +386,19 @@ func TestAskEgressLockReadsTheExceptionsByNumber(t *testing.T) {
 }
 
 // TestAskEgressLockReportsThePromptErrorAndAnUnknownAnswer pins that a failed
-// select question fails the lock (never an acceptance), and a scripted answer
-// neither the dialog offered nor the plain ones declines it, as Select's
-// invalid retry would.
+// select question fails the lock (never an acceptance, with the prompt error
+// kept as the cause), and a scripted answer neither the dialog offered nor the
+// plain ones declines it, as Select's invalid retry would.
 func TestAskEgressLockReportsThePromptErrorAndAnUnknownAnswer(t *testing.T) {
+	selectErr := errors.New("select boom")
 	ui := &termiotest.Mock{IsInteractiveResult: true}
 	ui.SelectFn = func(question string, _ []termio.Choice, _ string) (string, error) {
-		return "", errors.New("select boom")
+		return "", selectErr
 	}
-	_, _, err := askEgressLock(ui, excludableLockFinding(), lockAllowOf(excludableLockFinding()), nil)
+	accepted, _, err := askEgressLock(ui, excludableLockFinding(), lockAllowOf(excludableLockFinding()), nil)
 	require.Error(t, err)
+	require.False(t, accepted, "a failed dialog is never read as an acceptance")
+	require.ErrorIs(t, err, selectErr, "the wrap keeps the prompt error as the cause")
 	require.Contains(t, err.Error(), "ask to apply the lock")
 	require.Contains(t, err.Error(), "select boom")
 

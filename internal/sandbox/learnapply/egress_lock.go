@@ -71,8 +71,11 @@ func askExcludedHosts(ui promptUI, numbered []string) ([]string, error) {
 func parseEgressExceptions(line string, numbered []string) ([]string, string, bool) {
 	var excluded []string
 	for _, token := range strings.FieldsFunc(line, func(r rune) bool { return r == ',' || unicode.IsSpace(r) }) {
-		number, err := strconv.Atoi(token)
-		if err != nil || number < 1 || number > len(numbered) {
+		// Atoi yields 0 for an unparsable token and the clamped integer for an
+		// out-of-range one, so the bounds alone reject both; a token with a
+		// nonzero readable number is only invalid when out of range.
+		number, _ := strconv.Atoi(token)
+		if number < 1 || number > len(numbered) {
 			return nil, token, false
 		}
 		if !slices.Contains(excluded, numbered[number-1]) {
@@ -98,6 +101,7 @@ func egressLockPrompt(evidence analyser.Evidence, lines, notes []string) string 
 // capitalize upper-cases the first byte of an ASCII summary.
 func capitalize(s string) string {
 	if s == "" {
+		// gomutants:disable-next-line RETURN_ZERO reason="the branch runs only when s is empty, so returning s and returning empty are the same"
 		return s
 	}
 	return strings.ToUpper(s[:1]) + s[1:]

@@ -1703,6 +1703,67 @@ func TestApplyFailsWhenThePromptFails(t *testing.T) {
 	}
 }
 
+// TestReviewedFindingStopsAnUnplannableCarve pins the carve's re-plan contract:
+// after hosts are left out the writes are planned again, and a re-plan that
+// cannot go through stops the finding again — a refusal skips it with the
+// refusal named, a policy that cannot be read fails it so a retry of a replayed
+// session can complete it — with no plans left for the writes.
+func TestReviewedFindingStopsAnUnplannableCarve(t *testing.T) {
+	for _, tc := range []struct {
+		name        string
+		wantOutcome Outcome
+		sabotage    func(t *testing.T, cp configpaths.ConfigPaths)
+		wantNote    string
+	}{
+		{
+			name:        "a refusal of the re-planned writes skips the carved lock",
+			wantOutcome: OutcomeSkipped,
+			sabotage: func(t *testing.T, cp configpaths.ConfigPaths) {
+				require.NoError(t, os.MkdirAll(cp.ProjectConfigDir(), 0o700))
+				require.NoError(t, os.WriteFile(
+					filepath.Join(cp.ProjectConfigDir(), "config.yaml"),
+					[]byte("network:\n  profile: public\n"), 0o600,
+				))
+			},
+			wantNote: "network.profile is set by the project config",
+		},
+		{
+			name:        "a policy that cannot be read fails the carved lock",
+			wantOutcome: OutcomeFailed,
+			sabotage: func(t *testing.T, cp configpaths.ConfigPaths) {
+				require.NoError(t, os.MkdirAll(cp.UserConfigDir(), 0o700))
+				require.NoError(t, os.WriteFile(
+					filepath.Join(cp.UserConfigDir(), "config.yaml"),
+					[]byte("network: [unclosed\n"), 0o600,
+				))
+			},
+			wantNote: "the network policy cannot be read to add to it",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			configpathstest.WithMockConfigPaths(t)
+			withNetworkEnvUnset(t)
+			cp := configpaths.Get()
+			writeSlugConfig(t, cp, "network:\n  egress-allow: [old.example]\n")
+			tc.sabotage(t, cp)
+			ui, _, queue := modifyUI()
+			*queue = []string{"2"}
+			finding := excludableLockFinding()
+			result := ApplyResult{}
+			var plans []plannedWrite
+
+			ok := reviewedFinding(&finding, &plans, ApplyOptions{
+				Paths: cp, Slug: testSlug, UI: ui, Mode: options.ModeRun,
+			}, newApplyBatch(nil), &result)
+
+			require.False(t, ok, "an unplannable carve is not accepted")
+			require.Equal(t, tc.wantOutcome, result.Outcome, result.Note)
+			require.Contains(t, result.Note, tc.wantNote)
+			require.Empty(t, plans, "a stopped finding leaves no write planned")
+		})
+	}
+}
+
 // TestApplyReportsAFailedDeclineRecord pins that a decline the applier could not
 // persist is surfaced: the finding is declined, but the run reports that the
 // memory was not updated.

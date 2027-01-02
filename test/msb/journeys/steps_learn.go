@@ -588,9 +588,8 @@ func completeLearnPrompt(segment string, prompts []learnPrompt) (learnPrompt, bo
 			earliest = index
 		}
 	}
-	if earliest == len(visible) {
-		return learnPrompt{}, false
-	}
+	// A prompt marker the earliest search never found cannot match here: an
+	// unseen marker yields -1, and the earliest match is below the segment end.
 	for _, prompt := range prompts {
 		index := strings.Index(visible, driver.MarkerText(prompt.marker))
 		if index == earliest &&
