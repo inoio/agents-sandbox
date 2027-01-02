@@ -3,11 +3,15 @@ name: mutation
 # Mutation testing mutates the code and checks whether the suite notices. It is
 # deliberately not a gate: gomutants has no pass/fail threshold (a LIVED mutant
 # is either a missing assertion or a genuinely equivalent mutation), so closing
-# one is human judgement, not a check. This workflow runs on every PR that can
-# change the code (and on manual dispatch); it is never a required check and
-# never a release prerequisite (see `.operator-shared/specs/ci/mutation-testing.md`).
+# one is human judgement, not a check. This workflow runs on every ready PR that
+# can change the code (and on manual dispatch), skipping draft PRs until
+# `ready_for_review`; it is never a required check and never a release
+# prerequisite (see `.operator-shared/specs/ci/mutation-testing.md`).
 on:
   pull_request:
+    # Declaring types replaces the default set, so the defaults repeat and
+    # `ready_for_review` re-triggers the sweep when a draft is marked ready.
+    types: [opened, synchronize, reopened, ready_for_review]
     # A change that cannot alter which mutants exist need not pay the
     # module-wide coverage pass: the sweep is about Go code, so docs, the
     # operator brain, templates, the Homebrew formula, the dev VM, repo agent
@@ -36,6 +40,7 @@ permissions:
 jobs:
   mutation:
     name: mutation (changed lines)
+    if: ${{ github.event_name != 'pull_request' || github.event.pull_request.draft != true }}
     runs-on: ubuntu-latest
     permissions:
       contents: read

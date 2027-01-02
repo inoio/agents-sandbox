@@ -482,10 +482,14 @@ change from that file.
 This applies to codex when `experimental.strict-config-transfer` is `true`. The first-run copy of `~/.codex/config.toml`
 then follows a policy reviewed against codex 0.180.0, and the file is copied whole or not at all:
 
-- Copied are the model and reasoning settings, size limits, `web_search`, `file_opener`, `sandbox_mode`,
-  `approval_policy` with `on-request`, `cli_auth_credentials_store` and `mcp_oauth_credentials_store` with `file` or `auto`, the theme and
+- Copied are the model and reasoning settings, size limits, `web_search`, `file_opener`, `approval_policy` with
+  `on-request`, `cli_auth_credentials_store` and `mcp_oauth_credentials_store` with `file` or `auto`, the theme and
   a few display switches, and `model_providers` entries. `keyring` and `ephemeral` are yours to decide: the sandbox
   probably has no keyring, and an ephemeral login is lost. Comments are not copied.
+- `sandbox_mode` imports `read-only` and `danger-full-access`. A host `workspace-write` value is left out, and the
+  [import summary](#choosing-what-to-import) names it with its reason: codex's own sandbox is redundant, the VM is
+  the boundary for codex's commands. Without it, codex keeps the launcher's default (`danger-full-access`), and
+  codex with no sandbox of its own turns `web_search = "cached"` into live search.
 - Of `features`, only these switches are copied: `shell_tool`, `view_image`, `sleep_tool`, `unified_exec`,
   `shell_snapshot`, `multi_agent`, `goals`, `fast_mode`, `ultrafast_mode`, `image_generation`, `mentions_v2`,
   `prevent_idle_sleep`, `enable_request_compression`, `unbounded_connection_retries` and

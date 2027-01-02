@@ -249,10 +249,11 @@ Identical paths in the second column are shared artifacts. Run it once per set a
 | `deadcode` matrix | `microsandbox_ffi_path`, `integration microsandbox_ffi_path`, `msb microsandbox_ffi_path`, `integration msb microsandbox_ffi_path` |
 | `test-integration` | `integration microsandbox_ffi_path` |
 | `test-msb*` family | `msb` (embedded FFI, deliberate) |
-| `build`, `run`, `fmt`, `vulncheck`, `mutation` | none |
+| `build`, `run`, `fmt`, `fmt-changed`, `validate-fmt`, `validate-fmt-changed`, `vulncheck`, `mutation` | none |
 
-The scoped inner-loop targets (`test-changed`, `coverage-patch-changed`, `compile-changed`, `lint-changed`, and
-`PKGS=<patterns>` on `test`/`test-uncached`/`test-race`/`coverage`/`coverage-junit`/`coverage-patch`/`compile-all`)
+The scoped inner-loop targets (`test-changed`, `coverage-patch-changed`, `compile-changed`, `lint-changed`,
+`fmt-changed`, `validate-fmt-changed`, and `PKGS=<patterns>` on
+`test`/`test-uncached`/`test-race`/`coverage`/`coverage-junit`/`coverage-patch`/`compile-all`)
 use the same flags as their full counterparts, so they reuse the gate's cache variants instead of
 building a separate path- or tag-dependent one. The exception is `test-integration` (which also accepts `PKGS`): it
 uses the `integration microsandbox_ffi_path` tags but does not set `GOFLAGS_TRIMPATH`, so with default `GOFLAGS` it
