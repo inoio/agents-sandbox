@@ -727,28 +727,82 @@ if_has_positive_clause() {
   if_has_clause_conjunct "$expr" "$clause"
 }
 
+# if_offset_negated EXPR OFFSET: succeed when the expression position OFFSET
+# sits under an odd number of `!` operators, directly (`!predicate`) or through
+# an enclosing negated parenthesized group (`!(... predicate ...)`).
+if_offset_negated() {
+  local expr="$1" offset="$2" i char quote="" parity=0 run=0 depth=0
+  local -a parent_parity=()
+  for ((i = 0; i < offset; i++)); do
+    char="${expr:i:1}"
+    if [[ -n "$quote" ]]; then
+      [[ "$char" == "$quote" ]] && quote=""
+      continue
+    fi
+    case "$char" in
+      "'"|'"') quote="$char" ;;
+      '!') run=$((run + 1)) ;;
+      '(')
+        parent_parity[depth]="$parity"
+        parity=$((parity ^ (run % 2)))
+        depth=$((depth + 1))
+        run=0
+        ;;
+      ')')
+        if [[ "$depth" -gt 0 ]]; then
+          depth=$((depth - 1))
+          parity="${parent_parity[depth]}"
+        fi
+        run=0
+        ;;
+      ' '|$'\t') ;;
+      *) run=0 ;;
+    esac
+  done
+  [[ $((parity ^ (run % 2))) -ne 0 ]]
+}
+
+# if_has_unnegated_substring EXPR NEEDLE: succeed when NEEDLE occurs in EXPR
+# outside a negation, so `!(... NEEDLE ...)` does not count.
+if_has_unnegated_substring() {
+  local expr="$1" needle="$2" rest="$1" before offset=0
+  while [[ "$rest" == *"$needle"* ]]; do
+    before="${rest%%"$needle"*}"
+    offset=$((offset + ${#before}))
+    if ! if_offset_negated "$expr" "$offset"; then
+      return 0
+    fi
+    rest="${rest#*"$needle"}"
+    offset=$((offset + ${#needle}))
+  done
+  return 1
+}
+
 # if_has_positive_predicate EXPR PREDICATE: succeed when PREDICATE occurs in
-# EXPR without negation (`!` or `!(...)`) or a false comparison (`== false` /
-# `!= true`). Unlike if_has_clause_conjunct it also finds a predicate inside a
-# disjunction, so it can validate a positive arm of a nested condition.
+# EXPR outside a negation (`!predicate`, `!(... predicate ...)`) or a false
+# comparison (`== false` / `!= true`). Unlike if_has_clause_conjunct it also
+# finds a predicate inside a disjunction, so it can validate a positive arm of
+# a nested condition.
 if_has_positive_predicate() {
-  local rest="$1" predicate="$2" before after
+  local expr="$1" predicate="$2" rest="$1" before after offset=0 trailing
   while [[ "$rest" == *"$predicate"* ]]; do
     before="${rest%%"$predicate"*}"
+    offset=$((offset + ${#before}))
     after="${rest#*"$predicate"}"
+    trailing="$after"
     while true; do
-      before="${before%"${before##*[![:space:]]}"}"
-      if [[ "$before" == *'(' ]]; then
-        before="${before%'('}"
+      trailing="${trailing#"${trailing%%[![:space:]]*}"}"
+      if [[ "$trailing" == ')'* ]]; then
+        trailing="${trailing:1}"
       else
         break
       fi
     done
-    after="${after#"${after%%[![:space:]]*}"}"
-    if [[ "$before" != *'!' ]] \
-      && [[ ! "$after" =~ ^(==[[:space:]]*false|!=[[:space:]]*true)([^[:alnum:]_]|$) ]]; then
+    if ! if_offset_negated "$expr" "$offset" \
+      && [[ ! "$trailing" =~ ^(==[[:space:]]*false|!=[[:space:]]*true)([^[:alnum:]_]|$) ]]; then
       return 0
     fi
+    offset=$((offset + ${#predicate}))
     rest="$after"
   done
   return 1
@@ -1131,7 +1185,7 @@ assert_label_triggered_job() {
   if ! if_has_positive_predicate "$job_if_normalized" "$predicate"; then
     report "$document '$job' if: is missing the persistent $label label gate"
   elif [[ "$job_if_normalized" == *"github.event_name == 'pull_request'"* ]]; then
-    if [[ "$job_if_normalized" != *"github.event_name == 'pull_request' && $predicate"* ]]; then
+    if ! if_has_unnegated_substring "$job_if_normalized" "github.event_name == 'pull_request' && $predicate"; then
       report "$document '$job' if: is missing the persistent $label label gate (the PR arm must require the label positively)"
     fi
   elif ! if_has_positive_clause "$job_if_normalized" "$predicate"; then

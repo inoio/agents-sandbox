@@ -760,6 +760,18 @@ func TestCIGuards(t *testing.T) {
 		ciGuardsExpect(t, f.root, 1, "ci.yml: 'integration' if: is missing the persistent run-integration label gate")
 	})
 
+	t.Run("ci integration negating the PR and label arm", func(t *testing.T) {
+		t.Parallel()
+		f := newCIGuardsFixture(t)
+		f.replaceInJob(
+			"integration",
+			"(github.event_name == 'pull_request' &&\n      contains(github.event.pull_request.labels.*.name, 'run-integration')))",
+			"!(github.event_name == 'pull_request' &&\n      contains(github.event.pull_request.labels.*.name, 'run-integration')))",
+			false,
+		)
+		ciGuardsExpect(t, f.root, 1, "ci.yml: 'integration' if: is missing the persistent run-integration label gate")
+	})
+
 	t.Run("ci integration blocking a labeled draft", func(t *testing.T) {
 		t.Parallel()
 		f := newCIGuardsFixture(t)

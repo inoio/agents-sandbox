@@ -7,16 +7,17 @@ name: msb (pull request)
 # reprovisioning, the suite itself, the module pin), so a docs-, CI-, or state-only pull request
 # does not pay for twelve VMs.
 #
-# It becomes a required check on `protect main` for those paths once this
-# workflow's `merge_group` declaration is on `main`: the queue needs the check to
-# report, and the `harness` gate job is skipped there while the suite job stays
-# skipped, which GitHub reports as success (the constituent pull request already
-# ran the suite on its own head). The ruleset entry is added after that merge —
-# adding it earlier would block the queue, because the old workflow has no
-# `merge_group` trigger and would never report there. The workflow holds no write scope: it may only read the
-# suite's BuildKit cache. A fork PR passes the cache ref and imports anonymously
-# with no token (the package must be publicly readable); only the login is
-# same-repo scoped. `ci/check-ci-guards.sh` pins the read-only split and the gate.
+# Its jobs are opt-in preflights, not required checks: the journeys shards are
+# label-only and must not enter the ruleset, and the smoke context is not safe
+# to require either because a skipped reusable-workflow caller may not report
+# its nested context. If an msb result must be required, add a fixed-name,
+# non-matrix `if: always()` job that checks the suite jobs' results and require
+# only that job; `merge_group` is declared so it can report there while both
+# suite jobs skip merge groups in this stage. The workflow holds no write
+# scope: it may only read the suite's BuildKit cache. A fork PR passes the cache
+# ref and imports anonymously with no token (the package must be publicly
+# readable); only the login is same-repo scoped. `ci/check-ci-guards.sh` pins
+# the read-only split and the gate.
 on:
   pull_request:
     # Declaring types replaces the default set, so the defaults repeat and
