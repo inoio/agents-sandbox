@@ -1,22 +1,17 @@
-// Command deadcodecheck decides the dead-code gate. It decodes one or more
+// Package deadcodecheck decides the dead-code gate. It decodes one or more
 // `deadcode -json` reports and fails on functions that no `main` package can
 // reach and that carry no `//deadcode:ignore` marker, and on markers that
 // excuse nothing.
-package main
+package deadcodecheck
 
 import (
-	"bufio"
 	"bytes"
 	"encoding/json"
 	"errors"
-	"flag"
 	"fmt"
 	"go/ast"
 	"go/parser"
 	"go/token"
-	"io"
-	"os"
-	"path/filepath"
 	"regexp"
 	"slices"
 	"sort"
@@ -408,140 +403,4 @@ func mergeSourceNames(existing, added string) string {
 	}
 	sort.Strings(names)
 	return strings.Join(names, ",")
-}
-
-// verdicts the command exits with.
-const (
-	exitClean     = 0
-	exitDiagnosis = 1
-	exitError     = 2
-)
-
-func main() {
-	os.Exit(run(os.Args[1:], os.Stdin, os.Stdout, os.Stderr))
-}
-
-// run decides the gate for one invocation. args comes from the command line,
-// stdin carries the module-relative source paths to scan one per line, and the
-// claims are reported on stdout.
-func run(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
-	flags := flag.NewFlagSet("deadcodecheck", flag.ContinueOnError)
-	flags.SetOutput(stderr)
-	reportDir := flags.String("reports", "", "directory holding one deadcode -json payload per build-tag configuration")
-	scope := flags.String(
-		"scope",
-		"all",
-		"all to check that markers excuse something, single to skip that for a package-scoped inspection",
-	)
-	if err := flags.Parse(args); err != nil {
-		return exitError
-	}
-	if *reportDir == "" {
-		fmt.Fprintln(stderr, "deadcodecheck: -reports is required")
-		return exitError
-	}
-	checkStale := false
-	switch *scope {
-	case "all":
-		checkStale = true
-	case "single":
-	default:
-		fmt.Fprintf(stderr, "deadcodecheck: unknown -scope %q, want all or single\n", *scope)
-		return exitError
-	}
-
-	findings, err := loadFindings(*reportDir)
-	if err != nil {
-		fmt.Fprintf(stderr, "deadcodecheck: %v\n", err)
-		return exitError
-	}
-
-	paths, err := sourcePaths(stdin)
-	if err != nil {
-		fmt.Fprintf(stderr, "deadcodecheck: %v\n", err)
-		return exitError
-	}
-
-	var markers []Marker
-	var unusable []string
-	for _, path := range paths {
-		// A marker under test/ is out of the gate's scope: test/ is test code,
-		// so nothing there can be an unmarked finding, and scanning it would
-		// report the marker as excusing nothing.
-		if isTestSource(path) {
-			continue
-		}
-		src, err := os.ReadFile(path)
-		if err != nil {
-			fmt.Fprintf(stderr, "deadcodecheck: %v\n", err)
-			return exitError
-		}
-		found, err := ScanMarkers(path, src)
-		if err != nil {
-			// A marker that cannot be read is itself a failure, but it must not
-			// hide the markers in the files that follow.
-			unusable = append(unusable, err.Error())
-			continue
-		}
-		markers = append(markers, found...)
-	}
-
-	diagnosis := Check(findings, markers, checkStale)
-	diagnosis.Unusable = unusable
-	if diagnosis.Empty() {
-		return exitClean
-	}
-	fmt.Fprintln(stdout, diagnosis.Report())
-	return exitDiagnosis
-}
-
-// loadFindings decodes every report in dir, naming each finding after the
-// configuration its report file is named for. A directory with no reports is an
-// error: the gate must never treat a missing analysis as a clean one.
-func loadFindings(dir string) ([]Finding, error) {
-	entries, err := os.ReadDir(dir)
-	if err != nil {
-		return nil, fmt.Errorf("read report directory %s: %w", dir, err)
-	}
-	var findings []Finding
-	reports := 0
-	for _, entry := range entries {
-		if entry.IsDir() {
-			continue
-		}
-		data, err := os.ReadFile(filepath.Join(dir, entry.Name()))
-		if err != nil {
-			return nil, fmt.Errorf("read report %s: %w", entry.Name(), err)
-		}
-		parsed, err := ParseReport(data)
-		if err != nil {
-			return nil, fmt.Errorf("report %s: %w", entry.Name(), err)
-		}
-		reports++
-		source := strings.TrimSuffix(entry.Name(), ".json")
-		for _, finding := range parsed {
-			finding.Source = source
-			findings = append(findings, finding)
-		}
-	}
-	if reports == 0 {
-		return nil, fmt.Errorf("no deadcode reports in %s", dir)
-	}
-	return findings, nil
-}
-
-// sourcePaths reads the source paths to scan, one per line.
-func sourcePaths(stdin io.Reader) ([]string, error) {
-	var paths []string
-	lines := bufio.NewScanner(stdin)
-	lines.Buffer(make([]byte, 0, 64*1024), 1024*1024)
-	for lines.Scan() {
-		if path := strings.TrimSpace(lines.Text()); path != "" {
-			paths = append(paths, path)
-		}
-	}
-	if err := lines.Err(); err != nil {
-		return nil, fmt.Errorf("read source paths: %w", err)
-	}
-	return paths, nil
 }

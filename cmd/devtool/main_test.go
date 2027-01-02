@@ -204,7 +204,7 @@ func TestRunNoArgs(t *testing.T) {
 	if status != 2 {
 		t.Fatalf("status = %d, want 2", status)
 	}
-	want := "devtool: expected a subcommand: changed-files, changed-packages, changed-targets, release-branch, backport-audit, open-backport-pr, pr-review-state, pr-review-record, pr-review-resolve, pr-review-gate, coderabbit-allowance, request-coderabbit, request-coderabbit-review, wait-for-checks, wait-for-review, wait-for-greptile, enqueue-pr, journeys-summary, docs-examples, check-docs, docs-linkcheck, brain-check, rebase-status, upstream-drift, reviewed-releases, new-changelog-fragment, classify-changes, cleanup-merged-branches, ci-guards, fetch-base, coverage-patch, check-base-merge\n"
+	want := "devtool: expected a subcommand: changed-files, changed-packages, changed-targets, release-branch, backport-audit, open-backport-pr, pr-review-state, pr-review-record, pr-review-resolve, pr-review-gate, coderabbit-allowance, request-coderabbit, request-coderabbit-review, wait-for-checks, wait-for-review, wait-for-greptile, enqueue-pr, journeys-summary, docs-examples, check-docs, docs-linkcheck, brain-check, rebase-status, upstream-drift, reviewed-releases, new-changelog-fragment, classify-changes, cleanup-merged-branches, ci-guards, fetch-base, coverage-patch, check-base-merge, check-deadcode\n"
 	if stderr.String() != want {
 		t.Fatalf("stderr = %q, want %q", stderr.String(), want)
 	}
@@ -1484,7 +1484,7 @@ func TestRunRootHelp(t *testing.T) {
 		if status != 0 {
 			t.Fatalf("%s status = %d, want 0", arg, status)
 		}
-		for _, want := range []string{"backport-audit", "open-backport-pr", "journeys-summary", "check-docs", "docs-linkcheck", "brain-check", "rebase-status", "upstream-drift", "reviewed-releases", "new-changelog-fragment", "classify-changes", "cleanup-merged-branches", "ci-guards", "fetch-base", "coverage-patch", "check-base-merge", "exit"} {
+		for _, want := range []string{"backport-audit", "open-backport-pr", "journeys-summary", "check-docs", "docs-linkcheck", "brain-check", "rebase-status", "upstream-drift", "reviewed-releases", "new-changelog-fragment", "classify-changes", "cleanup-merged-branches", "ci-guards", "fetch-base", "coverage-patch", "check-base-merge", "check-deadcode", "exit"} {
 			if !strings.Contains(stdout.String(), want) {
 				t.Errorf("%s stdout = %q, want %q", arg, stdout.String(), want)
 			}
@@ -1507,6 +1507,7 @@ func TestRunDirectSubcommandHelp(t *testing.T) {
 		"fetch-base",
 		"coverage-patch",
 		"check-base-merge",
+		"check-deadcode",
 	} {
 		t.Run(command, func(t *testing.T) {
 			var stdout, stderr bytes.Buffer
@@ -1862,6 +1863,7 @@ func TestCommandHonorsCancellation(t *testing.T) {
 		{"fetch-base"},
 		{"coverage-patch"},
 		{"check-base-merge"},
+		{"check-deadcode"},
 		{"unknown"},
 	} {
 		if commandHonorsCancellation(args) {
@@ -1884,6 +1886,7 @@ func TestCommandCancelsChildrenOnSignal(t *testing.T) {
 		"fetch-base",
 		"coverage-patch",
 		"check-base-merge",
+		"check-deadcode",
 	} {
 		if !commandCancelsChildrenOnSignal([]string{command}) {
 			t.Errorf("%s does not cancel its children on signal", command)

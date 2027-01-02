@@ -108,6 +108,7 @@ Subcommands:
   fetch-base                Fetch a base branch into its remote-tracking ref with hooks disabled.
   coverage-patch            Report uncovered added Go lines from a coverage profile.
   check-base-merge          Verify HEAD merges with the base branch and compiles.
+  check-deadcode            Run the dead-code gate over the pinned analysis.
 
 Exit status: 0 on success (each command documents its other clean or domain
 exit codes); 2 on a usage error; git and gh failures propagate their stderr and

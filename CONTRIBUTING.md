@@ -130,7 +130,7 @@ This project defaults to **test-driven development**:
   a trailing comment on it), or in the comment block above its `package` clause to excuse a whole file. The reason is
   required, and a marker that excuses nothing fails the gate, so markers cannot rot. `PKG=./cmd/...` narrows the analysis
   for inspection and skips the stale-marker pass; the analysis needs cgo. It is a required merge check, but deliberately
-  not a release prerequisite, and `make check` runs only the gate's own script test (`make deadcode-test`).
+  not a release prerequisite, and `make check` runs only the gate's own command tests (`make deadcode-test`).
 - `make fuzz` drives the fuzz targets for a bounded `FUZZTIME` per target (`FUZZPKG` narrows it to one package,
   `FUZZTARGET` to one target). The seed corpus
   and any committed crasher run under `make test`, so a crasher is a regression test first; the `fuzz` workflow explores

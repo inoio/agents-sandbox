@@ -213,6 +213,7 @@ const (
 	enqueuePRTest            = "enqueue-pr-test"
 	coveragePatchTest        = "coverage-patch-test"
 	checkBaseMergeTest       = "check-base-merge-test"
+	deadcodeTest             = "deadcode-test"
 	journeysSummaryTest      = "journeys-summary-test"
 	rebaseStatusTest         = "rebase-status-test"
 	upstreamDriftTest        = "upstream-drift-test"
@@ -233,8 +234,7 @@ var exactTargetGroups = map[string][]string{
 	"test/scripts/classify_changes_test.go":         {"classify-changes-test", ciGuardsCheck},
 	"ci/report-scheduled-failure.sh":                {"scheduled-failure-test"},
 	"test/scripts/scheduled_failure_test.go":        {"scheduled-failure-test"},
-	"ci/check-deadcode.sh":                          {"deadcode-test"},
-	"test/scripts/deadcode_test.go":                 {"deadcode-test"},
+	"test/scripts/deadcode_test.go":                 {deadcodeTest},
 	"test/scripts/changed_files_test.go":            {"changed-files-test"},
 	"test/scripts/changed_packages_test.go":         {"changed-packages-test"},
 	"test/scripts/changed_targets_test.go":          {"changed-targets-test"},
@@ -337,6 +337,10 @@ func addNamedTargets(path string, add func(...string)) bool {
 		path == "cmd/devtool/check_base_merge.go",
 		path == "cmd/devtool/check_base_merge_test.go":
 		return addAndReport(add, checkBaseMergeTest)
+	case shellMatch("internal/devtool/deadcodecheck/*", path),
+		path == "cmd/devtool/check_deadcode.go",
+		path == "cmd/devtool/check_deadcode_test.go":
+		return addAndReport(add, deadcodeTest)
 	case shellMatch("internal/devtool/basefetch/*", path):
 		return addAndReport(add, fetchBaseTest)
 	case shellMatch("cmd/devtool/*.go", path), shellMatch("internal/devtool/*.go", path):
@@ -347,6 +351,7 @@ func addNamedTargets(path string, add func(...string)) bool {
 			"changed-targets-test",
 			checkBaseMergeTest,
 			coveragePatchTest,
+			deadcodeTest,
 			docsLinkcheckTest,
 			fetchBaseTest,
 			"open-backport-pr-test",
@@ -361,9 +366,6 @@ func addNamedTargets(path string, add func(...string)) bool {
 		return true
 	case shellMatch(".github/workflows/*", path):
 		add("actionlint", ciGuardsCheck, "scheduled-failure-test")
-		return true
-	case shellMatch("ci/deadcodecheck/*", path):
-		add("deadcode-test")
 		return true
 	case shellMatch("internal/docsexamples/*.go", path):
 		add(docsLinkcheck, docsLinkcheckTest)
