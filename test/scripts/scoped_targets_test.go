@@ -89,6 +89,16 @@ func TestScopedTargetRecipes(t *testing.T) {
 				"--tags 'integration msb microsandbox_ffi_path'",
 			},
 		},
+		{
+			target:  "fmt-changed",
+			flags:   []string{"golangci-lint fmt "},
+			command: []string{"scripts/devtool.sh changed-packages"},
+		},
+		{
+			target:  "validate-fmt-changed",
+			flags:   []string{"golangci-lint fmt -d ", "GOFLAGS=\"-trimpath\""},
+			command: []string{"scripts/devtool.sh changed-packages"},
+		},
 	} {
 		t.Run(tc.target, func(t *testing.T) {
 			t.Parallel()

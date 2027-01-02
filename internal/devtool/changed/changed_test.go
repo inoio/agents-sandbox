@@ -291,8 +291,8 @@ func TestFiles(t *testing.T) {
 }
 
 func TestMapTargets(t *testing.T) {
-	all := []string{"validate-fmt", "lint", "lint-changed", "test", "compile-all", "fallback-only"}
-	goTargets := []string{"compile-changed", "lint-changed", "test-changed", "validate-fmt"}
+	all := []string{"validate-fmt", "validate-fmt-changed", "lint", "lint-changed", "test", "compile-all", "fallback-only"}
+	goTargets := []string{"compile-changed", "lint-changed", "test-changed", "validate-fmt-changed"}
 	moduleTargets := []string{"compile-all", "lint", "test", "validate-fmt"}
 	fullImageTargets := []string{
 		"compile-all",
@@ -311,7 +311,7 @@ func TestMapTargets(t *testing.T) {
 		{
 			name:  "go file under internal",
 			files: []string{"internal/foo/foo.go"},
-			want:  []string{"compile-changed", "docs-linkcheck", "lint-changed", "test-changed", "validate-fmt"},
+			want:  []string{"compile-changed", "docs-linkcheck", "lint-changed", "test-changed", "validate-fmt-changed"},
 		},
 		{
 			name:  "go file outside cmd and internal",
@@ -321,7 +321,7 @@ func TestMapTargets(t *testing.T) {
 		{
 			name:  "cmd go file unions docs",
 			files: []string{"cmd/app/main.go"},
-			want:  []string{"compile-changed", "docs-linkcheck", "lint-changed", "test-changed", "validate-fmt"},
+			want:  []string{"compile-changed", "docs-linkcheck", "lint-changed", "test-changed", "validate-fmt-changed"},
 		},
 		{
 			name:  "module input drops scoped lint",
@@ -380,7 +380,7 @@ func TestMapTargets(t *testing.T) {
 				"docs-linkcheck",
 				"lint-changed",
 				"test-changed",
-				"validate-fmt",
+				"validate-fmt-changed",
 			},
 		},
 		{
@@ -416,7 +416,7 @@ func TestMapTargets(t *testing.T) {
 				"pr-review-state-test",
 				"request-coderabbit-test",
 				"test-changed",
-				"validate-fmt",
+				"validate-fmt-changed",
 				"wait-for-checks-test",
 				"wait-for-greptile-test",
 				"wait-for-review-test",
@@ -440,7 +440,7 @@ func TestMapTargets(t *testing.T) {
 				"pr-review-state-test",
 				"request-coderabbit-test",
 				"test-changed",
-				"validate-fmt",
+				"validate-fmt-changed",
 				"wait-for-checks-test",
 				"wait-for-greptile-test",
 				"wait-for-review-test",
@@ -464,7 +464,7 @@ func TestMapTargets(t *testing.T) {
 				"pr-review-state-test",
 				"request-coderabbit-test",
 				"test-changed",
-				"validate-fmt",
+				"validate-fmt-changed",
 				"wait-for-checks-test",
 				"wait-for-greptile-test",
 				"wait-for-review-test",
@@ -488,7 +488,7 @@ func TestMapTargets(t *testing.T) {
 				"pr-review-state-test",
 				"request-coderabbit-test",
 				"test-changed",
-				"validate-fmt",
+				"validate-fmt-changed",
 				"wait-for-checks-test",
 				"wait-for-greptile-test",
 				"wait-for-review-test",
@@ -503,7 +503,7 @@ func TestMapTargets(t *testing.T) {
 				"journeys-summary-test",
 				"lint-changed",
 				"test-changed",
-				"validate-fmt",
+				"validate-fmt-changed",
 			},
 		},
 		{
@@ -515,7 +515,7 @@ func TestMapTargets(t *testing.T) {
 				"journeys-summary-test",
 				"lint-changed",
 				"test-changed",
-				"validate-fmt",
+				"validate-fmt-changed",
 			},
 		},
 		{
@@ -527,7 +527,7 @@ func TestMapTargets(t *testing.T) {
 				"journeys-summary-test",
 				"lint-changed",
 				"test-changed",
-				"validate-fmt",
+				"validate-fmt-changed",
 			},
 		},
 		{
@@ -539,7 +539,7 @@ func TestMapTargets(t *testing.T) {
 				"docs-linkcheck-test",
 				"lint-changed",
 				"test-changed",
-				"validate-fmt",
+				"validate-fmt-changed",
 			},
 		},
 		{
@@ -551,7 +551,7 @@ func TestMapTargets(t *testing.T) {
 				"docs-linkcheck-test",
 				"lint-changed",
 				"test-changed",
-				"validate-fmt",
+				"validate-fmt-changed",
 			},
 		},
 		{
@@ -562,7 +562,7 @@ func TestMapTargets(t *testing.T) {
 				"lint-changed",
 				"pr-review-state-test",
 				"test-changed",
-				"validate-fmt",
+				"validate-fmt-changed",
 			},
 		},
 		{
@@ -573,7 +573,7 @@ func TestMapTargets(t *testing.T) {
 				"lint-changed",
 				"pr-review-state-test",
 				"test-changed",
-				"validate-fmt",
+				"validate-fmt-changed",
 			},
 		},
 		{
@@ -602,7 +602,7 @@ func TestMapTargets(t *testing.T) {
 		{
 			name:  "devtool launcher test selects its harness test",
 			files: []string{"test/scripts/devtool_test.go"},
-			want:  []string{"compile-changed", "devtool-test", "lint-changed", "test-changed", "validate-fmt"},
+			want:  []string{"compile-changed", "devtool-test", "lint-changed", "test-changed", "validate-fmt-changed"},
 		},
 		{
 			name:  "run lock script selects its harness test",
@@ -612,12 +612,12 @@ func TestMapTargets(t *testing.T) {
 		{
 			name:  "run lock harness test selects its harness test",
 			files: []string{"test/scripts/with_run_lock_test.go"},
-			want:  []string{"compile-changed", "lint-changed", "test-changed", "validate-fmt", "with-run-lock-test"},
+			want:  []string{"compile-changed", "lint-changed", "test-changed", "validate-fmt-changed", "with-run-lock-test"},
 		},
 		{
 			name:  "run lock targets test selects its harness test",
 			files: []string{"test/scripts/run_lock_targets_test.go"},
-			want:  []string{"compile-changed", "lint-changed", "test-changed", "validate-fmt", "with-run-lock-test"},
+			want:  []string{"compile-changed", "lint-changed", "test-changed", "validate-fmt-changed", "with-run-lock-test"},
 		},
 	}
 	for _, tt := range cases {
@@ -661,7 +661,7 @@ func TestExactTargetGroups(t *testing.T) {
 		t.Run(path, func(t *testing.T) {
 			want := slices.Clone(exactTargetGroups[path])
 			if strings.HasSuffix(path, ".go") {
-				want = append(want, "compile-changed", "lint-changed", "test-changed", "validate-fmt")
+				want = append(want, "compile-changed", "lint-changed", "test-changed", "validate-fmt-changed")
 			}
 			if strings.HasSuffix(path, ".sh") {
 				want = append(want, "shell-portability", "shellcheck")
@@ -1445,7 +1445,7 @@ func TestSplitLines(t *testing.T) {
 }
 
 func TestSelectAll(t *testing.T) {
-	got := SelectAll([]string{"validate-fmt", "lint", "lint-changed", "test"})
+	got := SelectAll([]string{"validate-fmt", "validate-fmt-changed", "lint", "lint-changed", "test"})
 	want := []string{"lint", "test", "validate-fmt"}
 	if diff := cmp.Diff(want, got); diff != "" {
 		t.Fatalf("SelectAll = %v, want %v (-want +got):\n%s", got, want, diff)
@@ -1461,13 +1461,14 @@ func TestSortedUnique(t *testing.T) {
 	}
 	got := sortedUnique(
 		map[string]struct{}{
-			"test":            {},
-			"test-changed":    {},
-			"lint":            {},
-			"lint-changed":    {},
-			"compile-all":     {},
-			"compile-changed": {},
-			"validate-fmt":    {},
+			"test":                 {},
+			"test-changed":         {},
+			"lint":                 {},
+			"lint-changed":         {},
+			"compile-all":          {},
+			"compile-changed":      {},
+			"validate-fmt":         {},
+			"validate-fmt-changed": {},
 		},
 	)
 	want := []string{"compile-all", "lint", "test", "validate-fmt"}
