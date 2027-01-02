@@ -3548,6 +3548,31 @@ func TestLatestReviewedHeadSelection(t *testing.T) {
 		return review("coderabbitai[bot]", "findings", "COMMENTED", commit, at)
 	}
 
+	t.Run("edited older summary does not shadow a later reviewed commit", func(t *testing.T) {
+		reviewATime := sweepNow.Add(-40 * time.Minute)
+		reviewBTime := sweepNow.Add(-20 * time.Minute)
+		editedSummary := comment(
+			"coderabbitai[bot]",
+			"reviewa",
+			sweepNow.Add(-2*time.Hour),
+			sweepNow.Add(-5*time.Minute),
+		)
+		got, epoch := latestReviewedHead(
+			[]gh.Review{
+				validReview("reviewa", reviewATime),
+				validReview("reviewb", reviewBTime),
+			},
+			[]gh.IssueComment{editedSummary},
+			nil,
+		)
+		if got != commitID("reviewb") {
+			t.Fatalf("latestReviewedHead() = %q, want reviewb", got)
+		}
+		if epoch != reviewBTime.Unix() {
+			t.Fatalf("latestReviewedHead() epoch = %d, want %d", epoch, reviewBTime.Unix())
+		}
+	})
+
 	t.Run("rate-limited summary retains its reviewed commit", func(t *testing.T) {
 		body := strings.Replace(
 			sweepSummaryForCommit(commitID("noticecommit")),

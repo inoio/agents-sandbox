@@ -798,18 +798,33 @@ func latestReviewedHead(
 		if commit == "" {
 			continue
 		}
-		at, err := commentTimestamp(comment)
-		// gomutants:disable-next-line BRANCH_IF reason="commentTimestamp returns the zero time on error, whose Unix epoch precedes the initial latestOrder of -1, so letting it fall through selects nothing"
-		if err != nil {
+		evidenceEpoch := summaryReviewEpoch(reviews, timeline, commit)
+		order, ok := summaryOrder(comment, evidenceEpoch)
+		if !ok {
 			continue
 		}
-		if at.Unix() > latestOrder {
-			latestOrder = at.Unix()
+		if order > latestOrder {
+			latestOrder = order
 			head = commit
-			reviewEpoch = summaryReviewEpoch(reviews, timeline, commit)
+			reviewEpoch = evidenceEpoch
 		}
 	}
 	return head, reviewEpoch
+}
+
+// summaryOrder returns the order in which a summary comment is considered.
+// Review evidence wins over the comment's own edit timestamp, which is
+// unreliable because a summary can be created early and edited in place later.
+func summaryOrder(comment gh.IssueComment, evidenceEpoch int64) (int64, bool) {
+	if evidenceEpoch >= 0 {
+		return evidenceEpoch, true
+	}
+	at, err := commentTimestamp(comment)
+	// gomutants:disable-next-line BRANCH_IF reason="commentTimestamp returns the zero time on error, whose Unix epoch precedes the initial latestOrder of -1, so letting it fall through selects nothing"
+	if err != nil {
+		return 0, false
+	}
+	return at.Unix(), true
 }
 
 // summaryReviewEpoch dates a summary comment's review from the latest matching
