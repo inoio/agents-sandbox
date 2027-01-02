@@ -126,6 +126,9 @@ type Plan struct {
 	// when not serving).
 	ServeHostPort int
 	Recreate      bool
+	// RecordingEnded reports that the only reason to recreate is the end of the
+	// VM's learn-mode recording, announced in one line instead of a change list.
+	RecordingEnded bool
 	// ModifyEnv reports that environment variables changed, so the VM can be
 	// modified live. Daemon agents also set RestartDaemons; daemonless agents
 	// have no daemon to restart.
@@ -198,6 +201,9 @@ type ChangeFlags struct {
 	// DaemonlessAgent reports that the agent runs no server, so an agent-config
 	// change has nothing to restart.
 	DaemonlessAgent bool
+	// LearnRecording reports that the running VM was created with the learn-mode
+	// observation overlay.
+	LearnRecording bool
 	// BootMaxMemoryGrew reports that a freshly created VM would boot with a
 	// higher memory maximum than the live one (the host gained RAM), so a
 	// recreate can apply memory above the live maximum.
@@ -266,26 +272,40 @@ func PlanReconfig(
 	if d.PortsChanged {
 		d.addRecreate(portsChange)
 	}
-	if flags.Network.Changed {
+	recordingEnd := flags.Network.Changed && flags.LearnRecording && networkRecordingEnd(flags.Network)
+	switch {
+	case recordingEnd:
+		d.Recreate = true
+	case flags.Network.Changed:
 		d.addRecreate(settingChange(changeLabelNetworkPolicy, networkRuleChangedNote, flags.Network))
 	}
 
-	d.applyChangeTiers(flags)
+	d.applyChangeTiers(flags, recordingEnd)
+
+	d.RecordingEnded = recordingEnd && len(d.Changes) == 0
 
 	return d
 }
 
+// networkRecordingEnd reports whether a recording VM's network difference is
+// only the overlay's removal: the wanted entries are the recorded ones.
+func networkRecordingEnd(diff SettingDiff) bool {
+	return diff.AppliedRecorded && len(entryDiff(diff.Applied, diff.Desired)) == 0
+}
+
 // applyChangeTiers assigns fingerprinted changes to the rebuild tier or their
-// live modify tier.
-func (d *Plan) applyChangeTiers(flags ChangeFlags) {
-	// Secret changes are folded into the rebuild tier (baked into the VM at
-	// creation).
-	if !d.Recreate {
+// live modify tier. A recreate another change already forced applies those
+// changes when it rebuilds, so the built-in tiers stay quiet (a mount change
+// is still listed, contributing to the recreate). The recording-end recreate
+// comes from no change, so its tiers list theirs instead: its recording-only
+// notice may replace the change list only when no change joined the rebuild.
+func (d *Plan) applyChangeTiers(flags ChangeFlags, recordingEndRecreate bool) {
+	if !d.Recreate || recordingEndRecreate {
 		d.applySecretRecreate(flags)
 	}
 	d.applyMountTier(flags)
-	d.applyEnvTier(flags)
-	d.applyAgentConfigTier(flags)
+	d.applyEnvTier(flags, recordingEndRecreate)
+	d.applyAgentConfigTier(flags, recordingEndRecreate)
 }
 
 func (d *Plan) applyMountTier(flags ChangeFlags) {
@@ -301,19 +321,28 @@ func (d *Plan) applyMountTier(flags ChangeFlags) {
 	d.Changes = append(d.Changes, mountChange)
 }
 
-func (d *Plan) applyEnvTier(flags ChangeFlags) {
-	if d.Recreate || !flags.Env.Changed {
+func (d *Plan) applyEnvTier(flags ChangeFlags, recordingEndRecreate bool) {
+	if (d.Recreate && !recordingEndRecreate) || !flags.Env.Changed {
 		return
 	}
-	d.ModifyEnv = true
 	d.Changes = append(d.Changes, settingChange(changeLabelEnv, valuesChangedNote, flags.Env))
+	if d.Recreate {
+		return // the rebuild applies the env change; no live modify rides it
+	}
+	d.ModifyEnv = true
 	if !flags.DaemonlessAgent {
 		d.RestartDaemons = true
 	}
 }
 
-func (d *Plan) applyAgentConfigTier(flags ChangeFlags) {
-	if d.Recreate || len(flags.AgentConfig) == 0 {
+func (d *Plan) applyAgentConfigTier(flags ChangeFlags, recordingEndRecreate bool) {
+	if len(flags.AgentConfig) == 0 {
+		return
+	}
+	if d.Recreate {
+		if recordingEndRecreate {
+			d.Changes = append(d.Changes, Change{Label: changeLabelAgentConfig, Details: flags.AgentConfig})
+		}
 		return
 	}
 	if flags.DaemonlessAgent {
@@ -571,7 +600,7 @@ func ResolveReconfig(
 ) (ApplyActions, error) {
 	_ = ctx
 	if plan.Recreate {
-		return resolveRecreate(ui, otherClientCount, changes)
+		return resolveRecreate(ui, otherClientCount, changes, plan.RecordingEnded)
 	}
 	if plan.ModifyMounts {
 		return resolveMountModify(ui, plan, otherClientCount, changes)
@@ -593,9 +622,17 @@ func announceNewSessionAgentConfig(ui termio.Logger, plan *Plan) {
 		strings.Join(plan.NewSessionAgentConfig, ", "))
 }
 
-func resolveRecreate(ui UI, otherClientCount int, changes []Change) (ApplyActions, error) {
+// recordingEndNotice replaces the change list of a recreate whose only reason
+// is the end of the VM's learn-mode recording.
+const recordingEndNotice = "Rebuilding the project VM (learn mode recording ended)"
+
+func resolveRecreate(ui UI, otherClientCount int, changes []Change, recordingEnded bool) (ApplyActions, error) {
 	if otherClientCount == 0 {
-		warnAloneChange(ui, "rebuilding the project VM", changes)
+		if recordingEnded {
+			ui.Warnf("%s", recordingEndNotice)
+		} else {
+			warnAloneChange(ui, "rebuilding the project VM", changes)
+		}
 		return ApplyActions{
 			Recreate:         true,
 			ModifyEnv:        false,
@@ -604,7 +641,11 @@ func resolveRecreate(ui UI, otherClientCount int, changes []Change) (ApplyAction
 			FallbackRecreate: false,
 		}, nil
 	}
-	key, err := PromptA(ui, changes, otherClientCount)
+	body := recordingEndNotice
+	if !recordingEnded {
+		body = configChangeList(changes)
+	}
+	key, err := promptVM(ui, body, "rebuilding the VM", otherClientCount)
 	if err != nil {
 		return ApplyActions{}, nil //nolint:nilerr // brief: swallow select errors
 	}

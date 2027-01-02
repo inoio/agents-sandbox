@@ -952,8 +952,12 @@ so every clone of it shares the same settings. It proposes:
   [`agents.<agent>.network`]({% link configuration/networking.md %}#per-agent-network-settings) section, so the
   repository's other agents keep their policy and are not locked to hosts only this agent needs. A
   tunnel whose every TLS handshake failed stays in the set as a conservative fallback, but does not count as verified
-  service use. A tunnel still known only by IP is not added. The review lists every destination, and the entries you
-  already allow, before you apply it. A hostname entry works on plain HTTP, and on HTTPS connections the sandbox
+  service use. A tunnel still known only by IP is not added. The review numbers every entry the lock would add — the
+  destinations the session used and the login hosts kept for the agent — and offers **Apply (accept all, default)**,
+  **Modify (accept with exceptions, by number)** and **Skip**: Modify reads the numbers of the hosts to leave out, such
+  as a telemetry host, so they stay out of the written list without editing the config afterwards. The entries you
+  already allow and the denied destinations are listed apart; the review names no other explanation. A hostname entry
+  works on plain HTTP, and on HTTPS connections the sandbox
   decrypts and re-encrypts to verify the host name, so the lock also sets the agent's `intercept-tls: on` unless it
   is already on or `disable-strict` is set. When the agent is signed in (claude-code, codex, opencode2, pi, kimi-code,
   qwen-code, or grok-build), the
