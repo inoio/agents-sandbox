@@ -2151,6 +2151,165 @@ func TestConsentedWholeGroupMatchesEveryWholeGroupConsentKind(t *testing.T) {
 		"a provider consent does not save its entry whole")
 }
 
+// TestWriteBackNeedsConsentDropsAGroupConsentItsWordingCannotShow pins the
+// wording guard inside needsConsent: the change is a real one beside the
+// baseline, so only the wording decides, and a consent naming a value the walk
+// classified as a credential asks nothing.
+func TestWriteBackNeedsConsentDropsAGroupConsentItsWordingCannotShow(t *testing.T) {
+	t.Parallel()
+	//exhaustruct:ignore // the decision itself reads baseline and walked
+	comparison := &writeBackComparison{
+		policy: nil, baseline: fingerprintOf(t, `{"permission":{"bash":"ask"}}`), effect: nil,
+		walked: walkedUnit{documentValues: []string{"sk-abcdefgh12345678"}}, file: "", current: nil,
+		userPatterns: nil, held: nil, unnamed: 0, consents: nil, leftOut: nil,
+	}
+	node := parsedEffect(t, `{"permission":{"bash":"ask","custom":"allow"}}`).Root.Members[0].Value
+	consent := Consent{
+		Kind: ConsentGroup, Provider: "", Host: "", Integration: "the permission rules", EnvVar: "",
+		Effect: `removes "custom": "sk-abcdefgh12345678"`,
+	}
+
+	require.False(t, comparison.needsConsent(consent, []string{"permission"}, node),
+		"a consent whose wording names a credential of the unit is not asked")
+}
+
+// TestHoldsConsentNamingShowsNothingAUnitClassifiesAsACredential pins both
+// wording sides: a consent line's name and its effect are one line a user reads,
+// so each of them must be free of a value the walk classified as a credential.
+func TestHoldsConsentNamingShowsNothingAUnitClassifiesAsACredential(t *testing.T) {
+	t.Parallel()
+	//exhaustruct:ignore // only the walk's classified values matter
+	unit := &walkedUnit{documentValues: []string{"sk-abcdefgh12345678"}}
+	for name, test := range map[string]struct {
+		consent Consent
+		want    bool
+	}{
+		"an effect naming one": {
+			consent: Consent{
+				Kind: ConsentGroup, Provider: "", Host: "", Integration: "the permission rules", EnvVar: "",
+				Effect: `adds "sk-abcdefgh12345678"`,
+			},
+			want: true,
+		},
+		"a name naming one": {
+			consent: Consent{
+				Kind: ConsentGroup, Provider: "", Host: "", Integration: "sk-abcdefgh12345678", EnvVar: "",
+				Effect: `adds "plain"`,
+			},
+			want: true,
+		},
+		"neither side naming one": {
+			consent: Consent{
+				Kind: ConsentGroup, Provider: "", Host: "", Integration: "the permission rules", EnvVar: "",
+				Effect: `adds "plain"`,
+			},
+			want: false,
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			require.Equal(t, test.want, holdsConsentNaming(unit, test.consent), name)
+		})
+	}
+}
+
+// TestConsentedSubtreeDigestsExcuseOnlyWholeGroupsTheBaselineStillHolds pins
+// which consents the fixed-path comparison excises through: only a consented
+// group whose launch-config value still equals the baseline's names the subtree
+// digests, and a consent that does not excuse does not stop later ones.
+func TestConsentedSubtreeDigestsExcuseOnlyWholeGroupsTheBaselineStillHolds(t *testing.T) {
+	t.Parallel()
+	groupConsent := func() Consent {
+		//exhaustruct:ignore // the group kind and its empty label suffice
+		return Consent{
+			Kind:        ConsentGroup,
+			Provider:    "",
+			Host:        "",
+			Integration: "the permission rules",
+			EnvVar:      "",
+			Effect:      "",
+		}
+	}
+	plainConsent := func() Consent {
+		return Consent{Kind: ConsentAPIKey, Provider: "", Host: "", Integration: "", EnvVar: "", Effect: ""}
+	}
+	for name, test := range map[string]struct {
+		baseline, current string
+		consents          []consentAt
+		want              map[string]bool
+	}{
+		"a group consent whose launch value equals the baseline names its subtree": {
+			baseline: `{"g":{"a":1}}`, current: `{"g":{"a":1}}`,
+			consents: []consentAt{{
+				path: []string{"g"}, consent: groupConsent(),
+			}},
+			want: map[string]bool{pathDigest([]string{"g"}): true, pathDigest([]string{"g", "a"}): true},
+		},
+		"a consent of no group kind excuses nothing": {
+			baseline: `{"g":{"a":1}}`, current: `{"g":{"a":1}}`,
+			consents: []consentAt{{
+				path: []string{"g"}, consent: plainConsent(),
+			}},
+			want: map[string]bool{},
+		},
+		"a group consent whose launch value moved on excuses nothing": {
+			baseline: `{"g":{"a":1}}`, current: `{"g":{"a":1,"b":2}}`,
+			consents: []consentAt{{
+				path: []string{"g"}, consent: groupConsent(),
+			}},
+			want: map[string]bool{},
+		},
+		"a consent of no group kind does not stop later consents": {
+			baseline: `{"a":1,"g":{"y":2}}`, current: `{"a":1,"g":{"y":2}}`,
+			consents: []consentAt{
+				{path: []string{"a"}, consent: plainConsent()},
+				{path: []string{"g"}, consent: groupConsent()},
+			},
+			want: map[string]bool{pathDigest([]string{"g"}): true, pathDigest([]string{"g", "y"}): true},
+		},
+		"a group consent that excuses nothing does not stop later consents": {
+			baseline: `{"g":{"a":1},"h":{"y":1}}`, current: `{"g":{"a":1,"b":2},"h":{"y":1}}`,
+			consents: []consentAt{
+				{path: []string{"g"}, consent: groupConsent()},
+				{path: []string{"h"}, consent: groupConsent()},
+			},
+			want: map[string]bool{pathDigest([]string{"h"}): true, pathDigest([]string{"h", "y"}): true},
+		},
+		"a group consent for a path neither the baseline nor the launch config holds": {
+			baseline: `{"g":{"a":1}}`, current: `{"g":{"a":1}}`,
+			consents: []consentAt{{
+				path: []string{"zz"}, consent: groupConsent(),
+			}},
+			want: map[string]bool{},
+		},
+		"no launch config at all": {
+			baseline: `{"g":{"a":1}}`, current: "",
+			consents: []consentAt{{
+				path: []string{"g"}, consent: groupConsent(),
+			}},
+			want: map[string]bool{},
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			var current *configdecode.TransferDocument
+			if test.current != "" {
+				current = parsedEffect(t, test.current)
+			}
+			//exhaustruct:ignore // only the consents, baseline, and current matter
+			comparison := &writeBackComparison{
+				policy: nil, baseline: fingerprintOf(t, test.baseline), effect: nil,
+				walked: walkedUnit{}, file: "", current: current,
+				userPatterns: nil, held: nil, unnamed: 0, consents: test.consents, leftOut: nil,
+			}
+
+			if diff := cmp.Diff(test.want, comparison.consentedSubtreeDigests()); diff != "" {
+				t.Errorf("subtree digests mismatch (-want +got):\n%s", diff)
+			}
+		})
+	}
+}
+
 func TestWriteBackLocalMCPCwdAndEnvironmentConsentAndRefusals(t *testing.T) {
 	t.Parallel()
 	const server = `{"type":"local","command":["echo","ok"],"cwd":".",` +

@@ -39,7 +39,7 @@ func opencode2ProviderListConsent(
 	_ opencode2Policy, keyPath []string, node *configdecode.TransferValue, ctx *PolicyContext,
 ) (Consent, bool) {
 	label := enabledProvidersLabel
-	if len(keyPath) == 1 && keyPath[0] == keyDisabledProviders {
+	if keyPath[0] == keyDisabledProviders {
 		label = disabledProvidersLabel
 	}
 	effect, ok := groupConsentEffect(label, keyPath, node, ctx, providerListChangesText)
@@ -165,9 +165,6 @@ func rulesetListChangesText(old, candidate *configdecode.TransferValue) (string,
 	if old == nil {
 		return groupChangesText(sideTexts(candidateRules), nil, nil, "")
 	}
-	if old.Kind != configdecode.TransferArray {
-		return "", false
-	}
 	oldRules, ok := ruleListSides(old)
 	if !ok {
 		return "", false
@@ -208,9 +205,6 @@ func ruleListSides(list *configdecode.TransferValue) ([]namedSide, bool) {
 // permissionRuleText is one v2 rule as a consent line names it: its effect,
 // action, and resource, quoted as one value.
 func permissionRuleText(rule *configdecode.TransferValue) (string, bool) {
-	if rule == nil || rule.Kind != configdecode.TransferObject {
-		return "", false
-	}
 	effect, action, resource := lookupChild(
 		rule,
 		keyEffect,
@@ -233,10 +227,6 @@ func permissionRuleText(rule *configdecode.TransferValue) (string, bool) {
 // session adds or removes, each rule whose value changed by its old and new
 // side, and reorders. ok is false when no side of the map names the change.
 func rulesetMapChangesText(old, candidate *configdecode.TransferValue) (string, bool) {
-	if (candidate == nil || candidate.Kind != configdecode.TransferObject) ||
-		(old != nil && old.Kind != configdecode.TransferObject) {
-		return "", false
-	}
 	if old == nil {
 		return groupRulesAddedText(candidate)
 	}
@@ -244,11 +234,10 @@ func rulesetMapChangesText(old, candidate *configdecode.TransferValue) (string, 
 }
 
 // groupRulesAddedText names a ruleset the session added whole: its rules only.
+// A map that spells no rule hands no sides, and the empty join then names
+// nothing, so the sides' ok folds into the result.
 func groupRulesAddedText(candidate *configdecode.TransferValue) (string, bool) {
-	candidateRules, ok := mapRuleSides(candidate)
-	if !ok {
-		return "", false
-	}
+	candidateRules, _ := mapRuleSides(candidate)
 	return groupChangesText(mapRuleTexts(candidateRules), nil, nil, "")
 }
 
@@ -378,11 +367,13 @@ func sideTexts(sides []namedSide) []string {
 	return texts
 }
 
-// sameSidedValues reports whether two values encode to the same text.
+// sameSidedValues reports whether two values encode to the same text. A value
+// that cannot be encoded digests to "", which no real encoding produces, so an
+// equal digest implies both sides encoded.
 func sameSidedValues(first, second *configdecode.TransferValue) bool {
-	firstDigest, firstErr := valueDigest(first)
+	firstDigest, _ := valueDigest(first)
 	secondDigest, secondErr := valueDigest(second)
-	return firstErr == nil && secondErr == nil && firstDigest == secondDigest
+	return secondErr == nil && firstDigest == secondDigest
 }
 
 // ruleValueSideText is a v1 rule value as a consent line names it: its effect

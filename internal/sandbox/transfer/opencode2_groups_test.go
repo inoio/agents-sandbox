@@ -356,6 +356,27 @@ func TestOpencode2GroupConsentIgnoresWhatAnotherKeyPathAsksAbout(t *testing.T) {
 	require.False(t, asks)
 }
 
+// TestOpencode2GroupConsentAsksNothingForARulesetLeftAsItStarted pins that a
+// v1 ruleset map whose value the session left as it started names no change: a
+// rules whose sides hold one digest each cannot distinguish a reorder from no
+// change, so the same text refuses the consent instead of showing a reorder.
+func TestOpencode2GroupConsentAsksNothingForARulesetLeftAsItStarted(t *testing.T) {
+	t.Parallel()
+	got, ok := askConsentOf(t, `{"permission":{"bash":"ask"}}`, []string{"permission"}, `{"permission":{"bash":"ask"}}`)
+	require.False(t, ok, "a v1 ruleset the session left as it started names no change")
+	require.Equal(t, Consent{}, got)
+}
+
+// TestSameSidedValuesIsNeverEqualWhenASideCannotBeEncoded pins the both-refuse
+// case: a value that cannot be encoded digests to an empty text, and two
+// refusals are not the same text, so the comparison never folds them into "no
+// change".
+func TestSameSidedValuesIsNeverEqualWhenASideCannotBeEncoded(t *testing.T) {
+	t.Parallel()
+	require.False(t, sameSidedValues(nil, nil),
+		`a value that cannot be encoded digests to nothing, which is not "the same text"`)
+}
+
 // TestOpencode2GroupTextBuildersRefuseShapesTheyCannotName pins the unit
 // contract behind the consent guards: the text builders refuse a shape no
 // reviewed walk hands them, so the line never asks on a shortened wording.
@@ -384,6 +405,9 @@ func TestOpencode2GroupTextBuildersRefuseShapesTheyCannotName(t *testing.T) {
 			return "", ok
 		},
 		"no candidate at all": func() (string, bool) { return permissionGroupChangesText(nil, nil) },
+		"a ruleset map the session added without any rule": func() (string, bool) {
+			return permissionGroupChangesText(nil, object())
+		},
 		"a scalar permission group": func() (string, bool) {
 			return permissionGroupChangesText(nil, scalar(configdecode.TransferNumber, "1"))
 		},
@@ -397,6 +421,11 @@ func TestOpencode2GroupTextBuildersRefuseShapesTheyCannotName(t *testing.T) {
 		},
 		"a rule list the old rule cannot spell": func() (string, bool) {
 			return rulesetListChangesText(list(scalar(configdecode.TransferString, "edit")), list())
+		},
+		"a rule list whose candidate rule the old side cannot join the line with": func() (string, bool) {
+			return rulesetListChangesText(
+				list(object(text(keyEffect, "allow"), text(keyAction, "edit"), text(keyResource, "*"))),
+				list(scalar(configdecode.TransferString, "edit")))
 		},
 		"no old rule list": func() (string, bool) {
 			_, ok := ruleListSides(nil)
@@ -479,6 +508,11 @@ func TestOpencode2GroupTextBuildersRefuseShapesTheyCannotName(t *testing.T) {
 		"a provider list whose old side holds a non-string": func() (string, bool) {
 			return providerListChangesText(list(scalar(configdecode.TransferNumber, "1")), list())
 		},
+		"a provider list whose candidate element the old side cannot join the line with": func() (string, bool) {
+			return providerListChangesText(
+				list(scalar(configdecode.TransferString, "openai")),
+				list(scalar(configdecode.TransferNumber, "1")))
+		},
 		"no provider list to name": func() (string, bool) {
 			_, ok := providerListTexts(nil)
 			return "", ok
@@ -489,6 +523,9 @@ func TestOpencode2GroupTextBuildersRefuseShapesTheyCannotName(t *testing.T) {
 		},
 		"a default agent whose candidate is a number": func() (string, bool) {
 			return defaultAgentChangesText(nil, scalar(configdecode.TransferNumber, "1"))
+		},
+		"no default agent candidate at all": func() (string, bool) {
+			return defaultAgentChangesText(nil, nil)
 		},
 		"a default agent whose old word is a number": func() (string, bool) {
 			return defaultAgentChangesText(scalar(configdecode.TransferNumber, "1"),

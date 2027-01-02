@@ -912,13 +912,14 @@ func (c *writeBackComparison) needsConsent(consent Consent, keyPath []string, no
 		}
 		return !c.baseline.Holds(entry)
 	case ConsentGroup:
-		// Each group the policy compares whole asks when its value changes,
-		// and a group the walk left settings out of carries no consent at all:
-		// the compared paths still refuse as the fixed comparison says. A
-		// consent a name cannot be shown for refuses likewise.
-		comparison, _ := c.baseline.Compare(keyPath, node)
-		return comparison != NodeEqual && !holdsPathBelow(c.walked.unreviewed, keyPath) &&
-			!holdsConsentNaming(&c.walked, consent)
+		// A group consent exists only when the builders named a change of the
+		// value the launch config holds, which the consent verifies against the
+		// baseline (consentedGroupOldSide), so its compare with the baseline is
+		// a change too. A group the walk left settings out of carries no
+		// consent at all: the compared paths still refuse as the fixed
+		// comparison says. A consent a name cannot be shown for refuses
+		// likewise.
+		return !holdsPathBelow(c.walked.unreviewed, keyPath) && !holdsConsentNaming(&c.walked, consent)
 	}
 	return false
 }
@@ -1041,9 +1042,6 @@ func (c *writeBackComparison) lacksFixed(present map[string]bool) bool {
 // nothing.
 func (c *writeBackComparison) consentedSubtreeDigests() map[string]bool {
 	digests := map[string]bool{}
-	if c.current == nil {
-		return digests
-	}
 	for _, consent := range c.consents {
 		if consent.consent.Kind != ConsentGroup {
 			continue
