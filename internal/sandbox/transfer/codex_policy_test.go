@@ -2037,3 +2037,15 @@ func TestCodexVocabularyRowsRefuseWrongTypesAndReferences(t *testing.T) {
 		})
 	}
 }
+
+func TestCodexNamesTheApprovalEffectOnlyForApprovalPolicy(t *testing.T) {
+	t.Parallel()
+	document := parsedEffect(t, `{"sandbox_mode":"never"}`)
+
+	consent, asked := codexSecurityConsent(
+		opencode2Policy{}, []string{"sandbox_mode"}, lookupMember(document, "sandbox_mode"), nil,
+	)
+
+	require.True(t, asked)
+	require.Empty(t, consent.Effect)
+}
