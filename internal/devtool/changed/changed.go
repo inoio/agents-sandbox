@@ -212,6 +212,7 @@ const (
 	waitForChecksTest        = "wait-for-checks-test"
 	enqueuePRTest            = "enqueue-pr-test"
 	coveragePatchTest        = "coverage-patch-test"
+	checkBaseMergeTest       = "check-base-merge-test"
 	journeysSummaryTest      = "journeys-summary-test"
 	rebaseStatusTest         = "rebase-status-test"
 	upstreamDriftTest        = "upstream-drift-test"
@@ -263,7 +264,6 @@ var exactTargetGroups = map[string][]string{
 	"test/scripts/wait_for_checks_test.go":          {waitForChecksTest},
 	"test/scripts/coverage_patch_test.go":           {coveragePatchTest},
 	".codecov.yml":                                  {coveragePatchTest},
-	"scripts/check-base-merge.sh":                   {"check-base-merge-test"},
 	"test/scripts/check_base_merge_test.go":         {"check-base-merge-test"},
 	"test/scripts/fetch_base_test.go":               {"fetch-base-test"},
 	"test/scripts/brain_check_test.go":              {"brain-check", "brain-check-test"},
@@ -333,6 +333,10 @@ func addNamedTargets(path string, add func(...string)) bool {
 		path == "cmd/devtool/coverage_patch.go",
 		path == "cmd/devtool/coverage_patch_test.go":
 		return addAndReport(add, coveragePatchTest)
+	case shellMatch("internal/devtool/basemerge/*", path),
+		path == "cmd/devtool/check_base_merge.go",
+		path == "cmd/devtool/check_base_merge_test.go":
+		return addAndReport(add, checkBaseMergeTest)
 	case shellMatch("internal/devtool/basefetch/*", path):
 		return addAndReport(add, fetchBaseTest)
 	case shellMatch("cmd/devtool/*.go", path), shellMatch("internal/devtool/*.go", path):
@@ -341,6 +345,7 @@ func addNamedTargets(path string, add func(...string)) bool {
 			"changed-files-test",
 			"changed-packages-test",
 			"changed-targets-test",
+			checkBaseMergeTest,
 			coveragePatchTest,
 			docsLinkcheckTest,
 			fetchBaseTest,

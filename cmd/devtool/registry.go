@@ -428,6 +428,22 @@ var commands = []command{
 			)
 		},
 	},
+	{
+		name:                    "check-base-merge",
+		helpLine:                "  check-base-merge          Verify HEAD merges with the base branch and compiles.",
+		cancellationAware:       false,
+		cancelsChildrenOnSignal: true,
+		run: func(execution commandContext) int {
+			return runCheckBaseMerge(
+				execution.ctx,
+				execution.args,
+				execution.stdout,
+				execution.stderr,
+				execution.getenv,
+				workingDirectory,
+			)
+		},
+	},
 }
 
 const (

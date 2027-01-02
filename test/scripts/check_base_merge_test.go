@@ -363,39 +363,20 @@ func TestCheckBaseMerge(t *testing.T) {
 		env, _, _ := newBaseMergeEnv(t)
 		env["CHECK_BASE_MERGE_COMPILE_CMD"] = writeCompileStub(t, "exit 0\n")
 
-		if result := RunScript(
-			t,
-			repo.Dir(),
-			env,
-			repositoryScript(t, "check-base-merge.sh"),
-			"--help",
-		); result.Status != 0 {
+		if result := runCheckBaseMerge(t, repo.Dir(), env, "--help"); result.Status != 0 {
 			t.Errorf("--help status = %d, want 0", result.Status)
 		}
-		if result := RunScript(
-			t,
-			repo.Dir(),
-			env,
-			repositoryScript(t, "check-base-merge.sh"),
-			"--unknown",
-		); result.Status != 2 {
+		if result := runCheckBaseMerge(t, repo.Dir(), env, "--unknown"); result.Status != 2 {
 			t.Errorf("--unknown status = %d, want 2", result.Status)
 		}
-		if result := RunScript(
-			t,
-			repo.Dir(),
-			env,
-			repositoryScript(t, "check-base-merge.sh"),
-			"main",
-			"extra",
-		); result.Status != 2 {
+		if result := runCheckBaseMerge(t, repo.Dir(), env, "main", "extra"); result.Status != 2 {
 			t.Errorf("extra argument status = %d, want 2", result.Status)
 		}
 		if result := runCheckBaseMerge(t, repo.Dir(), env, "no-such-base"); result.Status != 1 {
 			t.Errorf("missing base status = %d, want 1", result.Status)
 		}
 		outside := t.TempDir()
-		if result := RunScript(t, outside, env, repositoryScript(t, "check-base-merge.sh")); result.Status != 1 {
+		if result := runCheckBaseMerge(t, outside, env); result.Status != 1 {
 			t.Errorf("non-repository status = %d, want 1", result.Status)
 		}
 	})
@@ -624,7 +605,7 @@ func writeCompileStub(tb testing.TB, body string) string {
 
 func runCheckBaseMerge(t *testing.T, repoDir string, env map[string]string, args ...string) ScriptResult {
 	t.Helper()
-	return RunScript(t, repoDir, env, repositoryScript(t, "check-base-merge.sh"), args...)
+	return RunDevtool(t, repoDir, env, append([]string{"check-base-merge"}, args...)...)
 }
 
 func assertCleanup(t *testing.T, repoDir, scratch string) {
