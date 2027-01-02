@@ -1072,6 +1072,10 @@ Create a new home volume from the image contents only (fresh, no copy).
   - `--dry-run` — show what would be done
   - `--agent` — coding-agent profile to provision; without it, the configured `agent` (or `AGENTS_SANDBOX_AGENT`), else `opencode2`
 
+A non-dry-run `volume migrate` or `volume reset` holds the project's exclusive VM lifecycle lock from before its
+active-VM check through the commit, so a launch cannot merge into or create the project VM meanwhile; `--dry-run` takes
+no lock.
+
 #### `agents-sandbox volume edit [volume-name]`
 
 Create a new volume alongside the previously recorded one, for manual data transfer. The session mounts the selected
@@ -1090,6 +1094,11 @@ The subcommand needs an operator terminal to run the session. Without one a non-
 anything, because no interactive session could run. `--dry-run` needs no terminal: it prints the preview of the
 replacement volume it would create and exits, writing no state (a stale retained record is cleared only by the real
 edit).
+
+`volume edit` holds the project's exclusive VM lifecycle lock and a per-volume write lock on the selected source for
+the whole operation, including the interactive session, rechecking that no project VM is active before waiting for the
+volume lock; a keep merge or edit from a concurrent launch waits for the edit to finish instead of racing files saved
+in `/src`, and a project VM recreated or started while the edit waited is refused. `--dry-run` takes no lock.
 
 The new volume is **aborted** — left unrecorded and removed — when the edit fails before the session can start: the new
 volume's prefill fails, or the pre-session login-shell check fails (a timeout, a dropped guest request, a transport
@@ -1116,7 +1125,15 @@ retention is the only owner and clears only that record; when the guard refuses 
 add `--force`), or re-run `agents-sandbox volume edit` to reuse the retained replacement — the most recently kept one
 that still exists, with stale records naming gone volumes cleared on the real edit with a warning. A reused retained
 replacement is never prefilled or chowned over, so the files already in it stay byte for byte unchanged, and the edit
-tells you so; its next successful commit records it as the home and clears only that record. A retained volume is
+tells you so; its next successful commit records it as the home and clears only that record. It keeps the home
+manifest of the image it was originally built from, so the next launch still applies the image change even when the
+newer image's digest already matches the recorded one. If the image changes again after the edit, the launcher applies
+the configured image-change policy: a `reset` or `migrate` action replaces the volume instead of merging it, so the
+pending sync's merge applies only when the next action is `keep`. The pending sync clears once that launch merges the
+new image's files, finds the manifests already equal, or records an image with no manifest to merge. A successful
+`volume reset` or `volume migrate` also clears the pending sync by recording a new home volume. When that seed
+baseline is unknown,
+the recorded manifest is left empty instead of marking the newer image's files as already synced. A retained volume is
 never reused when it is the edit's source or the recorded home: that edit creates a fresh replacement. Only
 `volume edit` reuses a retained replacement; `volume migrate` and `volume reset` always create a fresh replacement and
 leave the retained records protecting their volumes. `--rm` removes the selected source (releasing its retained record)

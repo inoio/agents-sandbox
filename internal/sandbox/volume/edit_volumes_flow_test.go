@@ -2,9 +2,11 @@ package volume
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -18,6 +20,7 @@ import (
 	"github.com/inoio/agents-sandbox/internal/sandbox/docker/dockertest"
 	"github.com/inoio/agents-sandbox/internal/sandbox/guest"
 	"github.com/inoio/agents-sandbox/internal/sandbox/image"
+	"github.com/inoio/agents-sandbox/internal/sandbox/image/guestcmd/homemanifest"
 	"github.com/inoio/agents-sandbox/internal/sandbox/loginshell"
 	"github.com/inoio/agents-sandbox/internal/sandbox/msb"
 	"github.com/inoio/agents-sandbox/internal/sandbox/msb/msbtest"
@@ -142,6 +145,190 @@ func TestCmdEdit_DryRun(t *testing.T) {
 	}
 }
 
+type lockCheckingAttachSandbox struct {
+	*msbtest.MockSandbox
+
+	onAttach func(context.Context) (int, error)
+}
+
+func (s *lockCheckingAttachSandbox) Attach(ctx context.Context, _ string, _ ...string) (int, error) {
+	return s.onAttach(ctx)
+}
+
+func TestCmdEditHoldsHomeVolumeWriteLockDuringSession(t *testing.T) {
+	mock, ui := setupVolumeOpsFixtures(t)
+	k := state.Key{Slug: "testproj-editLock", Agent: "opencode"}
+	seedHomeState(k, state.HomeState{HomeVolume: "old-vol", ImageDigest: "sha256:abc"})
+	mock.CreateVolumeFn = func(_ context.Context, name string, _ msb.VolumeSpec) (msb.VolumeHandle, error) {
+		return &msbtest.MockVolumeHandle{Name_: name}, nil
+	}
+	sessionChecked := false
+	mock.CreateSandboxFn = func(_ context.Context, _ string, _ msb.SandboxSpec) (msb.Sandbox, error) {
+		return &lockCheckingAttachSandbox{
+			MockSandbox: &msbtest.MockSandbox{},
+			onAttach: func(ctx context.Context) (int, error) {
+				_, lockErr := acquireHomeVolumeWriteLock(ctx, "old-vol", nil)
+				if lockErr == nil {
+					t.Error("edit session ran without holding the source volume write lock")
+				} else if !strings.Contains(lockErr.Error(), "already held") {
+					t.Errorf("source volume lock error = %v, want held by the edit session", lockErr)
+				}
+				release, ok, probeErr := state.TryProjectVMLock(k)
+				if probeErr != nil {
+					t.Errorf("probe project-VM lock: %v", probeErr)
+				} else if ok {
+					release()
+					t.Error("edit session ran without holding the project-VM lifecycle lock")
+				}
+				sessionChecked = true
+				return 0, nil
+			},
+		}, nil
+	}
+
+	err := CmdEdit(context.Background(), docker.Get(), k, "",
+		image.ImageInfo{DockerTag: "img-tag", Ref: "img-tag", Digest: "sha256:abc"},
+		false, false, ui,
+	)
+	if err != nil {
+		t.Fatalf("CmdEdit: %v", err)
+	}
+	if !sessionChecked {
+		t.Fatal("edit session did not run")
+	}
+	release, lockErr := acquireHomeVolumeWriteLock(context.Background(), "old-vol", nil)
+	if lockErr != nil {
+		t.Fatalf("source volume lock still held after CmdEdit: %v", lockErr)
+	}
+	release()
+	projectRelease, ok, projectLockErr := state.TryProjectVMLock(k)
+	if projectLockErr != nil {
+		t.Fatalf("source project-VM lock probe after CmdEdit: %v", projectLockErr)
+	}
+	if !ok {
+		t.Fatal("project-VM lifecycle lock still held after CmdEdit")
+	}
+	projectRelease()
+}
+
+func TestCmdEditSelectingAnotherSlugsVolumeWaitsOnVolumeWriteLock(t *testing.T) {
+	mock, ui := setupVolumeOpsFixtures(t)
+	k := state.Key{Slug: "testproj-selectShared", Agent: "opencode"}
+	seedHomeState(k, state.HomeState{HomeVolume: "own-vol", ImageDigest: "sha256:abc"})
+
+	release, err := acquireHomeVolumeWriteLock(context.Background(), "shared-vol", nil)
+	if err != nil {
+		t.Fatalf("acquireHomeVolumeWriteLock: %v", err)
+	}
+	defer release()
+
+	err = CmdEdit(context.Background(), docker.Get(), k, "shared-vol",
+		image.ImageInfo{DockerTag: "img-tag", Ref: "img-tag", Digest: "sha256:abc"},
+		false, false, ui,
+	)
+	if err == nil || !strings.Contains(err.Error(), `start volume edit on "shared-vol"`) {
+		t.Fatalf("CmdEdit error = %v, want the held per-volume lock refusal", err)
+	}
+	if !strings.Contains(err.Error(), "already held") {
+		t.Errorf("CmdEdit error = %v, want held-lock cause", err)
+	}
+	if len(mock.CreatedSandboxes) != 0 {
+		t.Errorf("created sandboxes = %v, want none while the volume lock is held", mock.CreatedSandboxes)
+	}
+}
+
+func TestCmdEditRechecksActiveVMUnderProjectVMLock(t *testing.T) {
+	mock, ui := setupVolumeOpsFixtures(t)
+	k := state.Key{Slug: "testproj-1mjusbm3wikhb0", Agent: "opencode"}
+	seedHomeState(k, state.HomeState{HomeVolume: "old-vol", ImageDigest: "sha256:abc"})
+	vmName := k.Slug + "-" + k.Agent
+	var listCalls int
+	var createdVolumes []string
+	mock.CreateVolumeFn = func(_ context.Context, name string, _ msb.VolumeSpec) (msb.VolumeHandle, error) {
+		createdVolumes = append(createdVolumes, name)
+		return &msbtest.MockVolumeHandle{Name_: name}, nil
+	}
+	recheckHeldProjectLock := false
+	mock.ListSandboxesFn = func(context.Context, map[string]string) ([]msb.SandboxHandle, error) {
+		listCalls++
+		if listCalls == 1 {
+			return []msb.SandboxHandle{
+				&msbtest.MockSandboxHandle{Name_: vmName, Status_: msb.SandboxStatusStopped},
+			}, nil
+		}
+		release, ok, err := state.TryProjectVMLock(k)
+		switch {
+		case err != nil:
+			t.Errorf("probe project-VM lock during recheck: %v", err)
+		case ok:
+			release()
+		default:
+			recheckHeldProjectLock = true
+		}
+		return []msb.SandboxHandle{
+			&msbtest.MockSandboxHandle{Name_: vmName, Status_: msb.SandboxStatusRunning},
+		}, nil
+	}
+
+	err := CmdEdit(context.Background(), docker.Get(), k, "",
+		image.ImageInfo{DockerTag: "img-tag", Ref: "img-tag", Digest: "sha256:abc"},
+		false, false, ui,
+	)
+	if err == nil || !strings.Contains(err.Error(), "VM still running") {
+		t.Fatalf("CmdEdit error = %v, want active VM refusal", err)
+	}
+	if listCalls < 2 {
+		t.Fatalf("ListSandboxes calls = %d, want initial check and recheck", listCalls)
+	}
+	if !recheckHeldProjectLock {
+		t.Error("active VM recheck ran without holding the project-VM lifecycle lock")
+	}
+	if len(mock.CreatedSandboxes) != 0 {
+		t.Errorf("created sandboxes = %v, want no edit session after the active VM refusal", mock.CreatedSandboxes)
+	}
+	if len(createdVolumes) != 0 {
+		t.Errorf("created volumes = %v, want no replacement after the active VM refusal", createdVolumes)
+	}
+	release, ok, lockErr := state.TryProjectVMLock(k)
+	if lockErr != nil {
+		t.Fatalf("project-VM lock probe after refusal: %v", lockErr)
+	}
+	if !ok {
+		t.Fatal("project-VM lifecycle lock still held after the active VM refusal")
+	}
+	release()
+}
+
+func TestCmdEditReportsProjectVMLockFailure(t *testing.T) {
+	mock, ui := setupVolumeOpsFixtures(t)
+	k := state.Key{Slug: "testproj-lockfail-1mjusbm3wikhb0", Agent: "opencode"}
+	seedHomeState(k, state.HomeState{HomeVolume: "old-vol", ImageDigest: "sha256:abc"})
+	var createdVolumes []string
+	mock.CreateVolumeFn = func(_ context.Context, name string, _ msb.VolumeSpec) (msb.VolumeHandle, error) {
+		createdVolumes = append(createdVolumes, name)
+		return &msbtest.MockVolumeHandle{Name_: name}, nil
+	}
+	original := acquireProjectVMLock
+	t.Cleanup(func() { acquireProjectVMLock = original })
+	acquireProjectVMLock = func(context.Context, state.Key) (func(), error) {
+		return nil, errors.New("project lock busy")
+	}
+
+	err := CmdEdit(context.Background(), docker.Get(), k, "",
+		image.ImageInfo{DockerTag: "img-tag", Ref: "img-tag", Digest: "sha256:abc"},
+		false, false, ui,
+	)
+	if err == nil || !strings.Contains(err.Error(), "project lock busy") {
+		t.Fatalf("CmdEdit error = %v, want project-VM lock failure", err)
+	}
+	if len(mock.CreatedSandboxes) != 0 {
+		t.Errorf("created sandboxes = %v, want none after project-VM lock failure", mock.CreatedSandboxes)
+	}
+	if len(createdVolumes) != 0 {
+		t.Errorf("created volumes = %v, want none after project-VM lock failure", createdVolumes)
+	}
+}
+
 func TestCmdEdit_MainPath(t *testing.T) {
 	mock, ui := setupVolumeOpsFixtures(t)
 	resolutions := msbtest.WithCountingMsbMock(t, mock)
@@ -176,6 +363,203 @@ func TestCmdEdit_MainPath(t *testing.T) {
 	// Should have created the home volume
 	if len(mock.CreatedSandboxes) == 0 {
 		t.Error("expected sandbox creation for edit")
+	}
+}
+
+func TestCmdEditReusedRetainedReplacementPreservesSeedManifest(t *testing.T) {
+	baseManifest := mergeManifest(t, "a")
+	baseEncoded := encodedMergeManifest(t, baseManifest)
+	theirsManifest := mergeManifest(t, "b")
+	theirsManifest.Entries = append(theirsManifest.Entries, mergeTestBOnlyEntry())
+	theirsEncoded := encodedMergeManifest(t, theirsManifest)
+	for _, tc := range []struct {
+		name      string
+		manifests map[string]string
+		want      string
+	}{
+		{name: "known seed records image A baseline", manifests: map[string]string{"retained": baseEncoded}, want: baseEncoded},
+		{name: "unknown seed records empty baseline", manifests: nil, want: ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			mock, ui := setupVolumeOpsFixtures(t)
+			k := state.Key{Slug: "testproj-editSeed", Agent: "opencode"}
+			const retained = "retained"
+			manifests := tc.manifests
+			if manifests != nil {
+				manifests = map[string]string{retained: tc.manifests["retained"]}
+			}
+			seedHomeState(k, state.HomeState{
+				HomeVolume:                  "recorded-vol",
+				ImageDigest:                 "sha256:old",
+				RetainedHomeVolumes:         []string{retained},
+				RetainedHomeVolumeManifests: manifests,
+			})
+			mock.Volumes = []msb.VolumeHandle{&msbtest.MockVolumeHandle{Name_: retained}}
+			mock.CreateVolumeFn = func(context.Context, string, msb.VolumeSpec) (msb.VolumeHandle, error) {
+				return nil, errors.New("CreateVolume must not run when the retained replacement is reused")
+			}
+			mock.CreateSandboxFn = func(context.Context, string, msb.SandboxSpec) (msb.Sandbox, error) {
+				return &msbtest.MockSandbox{}, nil
+			}
+			refs := useDockerManifest(t, []byte(theirsEncoded), nil)
+
+			err := CmdEdit(context.Background(), docker.Get(), k, "",
+				image.ImageInfo{DockerTag: "img-tag", Ref: "img-tag", Digest: mergeTestNewDigest},
+				false, false, ui,
+			)
+			if err != nil {
+				t.Fatalf("CmdEdit: %v", err)
+			}
+			if len(*refs) != 0 {
+				t.Errorf("manifest reads = %v, want none for a reused replacement", *refs)
+			}
+			st, readErr := state.ReadState(k)
+			if readErr != nil {
+				t.Fatalf("ReadState: %v", readErr)
+			}
+			if st.HomeManifest != tc.want {
+				t.Errorf("HomeManifest = %q, want %q", st.HomeManifest, tc.want)
+			}
+			if st.ImageDigest != mergeTestNewDigest {
+				t.Errorf("ImageDigest = %q, want %q", st.ImageDigest, mergeTestNewDigest)
+			}
+			if !st.PendingHomeSync {
+				t.Error("PendingHomeSync = false, want true until the current image's home is merged")
+			}
+			if len(st.RetainedHomeVolumes) != 0 || len(st.RetainedHomeVolumeManifests) != 0 {
+				t.Errorf(
+					"retained state = (%v, %v), want both cleared",
+					st.RetainedHomeVolumes, st.RetainedHomeVolumeManifests,
+				)
+			}
+		})
+	}
+}
+
+func mergeTestBOnlyEntry() homemanifest.Entry {
+	return homemanifest.Entry{
+		Path:          "b-only.txt",
+		Kind:          homemanifest.KindFile,
+		Mode:          0o644,
+		Size:          1,
+		MtimeUnixNano: 1,
+		Digest:        strings.Repeat("c", 64),
+	}
+}
+
+func TestCmdEditReusedRetainedReplacementMergesAgainstSeedBaseline(t *testing.T) {
+	mock, ui := setupVolumeOpsFixtures(t)
+	k := state.Key{Slug: "testproj-editSeedMerge", Agent: "opencode"}
+	const retained = "retained-seed-merge"
+	baseManifest := mergeManifest(t, "a")
+	baseEncoded := encodedMergeManifest(t, baseManifest)
+	theirsManifest := mergeManifest(t, "b")
+	theirsManifest.Entries = append(theirsManifest.Entries, mergeTestBOnlyEntry())
+	slices.SortFunc(theirsManifest.Entries, func(a, b homemanifest.Entry) int {
+		return strings.Compare(a.Path, b.Path)
+	})
+	theirsEncoded := encodedMergeManifest(t, theirsManifest)
+	seedHomeState(k, state.HomeState{
+		HomeVolume:                  "recorded-vol",
+		ImageDigest:                 "sha256:old",
+		RetainedHomeVolumes:         []string{retained},
+		RetainedHomeVolumeManifests: map[string]string{retained: baseEncoded},
+	})
+	mock.Volumes = []msb.VolumeHandle{&msbtest.MockVolumeHandle{Name_: retained}}
+	mock.CreateVolumeFn = func(context.Context, string, msb.VolumeSpec) (msb.VolumeHandle, error) {
+		return nil, errors.New("CreateVolume must not run when the retained replacement is reused")
+	}
+	mock.ImageInspectFn = func(context.Context, string) (*msb.ImageConfig, error) {
+		return &msb.ImageConfig{Digest: mergeTestNewDigest}, nil
+	}
+	mock.CreateSandboxFn = func(context.Context, string, msb.SandboxSpec) (msb.Sandbox, error) {
+		return &msbtest.MockSandbox{}, nil
+	}
+	refs := useDockerManifest(t, []byte(theirsEncoded), nil)
+	info := image.ImageInfo{DockerTag: "img-tag", Ref: "img-tag", Digest: mergeTestNewDigest}
+
+	if err := CmdEdit(context.Background(), docker.Get(), k, "", info, false, false, ui); err != nil {
+		t.Fatalf("CmdEdit: %v", err)
+	}
+	if len(*refs) != 0 {
+		t.Fatalf("manifest reads during reuse = %v, want none", *refs)
+	}
+
+	sandbox := newMergeSandbox()
+	sandbox.result = msbtest.NewTestResult(true, 0, "{}", "", nil)
+	mock.CreateSandboxFn = func(context.Context, string, msb.SandboxSpec) (msb.Sandbox, error) {
+		return sandbox, nil
+	}
+	vol, err := NewManager(docker.Get()).ApplyHomeAction(
+		context.Background(), mock, k, retained, info, ActionKeep, false, ui,
+	)
+	if err != nil {
+		t.Fatalf("keep merge after reuse: %v", err)
+	}
+	if vol != retained {
+		t.Errorf("home volume = %q, want %q", vol, retained)
+	}
+	if len(sandbox.calls) != 2 {
+		t.Fatalf("merge sandbox calls = %d, want home-merge and chown", len(sandbox.calls))
+	}
+	var request homemanifest.MergeRequest
+	if err := json.Unmarshal(sandbox.calls[0].req.StdinBytes, &request); err != nil {
+		t.Fatalf("parse merge request: %v", err)
+	}
+	if request.Base == nil || !reflect.DeepEqual(*request.Base, baseManifest) {
+		t.Errorf("merge base = %#v, want image A seed manifest %#v", request.Base, baseManifest)
+	}
+	if !reflect.DeepEqual(request.Theirs, theirsManifest) {
+		t.Errorf("merge theirs = %#v, want image B manifest %#v", request.Theirs, theirsManifest)
+	}
+	st, readErr := state.ReadState(k)
+	if readErr != nil {
+		t.Fatalf("ReadState: %v", readErr)
+	}
+	if st.HomeManifest != theirsEncoded {
+		t.Errorf("HomeManifest after merge = %q, want %q", st.HomeManifest, theirsEncoded)
+	}
+}
+
+func TestCmdEditRetainsSeedManifestOnFailedSession(t *testing.T) {
+	mock, ui := setupVolumeOpsFixtures(t)
+	k := state.Key{Slug: "testproj-editRetainedSeed", Agent: "opencode"}
+	seedManifest := mergeManifest(t, "a")
+	seedEncoded := encodedMergeManifest(t, seedManifest)
+	seedHomeState(k, state.HomeState{HomeVolume: "recorded-vol", ImageDigest: "sha256:old"})
+	var replacement string
+	mock.CreateVolumeFn = func(_ context.Context, name string, _ msb.VolumeSpec) (msb.VolumeHandle, error) {
+		replacement = name
+		return &msbtest.MockVolumeHandle{Name_: name}, nil
+	}
+	mock.CreateSandboxFn = func(context.Context, string, msb.SandboxSpec) (msb.Sandbox, error) {
+		return &msbtest.MockSandbox{AttachErr: errors.New("attach dropped")}, nil
+	}
+	refs := useDockerManifest(t, []byte(seedEncoded), nil)
+	info := image.ImageInfo{DockerTag: "img-tag", Ref: "img-tag", Digest: mergeTestNewDigest}
+
+	err := CmdEdit(context.Background(), docker.Get(), k, "", info, false, false, ui)
+	if err == nil {
+		t.Fatal("CmdEdit error = nil, want preserved-session error")
+	}
+	if !strings.Contains(err.Error(), "did not verify a transfer") {
+		t.Fatalf("CmdEdit error = %v, want preserved-session error", err)
+	}
+	if !slices.Contains(*refs, mergeTestNewDigest) {
+		t.Errorf("manifest reads = %v, want the seed image %q", *refs, mergeTestNewDigest)
+	}
+	st, readErr := state.ReadState(k)
+	if readErr != nil {
+		t.Fatalf("ReadState: %v", readErr)
+	}
+	if diff := cmp.Diff([]string{replacement}, st.RetainedHomeVolumes); diff != "" {
+		t.Errorf("RetainedHomeVolumes differs (-want +got):\n%s", diff)
+	}
+	if diff := cmp.Diff(
+		map[string]string{replacement: seedEncoded},
+		st.RetainedHomeVolumeManifests,
+	); diff != "" {
+		t.Errorf("RetainedHomeVolumeManifests differs (-want +got):\n%s", diff)
 	}
 }
 
@@ -612,6 +996,124 @@ func TestCmdEditPreservesTheReplacementWhenTheCommitFails(t *testing.T) {
 // its successful commit records it as the project's home ("recovering"), and
 // the spent keep record is cleared. The selected source and the recorded
 // volume survive until the operator confirms removal.
+func TestCmdEditReportsSourceVolumeLockFailure(t *testing.T) {
+	mock, ui := setupVolumeOpsFixtures(t)
+	k := state.Key{Slug: "testproj-editLockFail", Agent: "opencode"}
+	seedHomeState(k, state.HomeState{HomeVolume: "old-vol", ImageDigest: "sha256:abc"})
+	original := acquireVolumeWriteLock
+	t.Cleanup(func() { acquireVolumeWriteLock = original })
+	acquireVolumeWriteLock = func(
+		_ context.Context, _ string, onWait func(),
+	) (func(), error) {
+		if onWait != nil {
+			onWait()
+		}
+		return nil, errors.New("volume busy")
+	}
+
+	err := CmdEdit(context.Background(), docker.Get(), k, "",
+		image.ImageInfo{DockerTag: "img-tag", Ref: "img-tag", Digest: "sha256:abc"},
+		false, false, ui,
+	)
+	if err == nil {
+		t.Fatal("CmdEdit error = nil, want source volume lock failure")
+	}
+	if !strings.Contains(err.Error(), "start volume edit on") || !strings.Contains(err.Error(), "volume busy") {
+		t.Fatalf("CmdEdit error = %v, want source volume lock failure", err)
+	}
+	if !strings.Contains(strings.Join(ui.InfoCalls, "\n"), "waiting for another home-volume operation") {
+		t.Errorf("info calls = %v, want the edit wait announcement", ui.InfoCalls)
+	}
+	if len(mock.CreatedSandboxes) != 0 {
+		t.Errorf("created sandboxes = %v, want none after lock failure", mock.CreatedSandboxes)
+	}
+}
+
+// TestCmdEditReReadsStateAfterWaitingForLock pins that a queued edit whose
+// source and retained plan changed while it waited for the write lock re-reads
+// state, re-plans against the new current home, and opens the session against a
+// fresh replacement instead of mounting the now-current retained volume as its
+// stale destination.
+func TestCmdEditReReadsStateAfterWaitingForLock(t *testing.T) {
+	mock, ui := setupVolumeOpsFixtures(t)
+	k := state.Key{Slug: "testproj-queuedEdit", Agent: "opencode"}
+	retained := "agents-sandbox-home-testproj-queuedEdit-opencode-20260814T132349"
+	if err := seedHomeState(k, state.HomeState{
+		HomeVolume:          "old-vol",
+		ImageDigest:         "sha256:abc",
+		RetainedHomeVolumes: []string{retained},
+	}); err != nil {
+		t.Fatalf("seed home state: %v", err)
+	}
+	mock.Volumes = []msb.VolumeHandle{&msbtest.MockVolumeHandle{Name_: retained}}
+
+	originalAcquire := acquireVolumeWriteLock
+	t.Cleanup(func() { acquireVolumeWriteLock = originalAcquire })
+	var lockVolumes []string
+	acquireVolumeWriteLock = func(
+		_ context.Context, volume string, _ func(),
+	) (func(), error) {
+		lockVolumes = append(lockVolumes, volume)
+		if len(lockVolumes) == 1 {
+			// The edit we queued behind committed the retained volume as home.
+			if err := seedHomeState(k, state.HomeState{
+				HomeVolume:  retained,
+				ImageDigest: "sha256:abc",
+			}); err != nil {
+				t.Fatalf("update home state: %v", err)
+			}
+		}
+		return func() {}, nil
+	}
+
+	var created string
+	mock.CreateVolumeFn = func(_ context.Context, name string, _ msb.VolumeSpec) (msb.VolumeHandle, error) {
+		created = name
+		return &msbtest.MockVolumeHandle{Name_: name}, nil
+	}
+	var editMounts map[string]msb.MountConfig
+	mock.CreateSandboxFn = func(_ context.Context, _ string, spec msb.SandboxSpec) (msb.Sandbox, error) {
+		switch len(spec.Mounts) {
+		case 0:
+			return msbtest.NewMockSandbox(msbtest.SandboxOpts{}), nil
+		case 2:
+			editMounts = spec.Mounts
+			return msbtest.NewMockSandbox(msbtest.SandboxOpts{}), nil
+		default:
+			return msbtest.NewMockSandbox(msbtest.SandboxOpts{}), nil
+		}
+	}
+
+	err := CmdEdit(context.Background(), docker.Get(), k, "",
+		image.ImageInfo{DockerTag: "img-tag", Ref: "img-tag", Digest: "sha256:abc"},
+		false, false, ui,
+	)
+	if err != nil {
+		t.Fatalf("CmdEdit: %v", err)
+	}
+	if diff := cmp.Diff([]string{"old-vol", retained}, lockVolumes); diff != "" {
+		t.Errorf("locked volumes differ (-want +got):\n%s", diff)
+	}
+	if created == "" || created == retained {
+		t.Fatalf("created = %q, want a fresh replacement, not the now-current retained volume %q", created, retained)
+	}
+	if editMounts[srcMount].Named != retained || editMounts[dstMount].Named != created {
+		t.Errorf(
+			"edit mounts = %+v, want /src=%q and /dst=%q",
+			editMounts,
+			retained,
+			created,
+		)
+	}
+	st, readErr := state.ReadState(k)
+	if readErr != nil {
+		t.Fatalf("ReadState: %v", readErr)
+	}
+	if st.HomeVolume != created {
+		t.Errorf("HomeVolume = %q, want the fresh replacement %q", st.HomeVolume, created)
+	}
+}
+
 func TestCmdEditReusesTheRetainedReplacement(t *testing.T) {
 	mock, ui := setupVolumeOpsFixtures(t)
 	k := state.Key{Slug: "testproj-editReuse", Agent: "opencode"}

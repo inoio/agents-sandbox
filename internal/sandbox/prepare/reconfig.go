@@ -30,6 +30,10 @@ import (
 // env, or network settings (specs/vm/reconfig-decision.md).
 const unreadableVMConfigChangeLabel = "unreadable VM config"
 
+// pendingHomeSyncChangeLabel names the forced recreate when a recorded home
+// volume still has a pending keep sync against the current image.
+const pendingHomeSyncChangeLabel = "pending home volume sync"
+
 // reconfigDecision is the resolved reconfiguration plan for a project VM. Named
 // fields replace the former positional (recreate, restart, homeVol,
 // serveHostPort) return, so a caller reads which decision it is holding.
@@ -55,8 +59,9 @@ type reconfigDecision struct {
 	// reachable serve binding — it publishes none, or its config could not be
 	// read — so the agent server is unreachable until the VM is recreated.
 	ServePortDeferred bool
-	// HomeAction is the resolved home-volume disposition when the VM is
-	// recreated for a changed image digest; nil when no home action applies.
+	// HomeAction is the resolved home-volume disposition when the image
+	// digest changed and the VM is recreated or will be created fresh over an
+	// existing home volume; nil when no home action applies.
 	// applyReconfigHomeAction applies it.
 	HomeAction    *volume.VolumeAction
 	ServeHostPort int
@@ -251,6 +256,16 @@ func resolveReconfigDecision(
 	if imageChanged {
 		ui.Verbosef("image digest changed: %s -> %s", hs.ImageDigest, imageInfo.Digest)
 	}
+	// A pending home sync mutates the mounted volume, so an existing VM must
+	// recreate under the same safety checks as an image change even when its
+	// image already matches.
+	if hs.PendingHomeSync && live.handle != nil && !plan.Recreate {
+		plan.Recreate = true
+		plan.Changes = append(
+			[]reconfig.Change{{Label: pendingHomeSyncChangeLabel}},
+			plan.Changes...,
+		)
+	}
 
 	otherClients := state.CountActiveClients(k)
 	if plan.RecordingEnded && otherClients > 0 && learnSessionOwned(k) {
@@ -292,8 +307,11 @@ func resolveReconfigDecision(
 	// The home-volume question only matters when we are actually switching to
 	// the new image, so it is asked after the rebuild decision instead of up
 	// front. When the rebuild is deferred (keep current VM) or no state exists
-	// yet (fresh home already created), the prompt is skipped.
-	if decision.Recreate && imageChanged {
+	// yet (fresh home already created), the prompt is skipped. With no project
+	// VM, an existing home volume is still switched to the new image by the VM
+	// created this run, so it takes the same home action.
+	creatingOverExistingHome := live.handle == nil && homeVol != ""
+	if (imageChanged || hs.PendingHomeSync) && (decision.Recreate || creatingOverExistingHome) {
 		action := volumes.ResolveHomeAction(ui, hs.ImageDigest, imageInfo.Digest, homePolicy)
 		decision.HomeAction = &action
 	}

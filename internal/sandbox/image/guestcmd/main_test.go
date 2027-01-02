@@ -109,11 +109,22 @@ func TestHelperExitConstantsMatchGuestContract(t *testing.T) {
 	}
 }
 
+// guestHomeManifestImport is the only non-stdlib package the standalone guest
+// module imports: the embedded shared homemanifest package under the guest
+// module path.
+const guestHomeManifestImport = "agents-sandbox-guest/homemanifest"
+
+// sharedHomeManifestImport is the repo path of the shared package whose source
+// is embedded under guestcmd/homemanifest; the standalone build bridge imports
+// its guest-module alias instead.
+const sharedHomeManifestImport = "github.com/inoio/agents-sandbox/internal/sandbox/image/guestcmd/homemanifest"
+
 // TestProductionFilesImportOnlyStandardLibrary pins the helper's standalone
 // source boundary: the image stage compiles these files with GOPROXY=off and no
 // repo module graph, so every production file must import only the standard
-// library. Test files are excluded because they may import
-// internal/sandbox/guest to pin the shared constants.
+// library, the shared homemanifest package under its exact guest-module path.
+// Test files are excluded because they may import internal/sandbox/guest to pin
+// the shared constants.
 func TestProductionFilesImportOnlyStandardLibrary(t *testing.T) {
 	violations, files, err := nonStandardLibraryImports(".")
 	if err != nil {
@@ -125,7 +136,8 @@ func TestProductionFilesImportOnlyStandardLibrary(t *testing.T) {
 	for _, violation := range violations {
 		t.Errorf(
 			"guestcmd production file %s imports non-standard-library package %q; "+
-				"the helper must stay stdlib-only for the GOPROXY=off image build",
+				"the helper may only use stdlib and agents-sandbox-guest/ packages "+
+				"for the GOPROXY=off image build",
 			violation.file, violation.importPath,
 		)
 	}
@@ -141,6 +153,9 @@ func TestNonStandardLibraryImportsClassifiesFiles(t *testing.T) {
 import (
 	"fmt"
 	"net/http"
+
+	_ "github.com/inoio/agents-sandbox/internal/sandbox/image/guestcmd/homemanifest"
+	_ "agents-sandbox-guest/homemanifest"
 )
 
 var _ = fmt.Sprint
@@ -168,13 +183,20 @@ import _ "github.com/example/third-party"
 
 func main() {}
 `)
+	writeGuestCmdSource(t, dir, "bad_guest.go", `package main
+
+import _ "agents-sandbox-guest/other"
+
+func main() {}
+`)
 	violations, files, err := nonStandardLibraryImports(dir)
 	if err != nil {
-		t.Fatalf("scan fixture with third-party import: %v", err)
+		t.Fatalf("scan fixture with disallowed imports: %v", err)
 	}
-	if files != 2 || len(violations) != 1 ||
-		violations[0].file != "bad.go" || violations[0].importPath != "github.com/example/third-party" {
-		t.Fatalf("violations = %v (files %d), want bad.go importing github.com/example/third-party",
+	if files != 3 || len(violations) != 2 ||
+		violations[0].file != "bad.go" || violations[0].importPath != "github.com/example/third-party" ||
+		violations[1].file != "bad_guest.go" || violations[1].importPath != "agents-sandbox-guest/other" {
+		t.Fatalf("violations = %v (files %d), want bad.go third-party and bad_guest.go agents-sandbox-guest/other",
 			violations, files)
 	}
 }
@@ -215,7 +237,9 @@ func nonStandardLibraryImports(dir string) ([]nonStandardLibraryImport, int, err
 			if unquoteErr != nil {
 				return nil, files, fmt.Errorf("unquote import in %s: %w", name, unquoteErr)
 			}
-			if standardLibrary[importPath] {
+			if standardLibrary[importPath] ||
+				importPath == sharedHomeManifestImport ||
+				importPath == guestHomeManifestImport {
 				continue
 			}
 			violations = append(violations, nonStandardLibraryImport{file: name, importPath: importPath})

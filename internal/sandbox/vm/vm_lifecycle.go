@@ -187,6 +187,69 @@ type ProjectVMCreation struct {
 	OnVMCreated func()
 }
 
+// StopProjectVMForVolumeMutation stops the existing project VM before a
+// home-volume merge mutates the volume it mounts. The caller holds the
+// exclusive project-VM lock (recreateHeldVM runs ApplyHomeAction under it) and
+// passes the retained handle plus the client used to re-read its current status
+// under that lock; a status captured during planning can be stale after another
+// launch started the VM. A replacement sandbox with the same name is never
+// adopted or stopped. An inactive VM holds no runtime and is already safe; a
+// paused or unknown status fails closed so the merge never runs against a live
+// mount. The later recreate still destroys this stopped handle before creating
+// the replacement.
+func StopProjectVMForVolumeMutation(
+	ctx context.Context,
+	client msb.Client,
+	handle msb.SandboxHandle,
+	ui LifecycleUI,
+) error {
+	if handle == nil {
+		return nil
+	}
+	name := handle.Name()
+	current, err := client.GetSandbox(ctx, name)
+	if msb.IsNotFound(err) {
+		return nil
+	}
+	if err != nil {
+		return fmt.Errorf("re-check project VM %q before merging the home volume: %w", name, err)
+	}
+	if !sameVMHandle(handle, current) {
+		return fmt.Errorf(
+			"project VM %q was replaced by a different sandbox since it was checked; rerun to reconfigure it",
+			name,
+		)
+	}
+	status := current.Status()
+	switch {
+	case msb.IsSandboxInactive(status):
+		return nil
+	case !msb.IsSandboxActive(status):
+		return fmt.Errorf(
+			"cannot stop project VM %q with unexpected status %q before merging the home volume",
+			name,
+			status,
+		)
+	case status == msb.SandboxStatusPaused:
+		return fmt.Errorf(
+			"cannot stop paused project VM %q before merging the home volume",
+			name,
+		)
+	}
+	if err := handle.Stop(ctx, msb.LifecycleOptions{Timeout: options.SandboxStopTimeout}); err != nil {
+		if msb.IsReplaced(err) {
+			return fmt.Errorf(
+				"project VM %q was replaced by a different sandbox since it was checked; rerun to reconfigure it: %w",
+				name,
+				err,
+			)
+		}
+		return fmt.Errorf("stop project VM %q before merging the home volume: %w", name, err)
+	}
+	ui.Verbosef("stopped project VM %s before merging the home volume", name)
+	return nil
+}
+
 // EnsureProjectVM returns a live *msb.Sandbox for the project VM and how it
 // entered the running state this run: VMBootCreated on first boot or
 // recreation, VMBootStarted when this invocation booted an existing VM, or
@@ -251,6 +314,7 @@ func EnsureProjectVM(ctx context.Context, creation ProjectVMCreation) (msb.Sandb
 	// destroy keeps context.Background() — a cancelled run must not leave a
 	// half-replaced VM — and the pre-lock handle: per specs/identity/sandbox-identity.md
 	// the launcher never re-looks-up the name to adopt a replacement.
+	applyHomeAction := false
 	if found {
 		outcome, err := recreateHeldVM(ctx, &creation, name, fallbackFailure)
 		if err != nil {
@@ -261,9 +325,11 @@ func EnsureProjectVM(ctx context.Context, creation ProjectVMCreation) (msb.Sandb
 			return outcome.sb, outcome.boot, nil
 		}
 		name = outcome.name
+	} else {
+		applyHomeAction = true
 	}
 
-	return createOrAttachAfterLock(ctx, creation, name)
+	return createOrAttachAfterLock(ctx, &creation, name, applyHomeAction)
 }
 
 // maybeApplyLiveModify runs the requested live modification under the
@@ -556,12 +622,15 @@ func stopSpinnerError(spin termio.Spinner, err error) {
 }
 
 // createOrAttachAfterLock re-checks for the VM after the flock was acquired,
-// attaching to one another invocation created, or creating it under the name
-// EnsureProjectVM decided.
+// attaching to one invocation created, or creating it under the name
+// EnsureProjectVM decided. When applyHomeAction is set and this run creates
+// the VM, the home action runs under the project-VM lock first and its
+// returned volume becomes the new VM's home mount.
 func createOrAttachAfterLock(
 	ctx context.Context,
-	creation ProjectVMCreation,
+	creation *ProjectVMCreation,
 	name string,
+	applyHomeAction bool,
 ) (msb.Sandbox, VMBoot, error) {
 	handle, err := creation.Client.GetSandbox(ctx, name)
 	if err == nil {
@@ -570,8 +639,15 @@ func createOrAttachAfterLock(
 	if !msb.IsNotFound(err) {
 		return nil, VMBootConnected, fmt.Errorf("re-check sandbox %q: %w", name, err)
 	}
+	if applyHomeAction && creation.ApplyHomeAction != nil {
+		homeVolume, applyErr := creation.ApplyHomeAction(ctx)
+		if applyErr != nil {
+			return nil, VMBootConnected, applyErr
+		}
+		creation.HomeVolume = homeVolume
+	}
 
-	sb, err := createProjectVM(ctx, creation, name)
+	sb, err := createProjectVM(ctx, *creation, name)
 	if err != nil {
 		return nil, VMBootConnected, err
 	}

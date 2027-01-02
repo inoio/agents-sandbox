@@ -256,14 +256,16 @@ Home volumes are named `<checkout-slug>-<agent>-<timestamp>`. Which home volume 
 project's state file (`~/.local/state/agents-sandbox/<checkout-slug>/<agent>/state.yaml`).
 
 When the runner image changes (a new image digest, for example after an agent upgrade or a Dockerfile change), the
-current home volume can almost always continue to be used. Keeping it is only a problem when the change also changes
-the image's home directory. When an image change actually leads to a sandbox rebuild (and not just the sandbox
-continuing on the current image, for example when the rebuild is deferred to a later run), agents-sandbox applies the
-answer configured in `home-volume.on-image-change` and names it in one line; the default is `keep`:
+current home volume can almost always continue to be used. When the change also changes the image's home directory,
+`keep` merges those changes into the volume per file (see
+[Changes to the image's home directory](#changes-to-the-images-home-directory)). When an image change actually leads to
+a sandbox rebuild (and not just the sandbox continuing on the current image, for example when the rebuild is deferred to
+a later run), agents-sandbox applies the answer configured in `home-volume.on-image-change` and names it in one line;
+the default is `keep`:
 
 | Choice | What happens |
 | --- | --- |
-| keep | Keep using the current home volume. |
+| keep | Keep using the current home volume, merging per-file changes to the image's home directory into it. |
 | reset | Build a completely new home volume from the new sandbox's home directory, discarding the current home (for example, losing the agent's session history). |
 | migrate | Build a new home volume like reset, then copy all files from the current home on top. |
 
@@ -272,13 +274,38 @@ after your answer it offers to save it in the user config file that sets `ask`. 
 because it is shared with your team: if `.agents-sandbox/config.yaml` sets `ask`, change it there. Under `ask`, a
 non-interactive run keeps the existing home volume and tells you the image changed, and `--dry-run-vm` saves nothing.
 A rebuild that is deferred — the VM keeps running on the current image — skips the question. The old volume is always kept, and the state file is
-only updated once the chosen action has actually executed.
+only updated once the chosen action has actually executed. This also applies after the sandbox was removed: the next
+launch applies the chosen action to the existing home volume before creating a new sandbox.
 
 ### Changes to the image's home directory
 
 A project Dockerfile can write into the home directory, for example installing a tool into `/home/dev/.local/bin` so it
 is on the default `PATH`. The home volume is mounted over `/home/dev`, so the image's copy of that directory stays
-hidden while the volume exists. An image change that writes those files never reaches the volume under `keep`.
+hidden while the volume exists.
+
+On `keep` (the default), when the image's home directory changed, agents-sandbox merges the image's files into the
+existing volume per file before the sandbox starts:
+
+- A file the image adds at a path your volume does not have arrives.
+- A file the image adds beneath a directory you deleted is not copied back: your deletion wins, and it is not reported
+  as a conflict.
+- A file the image changes at a path you deleted is left absent: your deletion wins, and it is not reported as a
+  conflict.
+- A file the image changes at a path you did not change in your volume is updated to the image's version, unless the
+  image changes the path's filesystem type (for example replacing an unchanged file with a symlink): then the merge
+  keeps your file and reports the path as a conflict instead of updating it.
+- A file the image removes at a path you did not change in your volume is removed from your volume.
+- A file the image removes at a path you changed in your volume keeps your version, and agents-sandbox reports it as a
+  conflict.
+- A path changed in both the image and your volume keeps your version, and agents-sandbox prints one line naming the
+  path.
+
+The merge is silent when nothing changed. A tool that must follow the image belongs outside the home directory, in
+`/usr/local/bin` or `/opt`, where the volume does not cover it.
+
+The first merge of an older home volume that has no recorded manifest keeps every path already in the volume without
+checking whether you changed it, so unchanged files are not updated; agents-sandbox reports the number of kept paths
+rather than naming each one. Every later merge compares against the recorded manifest and follows the per-file keep rules.
 
 `reset` and `migrate` differ between a file your volume does not have and one it already has:
 
@@ -286,17 +313,22 @@ hidden while the volume exists. An image change that writes those files never re
 - A file the image changes at a path your volume already has arrives only under `reset`. `migrate` copies your home
   over the fresh one, so the volume's version wins.
 
-To pick up a changed file, reset the volume with `agents-sandbox volume reset`, which discards the current home, or
-transfer it from `/src` to `/dst` by hand with `agents-sandbox volume edit`. A tool that must follow the image belongs
-outside the home directory, in `/usr/local/bin` or `/opt`, where the volume does not cover it.
+To force the image's version over a conflict, reset the volume with `agents-sandbox volume reset`, which discards the
+current home, or build a fresh volume from the image and copy only your other files onto it by hand with
+`agents-sandbox volume edit`.
 
-`volume edit` opens a shell with your current home at `/src` and the new volume at `/dst`. The new volume is built
-from the image first, so the changed file is already at its path in `/dst`; your current home is not copied
-automatically. In the shell, copy only the other files you need (for example credentials) from `/src` to `/dst`, and
-leave the changed file alone: copying your old version over it brings back the file you are trying to replace. Check
-`/dst` before you leave: after a clean exit, the edit asks you to confirm the transfer, and only a confirmed transfer
-records the new volume. Your current home stays on disk until you remove it, so `volume list` still shows it after
-the switch.
+`volume edit` opens a shell with your current home at `/src` and the new volume at `/dst`; while it runs, it holds
+the project's VM lifecycle lock and the source volume's write lock, so a concurrent keep merge waits for the edit to
+finish instead of racing saves in `/src` and cannot start the project VM meanwhile. Your current home is not copied
+automatically. A freshly seeded `/dst` is built from the image first, so the image's version of every changed or
+conflicting file is already at its path in `/dst`; leave the image's conflicting file in `/dst` unchanged, because
+copying your old version over it brings back the file you are trying to replace. If the image removed a file you
+changed, that path is absent from a freshly seeded `/dst`; leave it absent in that case. A `/dst` reused from an
+interrupted earlier edit may instead retain an older version of the file, so verify the file in `/dst` before
+confirming the transfer. In the shell, copy only the other files you need (for example credentials) from `/src` to
+`/dst`. Check `/dst` before you leave: after a clean exit, the edit asks you to confirm the transfer, and only a
+confirmed transfer records the new volume. Your current home stays on disk until you remove it, so `volume list` still
+shows it after the switch.
 
 ### Managing volumes
 

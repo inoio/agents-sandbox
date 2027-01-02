@@ -1,6 +1,7 @@
 package state
 
 import (
+	"context"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -48,6 +49,19 @@ func AcquireProjectVMLock(k Key) (func(), error) {
 		return nil, err
 	}
 	return hostlock.AcquireExclusive(dir, ProjectVMLockName)
+}
+
+// AcquireProjectVMLockContext takes the raw per-(slug, agent) project-VM
+// creation flock like AcquireProjectVMLock, waiting for another holder only
+// while ctx lasts. It rejects a resolved lock dir that is not absolute for the
+// same reason, and cancellation or a deadline ends the wait with ctx.Err()
+// without holding the lock.
+func AcquireProjectVMLockContext(ctx context.Context, k Key) (func(), error) {
+	dir := ProjectVMLockDir(k)
+	if err := requireAbsoluteStatePath(dir); err != nil {
+		return nil, err
+	}
+	return hostlock.AcquireExclusiveContext(ctx, dir, ProjectVMLockName)
 }
 
 // AcquireProjectVMLockShared takes the project-VM lock shared, blocking while a

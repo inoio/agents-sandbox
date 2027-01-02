@@ -165,7 +165,7 @@ func TestCopyVolume_LoadImageFails(t *testing.T) {
 	}
 }
 
-func TestApplyHomeAction_KeepRecordImageFails_Warns(t *testing.T) {
+func TestApplyHomeAction_KeepStateReadError_ReturnsError(t *testing.T) {
 	configpathstest.WithMockConfigPaths(t)
 
 	slug := "corrupt-keep"
@@ -188,20 +188,17 @@ func TestApplyHomeAction_KeepRecordImageFails_Warns(t *testing.T) {
 		false,
 		ui,
 	)
-	if err != nil {
-		t.Fatalf("unexpected error: %v", err)
+	if err == nil {
+		t.Fatal("expected state read error, got nil")
 	}
-	if vol != "old-vol" {
-		t.Errorf("volume = %q, want old-vol", vol)
+	if !strings.Contains(err.Error(), "read home state") {
+		t.Errorf("unexpected error: %v", err)
 	}
-	var warned bool
-	for _, c := range ui.WarnCalls {
-		if strings.Contains(c, "failed to record image digest") {
-			warned = true
-		}
+	if vol != "" {
+		t.Errorf("volume = %q, want empty on error", vol)
 	}
-	if !warned {
-		t.Errorf("expected record-image warning, got: %v", ui.WarnCalls)
+	if len(mock.CreatedSandboxes) != 0 {
+		t.Errorf("expected no sandboxes on state read error, got %v", mock.CreatedSandboxes)
 	}
 }
 
@@ -595,6 +592,49 @@ func TestApplyHomeAction_ExecutesAndKeepsOld(t *testing.T) {
 			if st.ImageDigest != "sha256:new" {
 				t.Errorf("state ImageDigest = %q, want %q", st.ImageDigest, "sha256:new")
 			}
+		})
+	}
+}
+
+func TestApplyHomeAction_RecordsImageManifest(t *testing.T) {
+	manifest := mergeManifest(t, "a")
+	encoded := encodedMergeManifest(t, manifest)
+	for _, testCase := range []struct {
+		name   string
+		action VolumeAction
+	}{
+		{name: "reset", action: ActionReset},
+		{name: "migrate", action: ActionMigrate},
+	} {
+		t.Run(testCase.name, func(t *testing.T) {
+			configpathstest.WithMockConfigPaths(t)
+			slug := "manifestproj"
+			oldVol := "agents-sandbox-home-manifestproj-old"
+			key := state.Key{Slug: slug, Agent: "opencode"}
+			require.NoError(t, seedHomeState(key, state.HomeState{
+				HomeVolume:   oldVol,
+				ImageDigest:  "sha256:old",
+				HomeManifest: "old-manifest",
+			}))
+			refs := useDockerManifest(t, []byte(encoded), nil)
+			mock := &msbtest.MockMsbClient{}
+
+			newVol, err := NewManager(docker.Get()).ApplyHomeAction(
+				context.Background(),
+				mock,
+				key,
+				oldVol,
+				image.ImageInfo{DockerTag: "img-tag", Ref: "img-tag", Digest: "sha256:new"},
+				testCase.action,
+				false,
+				&termiotest.Mock{},
+			)
+			require.NoError(t, err)
+			require.NotEqual(t, oldVol, newVol)
+			require.Equal(t, []string{"sha256:new"}, *refs)
+			st, err := state.ReadState(key)
+			require.NoError(t, err)
+			require.Equal(t, encoded, st.HomeManifest)
 		})
 	}
 }

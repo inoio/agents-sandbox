@@ -10,6 +10,7 @@ import (
 	"strings"
 	"testing"
 
+	cerrdefs "github.com/containerd/errdefs"
 	dockerspec "github.com/moby/docker-image-spec/specs-go/v1"
 	"github.com/moby/moby/api/types/jsonstream"
 	"github.com/moby/moby/client"
@@ -100,6 +101,9 @@ func newErrorDockerClient(mockErrs mockErrors) *MockDockerClient {
 		ImagePullFn: func(_ context.Context, _ string, _ client.ImagePullOptions) (client.ImagePullResponse, error) {
 			return nil, defaultErr
 		},
+		ReadImageFileFn: func(_ context.Context, _, _ string) ([]byte, error) {
+			return nil, defaultErr
+		},
 		PingFn: func(ctx context.Context, opts client.PingOptions) (client.PingResult, error) {
 			return client.PingResult{}, errors.New("cannot connect to Docker daemon")
 		},
@@ -107,17 +111,19 @@ func newErrorDockerClient(mockErrs mockErrors) *MockDockerClient {
 }
 
 // MockDockerClient is the zero implementation of docker.Client.
-// All methods succeed with nil/empty returns. Use newErrorDockerClient
-// to override specific methods with errors.
+// All methods succeed with nil/empty returns except ReadImageFile, which
+// reports a missing file so a zero mock models an image with no manifest. Use
+// newErrorDockerClient to override specific methods with errors.
 type MockDockerClient struct {
-	DialHijackFn   func(ctx context.Context, url, protocol string, meta map[string][]string) (net.Conn, error)
-	ImageBuildFn   func(ctx context.Context, r io.Reader, options client.ImageBuildOptions) (client.ImageBuildResult, error)
-	ImageInspectFn func(ctx context.Context, ref string, inspectOpts ...client.ImageInspectOption) (client.ImageInspectResult, error)
-	ImageListFn    func(ctx context.Context, opts client.ImageListOptions) (client.ImageListResult, error)
-	ImageSaveFn    func(ctx context.Context, refs []string, saveOpts ...client.ImageSaveOption) (client.ImageSaveResult, error)
-	ImageRemoveFn  func(ctx context.Context, ref string, opts client.ImageRemoveOptions) (client.ImageRemoveResult, error)
-	ImagePullFn    func(ctx context.Context, ref string, opts client.ImagePullOptions) (client.ImagePullResponse, error)
-	PingFn         func(ctx context.Context, opts client.PingOptions) (client.PingResult, error)
+	DialHijackFn    func(ctx context.Context, url, protocol string, meta map[string][]string) (net.Conn, error)
+	ImageBuildFn    func(ctx context.Context, r io.Reader, options client.ImageBuildOptions) (client.ImageBuildResult, error)
+	ImageInspectFn  func(ctx context.Context, ref string, inspectOpts ...client.ImageInspectOption) (client.ImageInspectResult, error)
+	ImageListFn     func(ctx context.Context, opts client.ImageListOptions) (client.ImageListResult, error)
+	ImageSaveFn     func(ctx context.Context, refs []string, saveOpts ...client.ImageSaveOption) (client.ImageSaveResult, error)
+	ImageRemoveFn   func(ctx context.Context, ref string, opts client.ImageRemoveOptions) (client.ImageRemoveResult, error)
+	ImagePullFn     func(ctx context.Context, ref string, opts client.ImagePullOptions) (client.ImagePullResponse, error)
+	ReadImageFileFn func(ctx context.Context, imageRef, path string) ([]byte, error)
+	PingFn          func(ctx context.Context, opts client.PingOptions) (client.PingResult, error)
 }
 
 // Compile time check Client interface conformity of MockDockerClient.
@@ -202,6 +208,16 @@ func (m *MockDockerClient) ImagePull(
 	return PullResponse{Body: strings.NewReader("")}, nil
 }
 
+func (m *MockDockerClient) ReadImageFile(
+	ctx context.Context,
+	imageRef, filePath string,
+) ([]byte, error) {
+	if m.ReadImageFileFn != nil {
+		return m.ReadImageFileFn(ctx, imageRef, filePath)
+	}
+	return nil, cerrdefs.ErrNotFound.WithMessage("image file not found")
+}
+
 func (m *MockDockerClient) Ping(
 	ctx context.Context,
 	opts client.PingOptions,
@@ -283,6 +299,14 @@ func (f *failFastDockerClient) ImagePull(
 	_ string,
 	_ client.ImagePullOptions,
 ) (client.ImagePullResponse, error) {
+	f.mustMock()
+	return nil, nil
+}
+
+func (f *failFastDockerClient) ReadImageFile(
+	_ context.Context,
+	_, _ string,
+) ([]byte, error) {
 	f.mustMock()
 	return nil, nil
 }

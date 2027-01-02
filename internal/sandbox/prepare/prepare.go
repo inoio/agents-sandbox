@@ -909,7 +909,7 @@ func recordImageUse(
 		return
 	}
 	persistAgentVersion(k, info.AgentVersion, ui)
-	if !skipVM && assessment.live.handle == nil {
+	if !skipVM && home.freshState && assessment.live.handle == nil {
 		alignFreshHomeImage(k, info.Digest, home, ui)
 	}
 }
@@ -1741,6 +1741,17 @@ func projectVMCreationFor(
 			plan.pendingLiveModify = nil
 		},
 		ApplyHomeAction: func(ctx context.Context) (string, error) {
+			if plan.decision.HomeAction != nil && plan.decision.Recreate &&
+				*plan.decision.HomeAction == volume.ActionKeep && !skipVM {
+				if stopErr := vm.StopProjectVMForVolumeMutation(
+					ctx,
+					home.client,
+					plan.existingVM,
+					ui,
+				); stopErr != nil {
+					return "", stopErr
+				}
+			}
 			homeVolume, err := applyReconfigHomeAction(
 				ctx, home.client, home.volumes, session.key, plan.homeVolume, imageInfo, skipVM,
 				plan.decision, ui,

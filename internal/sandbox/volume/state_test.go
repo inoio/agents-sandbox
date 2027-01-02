@@ -2,6 +2,7 @@ package volume
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
@@ -23,6 +24,7 @@ import (
 	"github.com/inoio/agents-sandbox/internal/sandbox/docker"
 	"github.com/inoio/agents-sandbox/internal/sandbox/docker/dockertest"
 	"github.com/inoio/agents-sandbox/internal/sandbox/image"
+	"github.com/inoio/agents-sandbox/internal/sandbox/image/guestcmd/homemanifest"
 	"github.com/inoio/agents-sandbox/internal/sandbox/mounts"
 	"github.com/inoio/agents-sandbox/internal/sandbox/msb"
 	"github.com/inoio/agents-sandbox/internal/sandbox/msb/msbtest"
@@ -264,8 +266,9 @@ func TestEnsureNewHome_KeepsRetainedHomeVolumes(t *testing.T) {
 	dockertest.WithNoopDockerMock(t)
 	k := state.Key{Slug: "retainedproj", Agent: "opencode"}
 	require.NoError(t, seedHomeState(k, state.HomeState{
-		HomeVolume:          "gone-vol",
-		RetainedHomeVolumes: []string{"kept-vol"},
+		HomeVolume:                  "gone-vol",
+		RetainedHomeVolumes:         []string{"kept-vol"},
+		RetainedHomeVolumeManifests: map[string]string{"kept-vol": "manifest-kept"},
 	}))
 	client := &msbtest.MockMsbClient{
 		CreatedSandbox: &msbtest.MockSandbox{Name_: "prefill"},
@@ -283,10 +286,12 @@ func TestEnsureNewHome_KeepsRetainedHomeVolumes(t *testing.T) {
 	require.NoError(t, err)
 	require.NotEqual(t, "gone-vol", volName)
 	require.Equal(t, []string{"kept-vol"}, hs.RetainedHomeVolumes)
+	require.Equal(t, map[string]string{"kept-vol": "manifest-kept"}, hs.RetainedHomeVolumeManifests)
 	persisted, err := state.ReadState(k)
 	require.NoError(t, err)
 	require.Equal(t, volName, persisted.HomeVolume)
 	require.Equal(t, []string{"kept-vol"}, persisted.RetainedHomeVolumes)
+	require.Equal(t, map[string]string{"kept-vol": "manifest-kept"}, persisted.RetainedHomeVolumeManifests)
 }
 
 func TestEnsureNewHome_SkipVMPreservesObservedRetainedHomeVolumes(t *testing.T) {
@@ -300,13 +305,19 @@ func TestEnsureNewHome_SkipVMPreservesObservedRetainedHomeVolumes(t *testing.T) 
 		image.ImageInfo{DockerTag: "img-tag", Ref: "img-tag", Digest: "sha256:abc"},
 		true,
 		state.Fingerprints{},
-		state.HomeState{RetainedHomeVolumes: []string{"kept-vol"}},
+		state.HomeState{
+			RetainedHomeVolumes:         []string{"kept-vol"},
+			RetainedHomeVolumeManifests: map[string]string{"kept-vol": "manifest-kept"},
+		},
 		&termiotest.Mock{},
 	)
 
 	require.NoError(t, err)
 	if diff := cmp.Diff([]string{"kept-vol"}, hs.RetainedHomeVolumes); diff != "" {
 		t.Errorf("RetainedHomeVolumes differs (-want +got):\n%s", diff)
+	}
+	if diff := cmp.Diff(map[string]string{"kept-vol": "manifest-kept"}, hs.RetainedHomeVolumeManifests); diff != "" {
+		t.Errorf("RetainedHomeVolumeManifests differs (-want +got):\n%s", diff)
 	}
 }
 
@@ -468,6 +479,123 @@ func TestEnsureNewHomeSeedsFingerprints(t *testing.T) {
 		!reflect.DeepEqual(onDisk.MountState, desired.Mount) {
 		t.Errorf("persisted state not seeded: got %+v, want %+v", onDisk, desired)
 	}
+}
+
+func TestEnsureNewHome_RecordsImageManifest(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	k := state.Key{Slug: "manifestproj", Agent: "opencode"}
+	manifest := homemanifest.Manifest{
+		Version: homemanifest.Version,
+		Entries: []homemanifest.Entry{
+			{
+				Path:          "z.conf",
+				Kind:          homemanifest.KindFile,
+				Mode:          0o644,
+				Size:          2,
+				MtimeUnixNano: 7,
+				Digest:        strings.Repeat("b", 64),
+			},
+			{
+				Path:          "a.conf",
+				Kind:          homemanifest.KindFile,
+				Mode:          0o600,
+				Size:          1,
+				MtimeUnixNano: 3,
+				Digest:        strings.Repeat("a", 64),
+			},
+		},
+	}
+	canonical, err := manifest.Encode()
+	require.NoError(t, err)
+	raw, err := json.Marshal(manifest)
+	require.NoError(t, err)
+	require.NotEqual(t, string(canonical), string(raw), "fixture must be non-canonical")
+	refs := useDockerManifest(t, raw, nil)
+	client := &msbtest.MockMsbClient{
+		CreatedSandbox: &msbtest.MockSandbox{Name_: "prefill"},
+		CreateVolumeFn: func(_ context.Context, name string, _ msb.VolumeSpec) (msb.VolumeHandle, error) {
+			return msbtest.MockVolumeHandle{Name_: name}, nil
+		},
+	}
+	ui := &termiotest.Mock{}
+
+	_, hs, err := NewManager(docker.Get()).EnsureNewHome(
+		context.Background(),
+		client,
+		k,
+		image.ImageInfo{DockerTag: "img-tag", Ref: "img-tag", Digest: "sha256:abc"},
+		false,
+		state.Fingerprints{},
+		state.HomeState{},
+		ui,
+	)
+	require.NoError(t, err)
+	require.Equal(t, []string{"sha256:abc"}, *refs)
+	require.Equal(t, string(canonical), hs.HomeManifest)
+	require.Empty(t, ui.WarnCalls)
+	persisted, err := state.ReadState(k)
+	require.NoError(t, err)
+	require.Equal(t, string(canonical), persisted.HomeManifest)
+}
+
+func TestEnsureNewHome_MissingImageManifestLeavesManifestEmpty(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	dockertest.WithNoopDockerMock(t)
+	k := state.Key{Slug: "oldimageproj", Agent: "opencode"}
+	client := &msbtest.MockMsbClient{
+		CreatedSandbox: &msbtest.MockSandbox{Name_: "prefill"},
+		CreateVolumeFn: func(_ context.Context, name string, _ msb.VolumeSpec) (msb.VolumeHandle, error) {
+			return msbtest.MockVolumeHandle{Name_: name}, nil
+		},
+	}
+	ui := &termiotest.Mock{}
+
+	_, hs, err := NewManager(docker.Get()).ResolveHomeVolume(
+		context.Background(),
+		client,
+		k,
+		image.ImageInfo{DockerTag: "img-tag", Ref: "img-tag", Digest: "sha256:abc"},
+		false,
+		state.Fingerprints{},
+		liveHome(""),
+		ui,
+	)
+	require.NoError(t, err)
+	require.Empty(t, hs.HomeManifest)
+	require.Empty(t, ui.WarnCalls)
+	persisted, err := state.ReadState(k)
+	require.NoError(t, err)
+	require.Empty(t, persisted.HomeManifest)
+}
+
+func TestEnsureNewHome_ManifestReadErrorWarnsAndContinues(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	k := state.Key{Slug: "manifesterr", Agent: "opencode"}
+	useDockerManifest(t, nil, errors.New("docker daemon unavailable"))
+	client := &msbtest.MockMsbClient{
+		CreatedSandbox: &msbtest.MockSandbox{Name_: "prefill"},
+		CreateVolumeFn: func(_ context.Context, name string, _ msb.VolumeSpec) (msb.VolumeHandle, error) {
+			return msbtest.MockVolumeHandle{Name_: name}, nil
+		},
+	}
+	ui := &termiotest.Mock{}
+
+	_, hs, err := NewManager(docker.Get()).EnsureNewHome(
+		context.Background(),
+		client,
+		k,
+		image.ImageInfo{DockerTag: "img-tag", Ref: "img-tag", Digest: "sha256:abc"},
+		false,
+		state.Fingerprints{},
+		state.HomeState{},
+		ui,
+	)
+	require.NoError(t, err)
+	require.Empty(t, hs.HomeManifest)
+	require.Contains(t, strings.Join(ui.WarnCalls, "\n"), "failed to read home manifest")
+	persisted, err := state.ReadState(k)
+	require.NoError(t, err)
+	require.Empty(t, persisted.HomeManifest)
 }
 
 // TestResolveHomeVolumeRepairsCorruptState pins that a malformed state file is
@@ -1332,8 +1460,9 @@ func TestResolveHomeVolume_RecoveryKeepsRetainedHomeVolumes(t *testing.T) {
 	const retained = "agents-sandbox-home-widget-aaa-opencode-10"
 	key := state.Key{Slug: "adoptedretained", Agent: "opencode"}
 	require.NoError(t, seedHomeState(key, state.HomeState{
-		RecoveredHomeVolume: recovered,
-		RetainedHomeVolumes: []string{retained},
+		RecoveredHomeVolume:         recovered,
+		RetainedHomeVolumes:         []string{retained},
+		RetainedHomeVolumeManifests: map[string]string{retained: "manifest-retained"},
 	}))
 	mock := &msbtest.MockMsbClient{}
 	mock.GetVolumeFn = func(_ context.Context, name string) (msb.VolumeHandle, error) {
@@ -1354,6 +1483,7 @@ func TestResolveHomeVolume_RecoveryKeepsRetainedHomeVolumes(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, recovered, persisted.HomeVolume)
 	require.Equal(t, []string{retained}, persisted.RetainedHomeVolumes)
+	require.Equal(t, map[string]string{retained: "manifest-retained"}, persisted.RetainedHomeVolumeManifests)
 }
 
 func TestResolveHomeVolume_FailedRecoveryTransactionCarriesRetainedHomeVolumes(t *testing.T) {
@@ -1364,8 +1494,9 @@ func TestResolveHomeVolume_FailedRecoveryTransactionCarriesRetainedHomeVolumes(t
 	)
 	key := state.Key{Slug: "retained-recovery", Agent: "opencode"}
 	require.NoError(t, seedHomeState(key, state.HomeState{
-		HomeVolume:          "gone-vol",
-		RetainedHomeVolumes: []string{retained},
+		HomeVolume:                  "gone-vol",
+		RetainedHomeVolumes:         []string{retained},
+		RetainedHomeVolumeManifests: map[string]string{retained: "manifest-retained"},
 	}))
 	restore := recoverHomeState
 	t.Cleanup(func() { recoverHomeState = restore })
@@ -1397,6 +1528,9 @@ func TestResolveHomeVolume_FailedRecoveryTransactionCarriesRetainedHomeVolumes(t
 	require.Equal(t, live, volName)
 	if diff := cmp.Diff([]string{retained}, hs.RetainedHomeVolumes); diff != "" {
 		t.Errorf("RetainedHomeVolumes differs (-want +got):\n%s", diff)
+	}
+	if diff := cmp.Diff(map[string]string{retained: "manifest-retained"}, hs.RetainedHomeVolumeManifests); diff != "" {
+		t.Errorf("RetainedHomeVolumeManifests differs (-want +got):\n%s", diff)
 	}
 }
 
@@ -2244,8 +2378,15 @@ func TestRecoverHomeStatePreservesEveryUnownedField(t *testing.T) {
 		t.Fatalf("sentinel setup failed: LoginShell=%v ResourcePressure=%v DiskPressure=%v Learn=%v",
 			got.LoginShell, got.ResourcePressure, got.DiskPressure, got.Learn)
 	}
+	if got.HomeManifest != "" {
+		t.Errorf("HomeManifest = %q, want cleared for a different recovered volume", got.HomeManifest)
+	}
+	if got.PendingHomeSync {
+		t.Error("PendingHomeSync = true, want cleared for a different recovered volume")
+	}
 	ownedFields := map[string]bool{
 		"HomeVolume": true, "ImageDigest": true, "RecoveredHomeVolume": true,
+		"HomeManifest": true, "PendingHomeSync": true,
 	}
 	homeType := reflect.TypeFor[state.HomeState]()
 	beforeValue := reflect.ValueOf(before)
@@ -2263,6 +2404,39 @@ func TestRecoverHomeStatePreservesEveryUnownedField(t *testing.T) {
 	}
 }
 
+func TestRecoverHomeStateClearsAManifestOfADifferentVolume(t *testing.T) {
+	prior := state.HomeState{
+		HomeVolume:   "old-home",
+		HomeManifest: "old-manifest",
+	}
+
+	got := applyRecoveredHomeState(&prior, "new-home", "sha256:new", false, state.Fingerprints{})
+
+	if got.HomeVolume != "new-home" {
+		t.Errorf("HomeVolume = %q, want new-home", got.HomeVolume)
+	}
+	if got.HomeManifest != "" {
+		t.Errorf("HomeManifest = %q, want cleared for a different recovered volume", got.HomeManifest)
+	}
+}
+
+func TestRecoverHomeStateKeepsAManifestOfTheRecoveredVolume(t *testing.T) {
+	prior := state.HomeState{
+		HomeVolume:      "same-home",
+		HomeManifest:    "same-volume-manifest",
+		PendingHomeSync: true,
+	}
+
+	got := applyRecoveredHomeState(&prior, "same-home", "sha256:new", false, state.Fingerprints{})
+
+	if got.HomeManifest != "same-volume-manifest" {
+		t.Errorf("HomeManifest = %q, want preserved for the same recovered volume", got.HomeManifest)
+	}
+	if !got.PendingHomeSync {
+		t.Error("PendingHomeSync = false, want preserved for the same recovered volume")
+	}
+}
+
 func TestRecoverHomeStateRetiresAMismatchedLearn(t *testing.T) {
 	var prior state.HomeState
 	fillSentinels(t, reflect.ValueOf(&prior).Elem())
@@ -2277,8 +2451,9 @@ func TestRecoverHomeStateRetiresAMismatchedLearn(t *testing.T) {
 
 func TestRecoverHomeStateKeepsRetainedAcrossAdoptionRebuild(t *testing.T) {
 	prior := state.HomeState{
-		RecoveredHomeVolume: "new-home",
-		RetainedHomeVolumes: []string{"kept-vol"},
+		RecoveredHomeVolume:         "new-home",
+		RetainedHomeVolumes:         []string{"kept-vol"},
+		RetainedHomeVolumeManifests: map[string]string{"kept-vol": "manifest-kept"},
 	}
 
 	got := applyRecoveredHomeState(&prior, "new-home", "sha256:new", true, state.Fingerprints{})
@@ -2288,6 +2463,9 @@ func TestRecoverHomeStateKeepsRetainedAcrossAdoptionRebuild(t *testing.T) {
 	}
 	if diff := cmp.Diff([]string{"kept-vol"}, got.RetainedHomeVolumes); diff != "" {
 		t.Errorf("RetainedHomeVolumes differs (-want +got):\n%s", diff)
+	}
+	if diff := cmp.Diff(map[string]string{"kept-vol": "manifest-kept"}, got.RetainedHomeVolumeManifests); diff != "" {
+		t.Errorf("RetainedHomeVolumeManifests differs (-want +got):\n%s", diff)
 	}
 }
 
@@ -2312,9 +2490,10 @@ func TestResolveHomeVolume_RecoveryPreservesUnownedFields(t *testing.T) {
 	const recovered = "agents-sandbox-home-preserve-flow-20260101T000000"
 	key := state.Key{Slug: "preserve", Agent: "opencode"}
 	seedHomeState(key, state.HomeState{
-		HomeVolume:  recorded,
-		ImageDigest: "sha256:old",
-		LoginShell:  &state.LoginShellState{ImageDigest: "sha256:old", Shell: "/bin/zsh"},
+		HomeVolume:   recorded,
+		ImageDigest:  "sha256:old",
+		HomeManifest: "stale-manifest",
+		LoginShell:   &state.LoginShellState{ImageDigest: "sha256:old", Shell: "/bin/zsh"},
 		ResourcePressure: &state.ResourcePressureState{
 			Kind: "memory", Evidence: "oom", Victim: "sandbox",
 		},
@@ -2359,6 +2538,9 @@ func TestResolveHomeVolume_RecoveryPreservesUnownedFields(t *testing.T) {
 	if persisted.HomeVolume != recovered || persisted.ImageDigest != "sha256:new" {
 		t.Errorf("owned fields = (%q, %q), want (%q, sha256:new)",
 			persisted.HomeVolume, persisted.ImageDigest, recovered)
+	}
+	if persisted.HomeManifest != "" {
+		t.Errorf("HomeManifest = %q, want cleared for a different recovered volume", persisted.HomeManifest)
 	}
 	if persisted.LoginShell == nil || persisted.LoginShell.Shell != "/bin/zsh" ||
 		persisted.LoginShell.ImageDigest != "sha256:old" {

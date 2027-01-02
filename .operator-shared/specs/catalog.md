@@ -104,8 +104,8 @@ read_if: 'Locating the contract for a subsystem, package seam, or behaviour; cha
 #### `specs/volumes/` - Home volume recovery/decoupling and volume commands
 
 - `specs/volumes/`
-  - Description: Volumes: `home-volume-recovery.md`, `runtime-home-decoupling.md`, `legacy-runtime-migration.md`, `runtime-management-commands.md`.
-  - Read If: Home-volume resolution or duplicate/orphan; prefill failing with `database is locked`/517 (`SQLITE_BUSY_SNAPSHOT`); private `MSB_HOME` or legacy prompt; `volume remove`; volume/image/sandbox inspection.
+  - Description: Volumes: `home-volume-recovery.md`, `image-home-merge.md`, `runtime-home-decoupling.md`, `legacy-runtime-migration.md`, `runtime-management-commands.md`.
+  - Read If: Home-volume resolution, duplicate/orphan, or keep-path image home merge; prefill failing with `database is locked`/517 (`SQLITE_BUSY_SNAPSHOT`); private `MSB_HOME` or legacy prompt; `volume remove`; volume/image/sandbox inspection.
 
 #### `specs/worktrees/` - The `/workspace` bind rule
 

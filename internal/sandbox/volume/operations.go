@@ -108,6 +108,12 @@ type volCallbacks struct {
 	// them.
 	reuseRetainedReplacement bool
 	origin                   volumeOrigin
+	// lockSourceVolume serializes the operation with keep merges writing the
+	// source volume for the whole operation, including the interactive session.
+	// It holds the exclusive project-VM lock before the source-volume write
+	// lock, so no launch can recreate or start the VM while the volume is
+	// mounted writable, and rechecks the active VM under that exclusion.
+	lockSourceVolume bool
 	// guard, if set, can refuse the commit under the state lock.
 	guard func(*state.HomeState) error
 }
@@ -137,6 +143,11 @@ func CmdMigrate(
 	rmOld, dryRun bool,
 	ui OpsUI,
 ) error {
+	release, releaseErr := acquireProjectVMLockForVolumeOp(ctx, k, "migrate", dryRun)
+	if releaseErr != nil {
+		return releaseErr
+	}
+	defer release()
 	return volumeOp(ctx, dclient, k, volumeName, info, rmOld, dryRun, volCallbacks{
 		dryRun: func(oldVolume, replacement string, _ bool) string {
 			return fmt.Sprintf(
@@ -157,6 +168,7 @@ func CmdMigrate(
 		preserveReplacementOnCommitFailure: false,
 		reuseRetainedReplacement:           false,
 		origin:                             originCopy,
+		lockSourceVolume:                   false,
 		guard:                              nil,
 	}, ui)
 }
@@ -170,12 +182,40 @@ func CmdReset(
 	rmOld, dryRun bool,
 	ui OpsUI,
 ) error {
+	release, releaseErr := acquireProjectVMLockForVolumeOp(ctx, k, "reset", dryRun)
+	if releaseErr != nil {
+		return releaseErr
+	}
+	defer release()
 	return resetHome(ctx, dclient, k, volumeName, info, rmOld, dryRun, nil, nil, ui)
 }
 
-// resetHome creates a fresh image-only home volume. beforeCommit, if set, runs
-// after the prefill and before the state commit, outside the home-state lock; a
-// failure discards the replacement volume.
+// acquireProjectVMLockForVolumeOp takes the key's exclusive project-VM
+// lifecycle lock for a non-dry-run migrate or reset, before the active-VM
+// check. Otherwise a launch could stop the project VM and commit a different
+// home volume while this operation reads or copies the old one. Dry runs take
+// no lock; replaceHome already holds the lock and calls resetHome directly.
+func acquireProjectVMLockForVolumeOp(
+	ctx context.Context,
+	k state.Key,
+	operation string,
+	dryRun bool,
+) (func(), error) {
+	if dryRun {
+		return func() {}, nil
+	}
+	release, err := acquireProjectVMLock(ctx, k)
+	if err != nil {
+		return nil, fmt.Errorf("acquire project-VM lock for volume %s: %w", operation, err)
+	}
+	return release, nil
+}
+
+// resetHome creates a fresh image-only home volume. The caller must hold the
+// project-VM lock for a non-dry run: CmdReset takes it and replaceHome already
+// holds it. beforeCommit, if set, runs after the prefill and before the state
+// commit, outside the home-state lock; a failure discards the replacement
+// volume.
 func resetHome(
 	ctx context.Context,
 	dclient docker.Client,
@@ -206,6 +246,7 @@ func resetHome(
 		preserveReplacementOnCommitFailure: false,
 		reuseRetainedReplacement:           false,
 		origin:                             originImage,
+		lockSourceVolume:                   false,
 		guard:                              guard,
 	}, ui)
 }
@@ -263,6 +304,7 @@ func CmdEdit(
 		preserveReplacementOnCommitFailure: true,
 		reuseRetainedReplacement:           true,
 		origin:                             originUnknown,
+		lockSourceVolume:                   true,
 		guard:                              nil,
 	}, ui)
 }
@@ -288,19 +330,22 @@ func volumeOp(
 ) error {
 	client := msb.Get()
 
-	st, err := state.ReadState(k)
-	if err != nil {
-		if errors.Is(err, state.ErrStateNotFound) {
-			return fmt.Errorf("no state file found for project %q", k.Slug)
+	readState := func() (*state.HomeState, error) {
+		st, err := state.ReadState(k)
+		if err != nil {
+			if errors.Is(err, state.ErrStateNotFound) {
+				return nil, fmt.Errorf("no state file found for project %q", k.Slug)
+			}
+			return nil, fmt.Errorf("read state: %w", err)
 		}
-		return fmt.Errorf("read state: %w", err)
+		return st, nil
+	}
+	st, err := readState()
+	if err != nil {
+		return err
 	}
 
-	// A 0.6–0.8 VM-only identity adoption recorded the legacy home volume in
-	// RecoveredHomeVolume before destroying the legacy VM, leaving HomeVolume
-	// empty until home resolution runs. Use the pending volume as the source so
-	// a first volume op works instead of failing.
-	oldVolume := cmp.Or(volumeName, st.HomeVolume, st.RecoveredHomeVolume)
+	oldVolume := resolveSourceVolume(volumeName, st)
 	if oldVolume == "" {
 		return errors.New("no volume to operate on: state has no home_volume set")
 	}
@@ -322,6 +367,20 @@ func volumeOp(
 		ui.Info(cbs.dryRun(oldVolume, newVolumeName, reused))
 		return nil
 	}
+	if cbs.lockSourceVolume {
+		lease, leaseErr := acquireWritableSourceLease(
+			ctx, client, k, volumeName, oldVolume, readState, cbs.reuseRetainedReplacement, ui,
+		)
+		if leaseErr != nil {
+			return leaseErr
+		}
+		defer lease.release()
+		st = lease.state
+		oldVolume = lease.oldVolume
+		newVolumeName = lease.newVolumeName
+		reused = lease.reused
+		staleRetained = lease.staleRetained
+	}
 	for _, name := range staleRetained {
 		clearRetainedRecord(k, name, ui)
 	}
@@ -331,19 +390,15 @@ func volumeOp(
 		return err
 	}
 
+	seedManifest := replacementSeedManifest(ctx, vm, info, st, newVolumeName, reused, ui)
+
 	if err := cbs.main(client, dclient, oldVolume, newVolumeName); err != nil {
-		if _, preserved := errors.AsType[*editSessionPreservedError](err); preserved {
-			markRetainedReplacement(k, newVolumeName, ui)
-			return err
-		}
-		if !reused {
-			cleanupFreshReplacement(vm, client, newVolumeName, ui)
-		}
-		return err
+		return handleVolumeMainFailure(vm, client, k, newVolumeName, seedManifest, reused, err, ui)
 	}
 
 	// The operation replaced the volume a pending recovered-volume marker may
 	// still record, so commitNewHomeVolume clears it.
+	homeManifest := seedManifest
 	if err := commitNewHomeVolume(
 		k,
 		st.HomeVolume,
@@ -352,22 +407,202 @@ func volumeOp(
 		true,
 		sourceOrigin(cbs.origin, oldVolume, st.HomeVolume),
 		cbs.guard,
+		homeManifest,
+		reused,
 	); err != nil {
-		return handleCommitFailure(ctx, client, vm, k, newVolumeName, err, cbs.preserveReplacementOnCommitFailure, ui)
+		return handleCommitFailure(
+			ctx, client, vm, k, newVolumeName, seedManifest, err, cbs.preserveReplacementOnCommitFailure, ui,
+		)
 	}
 	// If the operation replaced a volume an identity adoption preserved, its
 	// claim is spent; retire it so it is not left stale.
 	clearAdoptionClaim(k, oldVolume, ui)
 
-	if rmOld && oldVolume != newVolumeName {
-		if err := RemoveVolume(ctx, client, oldVolume, ui); err != nil {
-			ui.Warnf("failed to remove old volume %q: %v", oldVolume, err)
-		} else {
-			ui.Infof("removed old volume %q", oldVolume)
-		}
-	}
-
+	removeOldVolumeAfterCommit(ctx, client, oldVolume, newVolumeName, rmOld, ui)
 	return nil
+}
+
+func handleVolumeMainFailure(
+	vm *Manager,
+	client msb.Client,
+	k state.Key,
+	newVolumeName, seedManifest string,
+	reused bool,
+	mainErr error,
+	ui OpsUI,
+) error {
+	if _, preserved := errors.AsType[*editSessionPreservedError](mainErr); preserved {
+		markRetainedReplacement(k, newVolumeName, seedManifest, ui)
+		return mainErr
+	}
+	if !reused {
+		cleanupFreshReplacement(vm, client, newVolumeName, ui)
+	}
+	return mainErr
+}
+
+func removeOldVolumeAfterCommit(
+	ctx context.Context,
+	client msb.Client,
+	oldVolume, newVolumeName string,
+	rmOld bool,
+	ui OpsUI,
+) {
+	if !rmOld || oldVolume == newVolumeName {
+		return
+	}
+	if err := RemoveVolume(ctx, client, oldVolume, ui); err != nil {
+		ui.Warnf("failed to remove old volume %q: %v", oldVolume, err)
+	} else {
+		ui.Infof("removed old volume %q", oldVolume)
+	}
+}
+
+// resolveSourceVolume names the home volume a volume operation reads from:
+// the explicit selection, else the recorded home, else a pending recovered
+// volume from a 0.6–0.8 VM-only identity adoption. The pending volume is used
+// so a first volume op works instead of failing.
+func resolveSourceVolume(volumeName string, st *state.HomeState) string {
+	return cmp.Or(volumeName, st.HomeVolume, st.RecoveredHomeVolume)
+}
+
+// sourceVolumeLease is the refreshed state and replacement plan a writable
+// volume operation runs under, with the release of its held locks.
+type sourceVolumeLease struct {
+	state         *state.HomeState
+	oldVolume     string
+	newVolumeName string
+	reused        bool
+	staleRetained []string
+	release       func()
+}
+
+// acquireWritableSourceLease takes the exclusive project-VM lifecycle lock and
+// then the source-volume write lock. Holding the project-VM lock across the
+// wait and the whole operation prevents a keep merge from recreating or
+// starting the project VM while the edit mounts its home volume writable; the
+// active-VM check runs again under that exclusion before waiting.
+func acquireWritableSourceLease(
+	ctx context.Context,
+	client msb.Client,
+	k state.Key,
+	volumeName, oldVolume string,
+	readState func() (*state.HomeState, error),
+	reuse bool,
+	ui OpsUI,
+) (sourceVolumeLease, error) {
+	releaseProjectVM, err := acquireProjectVMLock(ctx, k)
+	if err != nil {
+		return sourceVolumeLease{}, fmt.Errorf("acquire project-VM lock for volume edit: %w", err)
+	}
+	if vmErr := checkForActiveVMs(ctx, client, k); vmErr != nil {
+		releaseProjectVM()
+		return sourceVolumeLease{}, vmErr
+	}
+	lease, err := acquireSourceVolumeLease(
+		ctx, client, k, volumeName, oldVolume, readState, reuse, ui,
+	)
+	if err != nil {
+		releaseProjectVM()
+		return sourceVolumeLease{}, err
+	}
+	releaseVolume := lease.release
+	lease.release = func() {
+		releaseVolume()
+		releaseProjectVM()
+	}
+	return lease, nil
+}
+
+// acquireSourceVolumeLease waits for the source-volume write lock, re-reads
+// state and re-plans under it, and retries with the new source when a queued
+// operation committed a different home meanwhile. It releases the volume lock
+// on every failure path.
+func acquireSourceVolumeLease(
+	ctx context.Context,
+	client msb.Client,
+	k state.Key,
+	volumeName, oldVolume string,
+	readState func() (*state.HomeState, error),
+	reuse bool,
+	ui OpsUI,
+) (sourceVolumeLease, error) {
+	for {
+		release, err := acquireSourceVolumeWriteLock(ctx, oldVolume, ui)
+		if err != nil {
+			return sourceVolumeLease{}, err
+		}
+		refreshed, readErr := readState()
+		if readErr != nil {
+			release()
+			return sourceVolumeLease{}, readErr
+		}
+		refreshedSource := resolveSourceVolume(volumeName, refreshed)
+		if refreshedSource == "" {
+			release()
+			return sourceVolumeLease{}, errors.New("no volume to operate on: state has no home_volume set")
+		}
+		if refreshedSource != oldVolume {
+			// A queued operation committed a new home while this one waited;
+			// re-check under the lock of the now-current source volume before
+			// any session opens against a stale plan.
+			release()
+			oldVolume = refreshedSource
+			continue
+		}
+		newVolumeName, reused, staleRetained, planErr := planReplacement(
+			ctx, client, k, refreshed, oldVolume, reuse, ui,
+		)
+		if planErr != nil {
+			release()
+			return sourceVolumeLease{}, planErr
+		}
+		return sourceVolumeLease{
+			state:         refreshed,
+			oldVolume:     oldVolume,
+			newVolumeName: newVolumeName,
+			reused:        reused,
+			staleRetained: staleRetained,
+			release:       release,
+		}, nil
+	}
+}
+
+func acquireSourceVolumeWriteLock(
+	ctx context.Context,
+	oldVolume string,
+	ui OpsUI,
+) (func(), error) {
+	release, err := acquireVolumeWriteLock(ctx, oldVolume, func() {
+		ui.Infof("waiting for another home-volume operation on %q to finish", oldVolume)
+	})
+	if err != nil {
+		return nil, fmt.Errorf(
+			"start volume edit on %q (finish any concurrent merge or edit and retry): %w",
+			oldVolume,
+			err,
+		)
+	}
+	return release, nil
+}
+
+// replacementSeedManifest returns the image manifest a replacement is seeded
+// from: the current image for a fresh replacement, and the retained seed
+// baseline for a reused retained replacement (empty when that baseline is
+// unknown), never the current image's manifest for a reused volume.
+func replacementSeedManifest(
+	ctx context.Context,
+	vm *Manager,
+	info image.ImageInfo,
+	st *state.HomeState,
+	newVolumeName string,
+	reused bool,
+	ui OpsUI,
+) string {
+	if reused {
+		return st.RetainedHomeVolumeManifests[newVolumeName]
+	}
+	return vm.imageManifestForRecord(ctx, info, ui)
 }
 
 // prepareReplacement creates and prefills a fresh replacement volume. A reused
@@ -772,14 +1007,14 @@ func handleCommitFailure(
 	client msb.Client,
 	vm *Manager,
 	k state.Key,
-	name string,
+	name, seedManifest string,
 	commitErr error,
 	preserve bool,
 	ui termio.Logger,
 ) error {
 	if preserve && !state.WriteInstalled(commitErr) {
 		preserved := &editCommitPreservedError{volume: name, cause: commitErr}
-		markRetainedReplacement(k, name, ui)
+		markRetainedReplacement(k, name, seedManifest, ui)
 		return preserved
 	}
 	vm.cleanupUncommittedVolume(ctx, client, name, commitErr, ui)

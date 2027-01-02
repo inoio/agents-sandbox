@@ -797,11 +797,11 @@ const agentVersionLabel = "org.agents-sandbox.identity.agent-version"
 
 // guestHelperLabel is the image label marking a runner image that carries the
 // protected guest helper with the filesystem verbs, Unix-socket HTTP probes,
-// and JSON-array counting (image.guestHelperLabelKey/guestHelperLabelValue,
-// which are unexported).
+// JSON-array counting, and home manifest generation
+// (image.guestHelperLabelKey/guestHelperLabelValue, which are unexported).
 const (
 	guestHelperLabel      = "org.agents-sandbox.guest-helper"
-	guestHelperCapability = "filesystem-unix-socket-json-array-count"
+	guestHelperCapability = "filesystem-unix-socket-json-array-count-home-manifest"
 )
 
 // absentImageDockerMock makes the local image inspect report a missing image, so

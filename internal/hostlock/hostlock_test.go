@@ -1,12 +1,15 @@
 package hostlock
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 	"syscall"
 	"testing"
+	"time"
 )
 
 func TestAcquireExclusiveCreatesPrivateDirAndFile(t *testing.T) {
@@ -56,8 +59,12 @@ func TestAcquireExclusiveMkdirError(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	if _, err := AcquireExclusive(filepath.Join(parentFile, "dir"), "test.lock"); err == nil {
-		t.Fatal("AcquireExclusive() error = nil, want a mkdir failure")
+	_, err := AcquireExclusive(filepath.Join(parentFile, "dir"), "test.lock")
+	if !errors.Is(err, syscall.ENOTDIR) {
+		t.Fatalf("AcquireExclusive() error = %v, want the mkdir failure", err)
+	}
+	if !strings.Contains(err.Error(), "create lock dir") {
+		t.Errorf("AcquireExclusive() error = %v, want mkdir context", err)
 	}
 }
 
@@ -67,8 +74,12 @@ func TestAcquireExclusiveOpenError(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	if _, err := AcquireExclusive(dir, "test.lock"); err == nil {
-		t.Fatal("AcquireExclusive() error = nil, want an open failure")
+	_, err := AcquireExclusive(dir, "test.lock")
+	if !errors.Is(err, syscall.EISDIR) {
+		t.Fatalf("AcquireExclusive() error = %v, want the open failure", err)
+	}
+	if !strings.Contains(err.Error(), "open lock") {
+		t.Errorf("AcquireExclusive() error = %v, want open context", err)
 	}
 }
 
@@ -78,8 +89,13 @@ func TestAcquireExclusiveFlockError(t *testing.T) {
 	flock = func(int, int) error { return wantErr }
 	t.Cleanup(func() { flock = original })
 
-	if _, err := AcquireExclusive(t.TempDir(), "test.lock"); !errors.Is(err, wantErr) {
+	dir := t.TempDir()
+	_, err := AcquireExclusive(dir, "test.lock")
+	if !errors.Is(err, wantErr) {
 		t.Fatalf("AcquireExclusive() error = %v, want %v", err, wantErr)
+	}
+	if want := "flock " + filepath.Join(dir, "test.lock"); !strings.Contains(err.Error(), want) {
+		t.Errorf("AcquireExclusive() error = %v, want it to name %q", err, want)
 	}
 }
 
@@ -294,4 +310,91 @@ func TestAcquireWithTakesTheLockItIsGiven(t *testing.T) {
 		t.Fatalf("AcquireWith(ExclusiveNonBlocking) on a free lock: %v", err)
 	}
 	second()
+}
+
+func TestAcquireExclusiveContextOpenError(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.Mkdir(filepath.Join(dir, "test.lock"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+
+	_, err := AcquireExclusiveContext(context.Background(), dir, "test.lock")
+	if !errors.Is(err, syscall.EISDIR) {
+		t.Fatalf("AcquireExclusiveContext() error = %v, want the open failure", err)
+	}
+	if !strings.Contains(err.Error(), "open lock") {
+		t.Errorf("AcquireExclusiveContext() error = %v, want open context", err)
+	}
+}
+
+func TestAcquireExclusiveContextFlockError(t *testing.T) {
+	wantErr := errors.New("flock failed")
+	original := flock
+	lockedFd := -1
+	flock = func(fd, _ int) error {
+		lockedFd = fd
+		return wantErr
+	}
+	t.Cleanup(func() { flock = original })
+
+	dir := t.TempDir()
+	_, err := AcquireExclusiveContext(context.Background(), dir, "test.lock")
+	if !errors.Is(err, wantErr) {
+		t.Fatalf("AcquireExclusiveContext() error = %v, want %v", err, wantErr)
+	}
+	if want := "flock " + filepath.Join(dir, "test.lock"); !strings.Contains(err.Error(), want) {
+		t.Errorf("AcquireExclusiveContext() error = %v, want it to name %q", err, want)
+	}
+	if _, readErr := syscall.Read(lockedFd, make([]byte, 1)); !errors.Is(readErr, syscall.EBADF) {
+		t.Errorf("read on the failed lock fd = %v, want EBADF (the file must be closed)", readErr)
+	}
+}
+
+func TestAcquireExclusiveContextCancelsWait(t *testing.T) {
+	dir := t.TempDir()
+	release, err := AcquireExclusive(dir, "test.lock")
+	if err != nil {
+		t.Fatalf("AcquireExclusive: %v", err)
+	}
+	defer release()
+
+	contended := make(chan struct{}, 1)
+	previousHook := SetWaitAttemptHookForTest(func() {
+		select {
+		case contended <- struct{}{}:
+		default:
+		}
+	})
+	t.Cleanup(func() { SetWaitAttemptHookForTest(previousHook) })
+
+	ctx, cancel := context.WithCancel(context.Background())
+	result := make(chan error, 1)
+	go func() {
+		acquired, acquireErr := AcquireExclusiveContext(ctx, dir, "test.lock")
+		if acquireErr == nil {
+			acquired()
+		}
+		result <- acquireErr
+	}()
+	select {
+	case <-contended:
+	case <-time.After(2 * time.Second):
+		t.Fatal("the waiter never reached lock contention")
+	}
+	cancel()
+	select {
+	case err := <-result:
+		if !errors.Is(err, context.Canceled) {
+			t.Fatalf("AcquireExclusiveContext error = %v, want context.Canceled", err)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("cancelling the context did not stop AcquireExclusiveContext")
+	}
+
+	release()
+	acquired, err := AcquireExclusiveContext(context.Background(), dir, "test.lock")
+	if err != nil {
+		t.Fatalf("AcquireExclusiveContext after release: %v", err)
+	}
+	acquired()
 }

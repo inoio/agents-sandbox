@@ -20,12 +20,13 @@ const (
 	originUnknown
 )
 
-// commitNewHomeVolume records newVolume and digest as the project's home volume,
-// retiring learning records for other volumes and keeping the fingerprints and
-// upgrade state that a volume operation does not affect: dropping them would
-// trigger a false VM rebuild or re-fire the upgrade prompt on the next startup
-// (see EnvChanged/SecretsChanged/NetworkChanged/MountsChanged treating empty
-// state as "changed").
+// commitNewHomeVolume records newVolume, digest, and homeManifest as the
+// project's home volume, retiring learning records for other volumes and
+// keeping the fingerprints and upgrade state that a volume operation does not
+// affect: dropping them would trigger a false VM rebuild or re-fire the
+// upgrade prompt on the next startup (see
+// EnvChanged/SecretsChanged/NetworkChanged/MountsChanged treating empty state
+// as "changed").
 //
 // The write runs under the home lock but is guarded by a compare-and-set on
 // expectedVolume, since the caller's msb I/O ran without the lock: if another
@@ -38,7 +39,7 @@ const (
 // the next home resolution recover the old volume and undo the operation.
 func commitNewHomeVolume(
 	k state.Key, expectedVolume, newVolume, digest string, clearRecoveredMarker bool, origin volumeOrigin,
-	guard func(*state.HomeState) error,
+	guard func(*state.HomeState) error, homeManifest string, homeSyncPending bool,
 ) error {
 	return state.WithHomeState(k, func(cur *state.HomeState, _ bool) (bool, error) {
 		if guard != nil {
@@ -56,12 +57,14 @@ func commitNewHomeVolume(
 		}
 		// A reused retained replacement became the recorded home volume:
 		// recovering it spends that keep record and leaves earlier ones.
-		cur.RetainedHomeVolumes = withoutRetainedVolume(cur.RetainedHomeVolumes, newVolume)
+		clearRetainedReplacement(cur, newVolume)
 		if origin == originImage || origin == originCopy && cur.HostCopySettledVolume == expectedVolume {
 			cur.HostCopySettledVolume = newVolume
 		}
 		cur.HomeVolume = newVolume
 		cur.ImageDigest = digest
+		cur.HomeManifest = homeManifest
+		cur.PendingHomeSync = homeSyncPending
 		if cur.Learn != nil && cur.Learn.HomeVolume != newVolume {
 			cur.Learn = nil
 		}

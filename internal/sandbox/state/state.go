@@ -116,8 +116,17 @@ type PendingLiveModifyState struct {
 //
 //exhaustruct:ignore
 type HomeState struct {
-	HomeVolume      string       `yaml:"home_volume"`
-	ImageDigest     string       `yaml:"image_digest"`
+	HomeVolume  string `yaml:"home_volume"`
+	ImageDigest string `yaml:"image_digest"`
+	// HomeManifest is the canonical manifest JSON of the image's /home/dev
+	// contents the volume was last synced with; empty for a pre-manifest state.
+	HomeManifest string `yaml:"home_manifest,omitempty"`
+	// PendingHomeSync reports that the volume carries HomeManifest as a seed
+	// baseline that may still be behind ImageDigest, so the next launch must
+	// run the keep merge/sync before recording the image as synced. It is set
+	// when a reused retained replacement seeded from an earlier image becomes
+	// the recorded home volume.
+	PendingHomeSync bool         `yaml:"pending_home_sync,omitempty"`
 	AgentVersion    string       `yaml:"agent_version,omitempty"`
 	AgentSource     string       `yaml:"agent_source,omitempty"`
 	DockerSource    string       `yaml:"docker_source,omitempty"`
@@ -163,6 +172,13 @@ type HomeState struct {
 	// the project's home volume; volume remove releases it and a retried edit
 	// may reuse it.
 	RetainedHomeVolumes []string `yaml:"retained_home_volumes,omitempty"`
+
+	// RetainedHomeVolumeManifests maps each retained replacement volume to the
+	// canonical home manifest of the image it was seeded from, so reusing it
+	// keeps that seed baseline instead of recording the current image's
+	// manifest. Absent when the seed baseline is unknown (a pre-manifest image
+	// or an older retained record).
+	RetainedHomeVolumeManifests map[string]string `yaml:"retained_home_volume_manifests,omitempty"`
 
 	// ResourcePressure records a detected VM resource-limit hit and whether the
 	// user has answered a raise offer for it, so the same hit is not re-offered

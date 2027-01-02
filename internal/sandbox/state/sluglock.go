@@ -47,6 +47,26 @@ func slugLockPath(slug, name string) string {
 	return filepath.Join(locksDir(), slug, name)
 }
 
+// openLockFile validates the lock path, creates its directory, claims the path
+// for this process, and opens the lock file.
+func openLockFile(path, kind string) (*os.File, error) {
+	if err := requireAbsoluteStatePath(path); err != nil {
+		return nil, err
+	}
+	if err := mkdirSlugLock(filepath.Dir(path), 0o700); err != nil {
+		return nil, fmt.Errorf("create lock dir: %w", err)
+	}
+	if err := holdLockPath(path); err != nil {
+		return nil, err
+	}
+	f, err := openSlugLock(path, os.O_CREATE|os.O_RDWR, 0o600)
+	if err != nil {
+		releaseLockPath(path)
+		return nil, fmt.Errorf("open %s lock: %w", kind, err)
+	}
+	return f, nil
+}
+
 // openSlugLockFile validates the lock identity, creates its directory, claims
 // the path for this process, and opens the lock file.
 func openSlugLockFile(slug, name string) (*os.File, string, error) {
@@ -54,19 +74,9 @@ func openSlugLockFile(slug, name string) (*os.File, string, error) {
 		return nil, "", fmt.Errorf("a slug lock needs a slug and a name")
 	}
 	path := slugLockPath(slug, name)
-	if err := requireAbsoluteStatePath(path); err != nil {
-		return nil, "", err
-	}
-	if err := mkdirSlugLock(filepath.Dir(path), 0o700); err != nil {
-		return nil, "", fmt.Errorf("create lock dir: %w", err)
-	}
-	if err := holdLockPath(path); err != nil {
-		return nil, "", err
-	}
-	f, err := openSlugLock(path, os.O_CREATE|os.O_RDWR, 0o600)
+	f, err := openLockFile(path, "slug")
 	if err != nil {
-		releaseLockPath(path)
-		return nil, "", fmt.Errorf("open slug lock: %w", err)
+		return nil, "", err
 	}
 	return f, path, nil
 }
@@ -110,6 +120,33 @@ func AcquireSlugLockContext(ctx context.Context, slug, name string, onWait func(
 	if err != nil {
 		return nil, err
 	}
+	return acquireOpenLockContext(ctx, f, path, "slug", onWait)
+}
+
+// AcquireGlobalLockContext takes a host-global advisory lock named name under
+// the never-deleted locksDir, waiting for another holder only while ctx lasts.
+// It has the same locking, reentrancy, release, and onWait contract as
+// AcquireSlugLockContext, so it serializes writers across every project slug.
+func AcquireGlobalLockContext(ctx context.Context, name string, onWait func()) (func(), error) {
+	if name == "" {
+		return nil, fmt.Errorf("a global lock needs a name")
+	}
+	path := filepath.Join(locksDir(), name)
+	f, err := openLockFile(path, "global")
+	if err != nil {
+		return nil, err
+	}
+	return acquireOpenLockContext(ctx, f, path, "global", onWait)
+}
+
+// acquireOpenLockContext takes the context-aware non-blocking flock on an
+// already-open and claimed lock file, releasing the file and claim on failure.
+func acquireOpenLockContext(
+	ctx context.Context,
+	f *os.File,
+	path, kind string,
+	onWait func(),
+) (func(), error) {
 	release := func() {
 		_ = f.Close()
 		releaseLockPath(path)
@@ -134,7 +171,7 @@ func AcquireSlugLockContext(ctx context.Context, slug, name string, onWait func(
 	})
 	if err != nil {
 		release()
-		return nil, fmt.Errorf("flock slug lock: %w", err)
+		return nil, fmt.Errorf("flock %s lock: %w", kind, err)
 	}
 	return acquiredRelease, nil
 }

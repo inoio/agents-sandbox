@@ -92,6 +92,10 @@ func TestStateWriteFunnelsRejectARelativeRoot(t *testing.T) {
 			release, err := AcquireSlugLockContext(context.Background(), k.Slug, "learn-apply.lock", nil)
 			return release, false, err
 		}},
+		{"AcquireGlobalLockContext", func() (func(), bool, error) {
+			release, err := AcquireGlobalLockContext(context.Background(), "shared.lock", nil)
+			return release, false, err
+		}},
 	}
 
 	for _, tt := range tests {

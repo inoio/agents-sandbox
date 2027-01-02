@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"reflect"
 	"slices"
 	"time"
@@ -294,6 +295,7 @@ func (vm *Manager) commitHomeVolumePlan(
 		prior := new(state.HomeState)
 		if plan.state != nil {
 			prior.RetainedHomeVolumes = slices.Clone(plan.state.RetainedHomeVolumes)
+			prior.RetainedHomeVolumeManifests = maps.Clone(plan.state.RetainedHomeVolumeManifests)
 		}
 		recoveredState = applyRecoveredHomeState(prior, plan.volume, info.Digest, true, fingerprints)
 	}
@@ -332,14 +334,16 @@ func confirmedRecoveredVolume(ctx context.Context, client msb.Client, candidate 
 }
 
 // applyRecoveredHomeState updates cur in place with the recovered volume and
-// digest and returns the resulting document. Recovery owns exactly three
-// fields: HomeVolume, ImageDigest, and clearing RecoveredHomeVolume; every
-// other field of a usable prior survives by default, including fields added
-// to HomeState later. Learn is the exception: it survives only when it names
-// the recovered volume, including across a rebuild from a pending adoption
-// marker. With rebuild set (no usable prior: missing, unparsable, or carrying
-// a pending identity-adoption marker), cur is reset to a fresh fingerprinted
-// state so recovery never leaves a fingerprint-less state beside a live VM.
+// digest and returns the resulting document. Recovery owns HomeVolume,
+// ImageDigest, and clearing RecoveredHomeVolume; it also clears HomeManifest
+// when the recovered volume differs from the prior one, because the recorded
+// baseline belongs to the previous volume. Every other field of a usable prior
+// survives by default, including fields added to HomeState later. Learn is
+// the exception: it survives only when it names the recovered volume,
+// including across a rebuild from a pending adoption marker. With rebuild set
+// (no usable prior: missing, unparsable, or carrying a pending
+// identity-adoption marker), cur is reset to a fresh fingerprinted state so
+// recovery never leaves a fingerprint-less state beside a live VM.
 func applyRecoveredHomeState(
 	cur *state.HomeState,
 	recoveredVolume, digest string,
@@ -349,10 +353,16 @@ func applyRecoveredHomeState(
 	learn := cur.Learn
 	if rebuild {
 		retained := slices.Clone(cur.RetainedHomeVolumes)
+		retainedManifests := maps.Clone(cur.RetainedHomeVolumeManifests)
 		*cur = state.NewHomeState(recoveredVolume, digest)
 		*cur = fingerprints.Apply(*cur)
 		cur.RetainedHomeVolumes = retained
+		cur.RetainedHomeVolumeManifests = retainedManifests
 	} else {
+		if cur.HomeVolume != recoveredVolume {
+			cur.HomeManifest = ""
+			cur.PendingHomeSync = false
+		}
 		cur.HomeVolume = recoveredVolume
 		cur.ImageDigest = digest
 		cur.RecoveredHomeVolume = ""
@@ -404,6 +414,7 @@ func (vm *Manager) EnsureNewHome(
 		volName := HomeVolumeName(k)
 		hs := fingerprints.Apply(state.NewHomeState(volName, info.Digest))
 		hs.RetainedHomeVolumes = slices.Clone(observed.RetainedHomeVolumes)
+		hs.RetainedHomeVolumeManifests = maps.Clone(observed.RetainedHomeVolumeManifests)
 		ui.Infof("dry-run-vm: would create and prefill home volume %q (deferred to the next run with a VM)", volName)
 		return volName, hs, nil
 	}
@@ -422,6 +433,7 @@ func (vm *Manager) EnsureNewHome(
 
 	hs := fingerprints.Apply(state.NewHomeState(volName, info.Digest))
 	hs.HostCopySettledVolume = volName
+	hs.HomeManifest = vm.imageManifestForRecord(ctx, info, ui)
 	var concurrentState *state.HomeState
 	// Replace wholesale through the recovery transaction: a fresh home volume's
 	// state is authoritative, and the path is also reached to repair a malformed
@@ -438,6 +450,7 @@ func (vm *Manager) EnsureNewHome(
 			return false, errors.New("learning session changed concurrently; retry the run to resolve its home")
 		}
 		hs.RetainedHomeVolumes = slices.Clone(cur.RetainedHomeVolumes)
+		hs.RetainedHomeVolumeManifests = maps.Clone(cur.RetainedHomeVolumeManifests)
 		*cur = hs
 		return true, nil
 	}); err != nil {
@@ -481,6 +494,37 @@ func createHomeVolume(ctx context.Context, client msb.Client, k state.Key) (stri
 	}
 }
 
+// imageRefFor resolves the Docker reference to read an image's home manifest
+// from: the content digest when recorded, else the Docker tag.
+func imageRefFor(info image.ImageInfo) string {
+	if info.Digest != "" {
+		return info.Digest
+	}
+	return info.DockerTag
+}
+
+// imageManifestForRecord returns the canonical home manifest carried by info
+// for recording on a new home volume, or empty when the image has no manifest
+// or it cannot be read. A missing manifest is normal for pre-manifest images;
+// any other read failure warns and leaves the manifest empty.
+func (vm *Manager) imageManifestForRecord(
+	ctx context.Context,
+	info image.ImageInfo,
+	ui termio.Logger,
+) string {
+	imageRef := imageRefFor(info)
+	manifest, err := image.ReadHomeManifest(ctx, vm.dclient, imageRef)
+	if err != nil {
+		if !errors.Is(err, image.ErrNoHomeManifest) {
+			ui.Warnf("failed to read home manifest from image %s: %v", imageRef, err)
+		}
+		return ""
+	}
+	// ReadHomeManifest already validated the manifest, so it encodes.
+	encoded, _ := manifest.Encode()
+	return string(encoded)
+}
+
 // RecordHomeImage updates the stored image digest for a project to the
 // current digest, preserving the tracked home volume. It is called after the
 // image-change prompt so subsequent runs no longer detect a mismatch and do
@@ -491,6 +535,7 @@ func (vm *Manager) RecordHomeImage(k state.Key, currentDigest string, ui termio.
 			return false, nil
 		}
 		cur.ImageDigest = currentDigest
+		cur.PendingHomeSync = false
 		return true, nil
 	}); err != nil {
 		ui.Warnf("failed to update state file: %v", err)

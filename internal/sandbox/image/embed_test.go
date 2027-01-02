@@ -440,6 +440,7 @@ func (e fakeGuestHelperDirEntry) Info() (fs.FileInfo, error) {
 
 type fakeGuestHelperTree struct {
 	entries        []fs.DirEntry
+	nestedEntries  map[string][]fs.DirEntry
 	files          map[string][]byte
 	readDirErr     error
 	readFileErrors map[string]error
@@ -451,7 +452,11 @@ func (t fakeGuestHelperTree) Open(string) (fs.File, error) {
 
 func (t fakeGuestHelperTree) ReadDir(name string) ([]fs.DirEntry, error) {
 	if name != guestHelperSourceDir {
-		return nil, fmt.Errorf("unexpected ReadDir(%q)", name)
+		entries, ok := t.nestedEntries[name]
+		if !ok {
+			return nil, fmt.Errorf("unexpected ReadDir(%q)", name)
+		}
+		return entries, nil
 	}
 	if t.readDirErr != nil {
 		return nil, t.readDirErr
@@ -470,6 +475,20 @@ func (t fakeGuestHelperTree) ReadFile(name string) ([]byte, error) {
 	return content, nil
 }
 
+func TestGuestHelperSourceLessIsStrictWeakOrder(t *testing.T) {
+	a := buildContextFile{name: "guestcmd/a.go"}
+	b := buildContextFile{name: "guestcmd/b.go"}
+	if !guestHelperSourceLess(a, b) {
+		t.Error("guestHelperSourceLess(a, b) = false, want true")
+	}
+	if guestHelperSourceLess(b, a) {
+		t.Error("guestHelperSourceLess(b, a) = true, want false")
+	}
+	if guestHelperSourceLess(a, a) {
+		t.Error("guestHelperSourceLess(a, a) = true, want false for equal names")
+	}
+}
+
 func TestGuestHelperSourceFilesFiltersSortsAndReads(t *testing.T) {
 	original := guestHelperSources
 	t.Cleanup(func() { guestHelperSources = original })
@@ -477,23 +496,35 @@ func TestGuestHelperSourceFilesFiltersSortsAndReads(t *testing.T) {
 	tree := fakeGuestHelperTree{
 		entries: []fs.DirEntry{
 			fakeGuestHelperDirEntry{name: "sse.go"},
-			fakeGuestHelperDirEntry{name: "nested.go", dir: true},
+			fakeGuestHelperDirEntry{name: "homemanifest", dir: true},
 			fakeGuestHelperDirEntry{name: "README.md"},
 			fakeGuestHelperDirEntry{name: "main.go"},
 			fakeGuestHelperDirEntry{name: "http_test.go"},
 			fakeGuestHelperDirEntry{name: "http.go"},
 		},
+		nestedEntries: map[string][]fs.DirEntry{
+			"guestcmd/homemanifest": {
+				fakeGuestHelperDirEntry{name: "manifest_test.go"},
+				fakeGuestHelperDirEntry{name: "manifest.go"},
+			},
+		},
 		files: map[string][]byte{
-			"guestcmd/http.go":   []byte("package main\n// http"),
-			"guestcmd/main.go":   []byte("package main\n// main"),
-			"guestcmd/sse.go":    []byte("package main\n// sse"),
-			"guestcmd/nested.go": []byte("directory contents must not be read"),
+			"guestcmd/http.go":                       []byte("package main\n// http"),
+			"guestcmd/main.go":                       []byte("package main\n// main"),
+			"guestcmd/sse.go":                        []byte("package main\n// sse"),
+			"guestcmd/homemanifest/manifest.go":      []byte("package homemanifest\n// manifest"),
+			"guestcmd/homemanifest/manifest_test.go": []byte("package homemanifest\n// test"),
 		},
 	}
 	guestHelperSources = tree
 
 	got := guestHelperSourceFiles()
-	wantNames := []string{"guestcmd/http.go", "guestcmd/main.go", "guestcmd/sse.go"}
+	wantNames := []string{
+		"guestcmd/homemanifest/manifest.go",
+		"guestcmd/http.go",
+		"guestcmd/main.go",
+		"guestcmd/sse.go",
+	}
 	if len(got) != len(wantNames) {
 		t.Fatalf("guestHelperSourceFiles() returned %d files, want %d: %+v", len(got), len(wantNames), got)
 	}
@@ -508,6 +539,58 @@ func TestGuestHelperSourceFilesFiltersSortsAndReads(t *testing.T) {
 		if file.mode != dockerfileMode {
 			t.Errorf("file %s mode = %o, want %o", name, file.mode, dockerfileMode)
 		}
+	}
+}
+
+func TestGuestHelperSourceFilesIncludesSharedHomemanifest(t *testing.T) {
+	files := guestHelperSourceFiles()
+	names := make([]string, len(files))
+	for index, file := range files {
+		names[index] = file.name
+	}
+	if !slices.Contains(names, "guestcmd/homemanifest/manifest.go") {
+		t.Errorf("guest helper sources %v omit guestcmd/homemanifest/manifest.go", names)
+	}
+	if slices.Contains(names, "guestcmd/homemanifest/manifest_test.go") {
+		t.Errorf("guest helper sources %v include the homemanifest test file", names)
+	}
+}
+
+// TestGuestHelperSourcesCompileStandalone pins that the embedded build-context
+// sources compile as the standalone agents-sandbox-guest module with the image
+// stage's gueststandalone tag, exercising the guest-module homemanifest bridge.
+func TestGuestHelperSourcesCompileStandalone(t *testing.T) {
+	dir := t.TempDir()
+	moduleDir := filepath.Join(dir, "guestcmd")
+	if err := os.MkdirAll(moduleDir, 0o750); err != nil {
+		t.Fatalf("mkdir module dir: %v", err)
+	}
+	if err := os.WriteFile(
+		filepath.Join(moduleDir, "go.mod"),
+		[]byte("module agents-sandbox-guest\n\ngo 1.27\n"),
+		0o600,
+	); err != nil {
+		t.Fatalf("write go.mod: %v", err)
+	}
+	for _, file := range guestHelperSourceFiles() {
+		path := filepath.Join(dir, filepath.FromSlash(file.name))
+		if err := os.MkdirAll(filepath.Dir(path), 0o750); err != nil {
+			t.Fatalf("mkdir for %s: %v", file.name, err)
+		}
+		if err := os.WriteFile(path, file.content, 0o600); err != nil {
+			t.Fatalf("write %s: %v", file.name, err)
+		}
+	}
+	binary := filepath.Join(t.TempDir(), "agents-sandbox-guest")
+	build := exec.Command("go", "build", "-tags", "gueststandalone", "-o", binary, ".")
+	build.Dir = moduleDir
+	build.Env = append(os.Environ(), //testenv:allow the build inherits the test toolchain environment
+		"CGO_ENABLED=0",
+		"GOTOOLCHAIN=local",
+		"GOPROXY=off",
+	)
+	if output, err := build.CombinedOutput(); err != nil {
+		t.Fatalf("build standalone guest helper: %v\n%s", err, output)
 	}
 }
 

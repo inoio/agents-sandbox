@@ -46,6 +46,10 @@ func runProgram(program string, args []string, stdin io.Reader, stdout, stderr i
 		return runResolve(args[1:], stdin, stdout, stderr)
 	case "notify-hook":
 		return runNotifyHook(args[1:], stdin)
+	case "home-manifest":
+		return runHomeManifest(args[1:], stdout, stderr)
+	case "home-merge":
+		return runHomeMerge(args[1:], stdin, stdout, stderr)
 	case "open":
 		return runOpen(program, args[1:], stdout, stderr)
 	default:
