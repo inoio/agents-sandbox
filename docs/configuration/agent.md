@@ -309,7 +309,10 @@ The drop-in copy is scoped to the agent's settings and, for opencode2, its crede
 - **pi** — from `~/.pi/agent`: `settings.json`, `keybindings.json`, the instruction files (`AGENTS.md`,
   `AGENTS.override.md`, `CLAUDE.md`, `SYSTEM.md`, `APPEND_SYSTEM.md`), and the `extensions/`, `skills/`, `prompts/`,
   and `themes/` directories. `auth.json` (saved keys and `/login` credentials), `models.json` and `mcp.json` (which
-  can hold literal keys and headers), `mcp-auth.json`, and sessions are not copied.
+  can hold literal keys and headers), `mcp-auth.json`, and sessions are not copied. Under
+  [learn mode]({% link learn-your-setup.md %}), its strict import reads the reviewed rows of the `models.json` and
+  `mcp.json` drop-ins beside the settings, and a learning session saves its `settings.json` changes into the per-slug
+  config.
 - **claude-code** — from `~/.claude`: `settings.json`, `CLAUDE.md`, and the `commands/`, `agents/`, and `skills/`
   directories (runtime state and the machine-managed `.credentials.json` are not copied). `settings.json` can hold keys
   and tokens in its `env` block, which are copied with it.

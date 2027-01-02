@@ -3214,3 +3214,146 @@ func TestReferencedNamesKeepsEveryReferenceExceptASandboxEnvironmentOne(t *testi
 
 	require.Equal(t, []string{"OTHER_KEY"}, referencedNames(policy, changes, written))
 }
+
+const (
+	piSettingsRel        = ".pi/agent/settings.json"
+	piModelsRel          = ".pi/agent/models.json"
+	piMCPRel             = ".pi/agent/mcp.json"
+	piStrictSettingsBase = `{"radiusIntroShown":true,"quietStartup":true}`
+	piStrictModelsBase   = `{"providers":{"acme":{"name":"Acme","baseUrl":"https://llm.example.net/v1",` +
+		`"apiKey":"sk-acme-key"}}}`
+	piStrictMCPBase = `{"mcpServers":{"docs":{"type":"http","url":"https://mcp.example.net/mcp","enabled":false}}}`
+)
+
+// piStrictFacts builds the facts of a pi session whose home holds each member
+// of candidate it names, started from the unit baseline named in baseline. It
+// records every member of the unit as provisioned, so a present-but-changed
+// member is not a missing one.
+func piStrictFacts(t *testing.T, baseline, candidate map[string]string) (ManagedConfigFacts, *termiotest.Mock) {
+	t.Helper()
+	configpathstest.WithMockConfigPaths(t)
+	home := t.TempDir()
+	for rel, content := range candidate {
+		writeManagedConfig(t, home, rel, content)
+	}
+	policy, ok := transfer.WriteBackPolicyFor("pi")
+	require.True(t, ok)
+	files := make([]transfer.UnitFile, 0, len(baseline))
+	members := make([]string, 0, len(baseline))
+	for _, member := range policy.UnitFiles() {
+		if content, held := baseline[member]; held {
+			files = append(files, transfer.UnitFile{Path: member, Content: []byte(content)})
+			members = append(members, member)
+		}
+	}
+	effect, refusal := transfer.UnitEffect(policy, files)
+	require.Nil(t, refusal)
+	fingerprint, err := transfer.FingerprintEffect(policy, effect)
+	require.NoError(t, err)
+	var changed []string
+	for _, member := range members {
+		if candidate[member] != "" {
+			changed = append(changed, member)
+		}
+	}
+	ui := &termiotest.Mock{}
+	return ManagedConfigFacts{
+		Paths: configpaths.Get(), Slug: strictSlug, Home: home, Agent: "pi",
+		ReadBack: readback.ReadBack{ConfigPaths: members, Changed: changed},
+		Logger:   ui, StrictTransfer: true,
+		Baseline: fingerprint, BaselineMembers: members,
+	}, ui
+}
+
+func writePerSlugPiSettings(t *testing.T, paths configpaths.ConfigPaths, content string) {
+	t.Helper()
+	dir := configpaths.ConfigScope{Kind: configpaths.ScopePerSlugUser, Dir: paths.UserSlugConfigDir(strictSlug)}.
+		AgentConfigDir("pi")
+	path := filepath.Join(dir, "settings.json")
+	require.NoError(t, os.MkdirAll(dir, 0o700))
+	require.NoError(t, os.WriteFile(path, []byte(content), 0o600))
+}
+
+func piManagedContent(t *testing.T, findings []Finding) string {
+	t.Helper()
+	require.Len(t, findings, 1)
+	require.Len(t, findings[0].Writes, 1)
+	managed := findings[0].Writes[0].ManagedConfig()
+	require.NotNil(t, managed)
+	require.Equal(t, "settings.json", managed.Name)
+	return string(managed.Content)
+}
+
+// The uncompared changes of pi's provider and MCP files are named, per file,
+// with the save-to-settings warning, and the saved config carries the settings
+// change alone.
+func TestStrictPiWriteBackSavesAChangedSettingBesideOtherMembers(t *testing.T) {
+	facts, ui := piStrictFacts(t, map[string]string{
+		piSettingsRel: piStrictSettingsBase, piModelsRel: piStrictModelsBase, piMCPRel: piStrictMCPBase,
+	}, map[string]string{
+		piSettingsRel: `{"radiusIntroShown":true,"quietStartup":true,"theme":"light"}`,
+		piModelsRel:   `{"providers":{"acme":{"name":"Acme2","baseUrl":"https://llm.example.net/v1",` + `"apiKey":"sk-acme-key"}}}`,
+		piMCPRel:      `{"mcpServers":{"docs":{"type":"http","url":"https://mcp.example.net/mcp","enabled":true}}}`,
+	})
+	writePerSlugPiSettings(t, facts.Paths, piStrictSettingsBase)
+
+	findings := managedConfigFindings(t, facts)
+
+	content := piManagedContent(t, findings)
+	saved, err := configdecode.Decode(configdecode.FormatJSON, []byte(content))
+	require.NoError(t, err)
+	require.Equal(t, "light", saved["theme"])
+	require.Equal(t, true, saved["quietStartup"])
+	require.NotContains(t, content, "Acme2")
+	require.NotContains(t, content, "providers")
+	require.Equal(t, ScopePerSlugUser, findings[0].Writes[0].Scope)
+	require.Equal(t, []string{
+		"Did not save 1 changed setting(s) in `.pi/agent/models.json`: only settings in `settings.json` are saved. " +
+			"Set them there, or in your agents-sandbox config when it provides that file.",
+		"Did not save 1 changed setting(s) in `.pi/agent/mcp.json`: only settings in `settings.json` are saved. " +
+			"Set them there, or in your agents-sandbox config when it provides that file.",
+	}, ui.WarnCalls, "each changed member is named once, per file, and never a value")
+}
+
+// A pi member present and unchanged beside a settings change is no missing
+// member: the save reports nothing beside its write, and the per-slug file
+// gains nothing of the other members.
+func TestStrictPiWriteBackTreatsPresentMembersAsPresent(t *testing.T) {
+	facts, ui := piStrictFacts(t, map[string]string{
+		piSettingsRel: piStrictSettingsBase, piModelsRel: piStrictModelsBase, piMCPRel: piStrictMCPBase,
+	}, map[string]string{
+		piSettingsRel: `{"radiusIntroShown":true,"quietStartup":true,"theme":"light"}`,
+		piModelsRel:   piStrictModelsBase,
+		piMCPRel:      piStrictMCPBase,
+	})
+	writePerSlugPiSettings(t, facts.Paths, piStrictSettingsBase)
+
+	findings := managedConfigFindings(t, facts)
+
+	saved, err := configdecode.Decode(configdecode.FormatJSON, []byte(piManagedContent(t, findings)))
+	require.NoError(t, err)
+	require.Equal(t, "light", saved["theme"])
+	require.Empty(t, ui.WarnCalls)
+}
+
+// A boolean under a credential-shaped key, such as a provider's authHeader, is
+// no credential: it must not hide every other `true` and keep a changed
+// boolean setting from being saved.
+func TestStrictPiWriteBackSavesABooleanBesideAProviderAuthHeader(t *testing.T) {
+	const models = `{"providers":{"acme":{"name":"Acme","baseUrl":"https://llm.example.net/v1",` +
+		`"authHeader":true,"apiKey":"sk-acme-key"}}}`
+	const settings = `{"radiusIntroShown":true,"quietStartup":false,"theme":"dark"}`
+	facts, ui := piStrictFacts(t, map[string]string{piSettingsRel: settings, piModelsRel: models},
+		map[string]string{
+			piSettingsRel: `{"radiusIntroShown":true,"quietStartup":true,"theme":"dark"}`,
+			piModelsRel:   models,
+		})
+	writePerSlugPiSettings(t, facts.Paths, settings)
+
+	findings := managedConfigFindings(t, facts)
+
+	require.Empty(t, ui.WarnCalls)
+	saved, err := configdecode.Decode(configdecode.FormatJSON, []byte(piManagedContent(t, findings)))
+	require.NoError(t, err)
+	require.Equal(t, true, saved["quietStartup"])
+}
