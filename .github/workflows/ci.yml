@@ -446,9 +446,9 @@ jobs:
   integration:
     name: integration (docker build)
     # A required check (see the `protect main` ruleset). Runs on a code-affecting
-    # PR (the `changes` gate skips a docs/brain-only one), every release tag,
+    # non-draft PR (the `changes` gate skips a docs/brain-only one), every release tag,
     # a push to a release branch, and manual dispatch — the read-only readers.
-    # The code-affecting push to main is the write-capable
+    # An image-affecting code push to main is the write-capable
     # `integration-cache-writer` below. It deliberately does not run on a merge
     # group: GitHub reports a skipped required check as Success, so
     # the queue satisfies the requirement without paying the build.
