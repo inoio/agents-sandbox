@@ -1022,6 +1022,87 @@ func TestWriteSettingCreatesMissingChildUnderLiteralPrefix(t *testing.T) {
 	}
 }
 
+// TestWriteSettingIgnoresScalarLiteralPrefix pins that a multi-segment literal
+// key holding a scalar is not used as the insertion parent: the write creates
+// or uses the nested mapping instead of failing beneath the scalar.
+func TestWriteSettingIgnoresScalarLiteralPrefix(t *testing.T) {
+	for _, tc := range []struct {
+		name, original, want string
+	}{
+		{
+			name:     "without nested mapping",
+			original: "agents.pi.network: false\n",
+			want: "agents.pi.network: false\nagents:\n  pi:\n    network:\n" +
+				"      egress-allow: example.com\n",
+		},
+		{
+			name:     "with nested mapping",
+			original: "agents.pi.network: false\nagents:\n  pi:\n    network:\n      profile: public\n",
+			want: "agents.pi.network: false\nagents:\n  pi:\n    network:\n      profile: public\n" +
+				"      egress-allow: example.com\n",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			configpathstest.WithMockConfigPaths(t)
+			cp := configpaths.Get()
+			dir := cp.UserConfigDir()
+			testutil.WriteFile(t, dir, "config.yaml", tc.original)
+
+			if err := WriteSetting(dir, "agents.pi.network.egress-allow", "example.com"); err != nil {
+				t.Fatalf("WriteSetting: %v", err)
+			}
+			if got := readTestFile(t, filepath.Join(dir, "config.yaml")); got != tc.want {
+				t.Errorf("config = %q, want %q", got, tc.want)
+			}
+			if value, ok := SettingValue(cp, settingSlug, "agents.pi.network.egress-allow"); !ok ||
+				value != "example.com" {
+				t.Errorf("SettingValue(agents.pi.network.egress-allow) = %v, %v; want example.com, true",
+					value, ok)
+			}
+		})
+	}
+}
+
+// TestWriteSettingRefusesScalarReachedSegmentBySegment pins that a scalar
+// reached segment by segment keeps the descent error rather than being
+// replaced; only a literal multi-segment scalar is ignored as a parent.
+func TestWriteSettingRefusesScalarReachedSegmentBySegment(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	dir := configpaths.Get().UserConfigDir()
+	const original = "agents:\n  pi:\n    network: 5\n"
+	testutil.WriteFile(t, dir, "config.yaml", original)
+
+	if err := WriteSetting(dir, "agents.pi.network.egress-allow", "example.com"); err == nil {
+		t.Fatal("expected an error descending through a scalar reached segment by segment")
+	} else {
+		requireWrapped(t, err)
+	}
+	if got := readTestFile(t, filepath.Join(dir, "config.yaml")); got != original {
+		t.Errorf("file changed: %q", got)
+	}
+}
+
+// TestWriteSettingPrefersLongestLiteralPrefixAtSameDepth pins that when two
+// literal prefixes reach the same path depth, the longer literal prefix wins as
+// the insertion parent, matching viper's longest-literal-prefix resolution.
+func TestWriteSettingPrefersLongestLiteralPrefixAtSameDepth(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	cp := configpaths.Get()
+	dir := cp.UserConfigDir()
+	testutil.WriteFile(t, dir, "config.yaml", "a.b:\n  x: 1\na:\n  b:\n    y: 2\n")
+
+	if err := WriteSetting(dir, "a.b.z", true); err != nil {
+		t.Fatalf("WriteSetting: %v", err)
+	}
+	want := "a.b:\n  x: 1\n  z: true\na:\n  b:\n    y: 2\n"
+	if got := readTestFile(t, filepath.Join(dir, "config.yaml")); got != want {
+		t.Errorf("config = %q, want longer literal prefix edit %q", got, want)
+	}
+	if value, ok := SettingValue(cp, settingSlug, "a.b.z"); !ok || value != true {
+		t.Errorf("SettingValue(a.b.z) = %v, %v; want true, true", value, ok)
+	}
+}
+
 // TestWriteSettingFallsBackToShorterLiteralPrefix pins that when a longer
 // literal prefix cannot resolve the remaining path, the edit follows the
 // shorter literal prefix viper resolves instead.
