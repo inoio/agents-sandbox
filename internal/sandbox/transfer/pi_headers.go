@@ -89,17 +89,24 @@ func piModelHeaderDecision(keyPath []string, node *configdecode.TransferValue, _
 	return refuseOutsideDomain(piModelHeaderCredential)
 }
 
-// piProviderHeaderDecision judges a provider's header: a reviewed plain header
-// travels as a model's does, and every other one holds a credential for the
-// provider's endpoint host, limited to that header. A literal is stored as a
-// secret under the name its own pair derives, and one reference uses a
+// piProviderHeaderDecision judges a provider's or MCP server's header: a
+// reviewed plain header travels as a model's does, and every other one holds a
+// credential for the endpoint host, limited to that header. A literal is stored
+// as a secret under the name its own pair derives, and one reference uses a
 // declaration or the secret offer.
 func piProviderHeaderDecision(keyPath []string, node *configdecode.TransferValue, ctx *PolicyContext) Decision {
-	provider, header := keyPath[1], keyPath[len(keyPath)-1]
+	owner, header := keyPath[1], keyPath[len(keyPath)-1]
 	if decision, kind := piHeaderValueOf(header, node); kind != piHeaderCredential {
 		return decision
 	}
-	endpoint, refusal := piCredentialEndpointOf(ctx, provider)
+	mcp := keyPath[0] == piMCPServersKey
+	var endpoint piCredentialEndpoint
+	var refusal *Decision
+	if mcp {
+		endpoint, refusal = piMCPEndpointOf(ctx, owner)
+	} else {
+		endpoint, refusal = piCredentialEndpointOf(ctx, owner)
+	}
 	if refusal != nil {
 		return *refusal
 	}
@@ -115,7 +122,10 @@ func piProviderHeaderDecision(keyPath []string, node *configdecode.TransferValue
 			return refuseOutsideDomain(piPlaintext)
 		}
 	}
-	binding := piKeyBinding(provider, endpoint)
+	binding := piKeyBinding(owner, endpoint)
+	if mcp {
+		binding.Provider = "mcp-" + owner
+	}
 	binding.HeaderField = strings.ToLower(header)
 	if decision, refused := piPortRefusal(ctx, keyPath, node, binding.HeaderFields()); refused {
 		return decision
@@ -135,7 +145,11 @@ func piProviderHeaderDecision(keyPath []string, node *configdecode.TransferValue
 	}
 	// As for an apiKey, the secret holds the value pi composes from its escapes.
 	node.Scalar = prefix + credential.literal
-	binding.EnvVar = readback.DerivedPiHeaderEnvVarName(provider, header)
+	if mcp {
+		binding.EnvVar = readback.DerivedPiMCPHeaderEnvVarName(owner, header)
+	} else {
+		binding.EnvVar = readback.DerivedPiHeaderEnvVarName(owner, header)
+	}
 	return Decision{Disposition: StaticCredential, Reason: "", Binding: &binding}
 }
 

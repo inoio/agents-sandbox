@@ -5,7 +5,7 @@ read_if: 'Implementing draft PR CI gating, ready_for_review, the classify image 
 
 # CI capacity: PR gating and cache
 
-Subspec 2 of the CI runner-capacity split. Siblings: [triggers and nightly](2027-01-01-ci-capacity-triggers-nightly.md),
+Subspec 2 of the CI runner-capacity split. Siblings:
 [merge queue](2027-01-01-ci-capacity-merge-queue.md), [msb shards](2027-01-01-ci-capacity-msb-shards.md).
 
 ## Constraint and facts

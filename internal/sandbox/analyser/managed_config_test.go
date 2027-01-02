@@ -208,26 +208,29 @@ func TestManagedConfigNamesPiChangedSettingsAndProposesNothing(t *testing.T) {
 }
 
 // A changed file pi's unit reads is named once under the strict switch, beside
-// a changed settings file: models.json carries the reviewable providers now.
+// a changed settings file: models.json carries the reviewable providers and
+// mcp.json the reviewed remote servers.
 func TestManagedConfigNamesChangedPiUnitMembers(t *testing.T) {
 	home := t.TempDir()
 	writeManagedConfig(t, home, ".pi/agent/models.json", `{"providers":{"stub":{"apiKey":"sk-stub-key"}}}`)
+	writeManagedConfig(t, home, ".pi/agent/mcp.json", `{"mcpServers":{"stub":{"type":"http",`+
+		`"url":"https://mcp.example.net"}}}`)
 	writeManagedConfig(t, home, ".pi/agent/settings.json", `{"theme":"dark","quietStartup":true}`)
 	ui := &termiotest.Mock{}
 
 	findings, err := ManagedConfigFindings(ManagedConfigFacts{
 		Home: home, Agent: "pi", StrictTransfer: true,
 		ReadBack: readback.ReadBack{
-			ConfigPaths: []string{".pi/agent/settings.json", ".pi/agent/models.json"},
-			Changed:     []string{".pi/agent/settings.json", ".pi/agent/models.json"},
+			ConfigPaths: []string{".pi/agent/settings.json", ".pi/agent/models.json", ".pi/agent/mcp.json"},
+			Changed:     []string{".pi/agent/settings.json", ".pi/agent/models.json", ".pi/agent/mcp.json"},
 		},
 		Logger: ui,
 	})
 	require.NoError(t, err)
 	require.Empty(t, findings)
 	require.Equal(t, []string{
-		"Did not save changed .pi/agent/settings.json, .pi/agent/models.json: the strict transfer for pi " +
-			"does not save changes yet. Set them in your agents-sandbox config instead.",
+		"Did not save changed .pi/agent/settings.json, .pi/agent/models.json, .pi/agent/mcp.json: the strict " +
+			"transfer for pi does not save changes yet. Set them in your agents-sandbox config instead.",
 	}, ui.WarnCalls, "the warning names the changed unit members once, never a value")
 }
 
@@ -235,13 +238,12 @@ func TestManagedConfigNamesChangedPiUnitMembers(t *testing.T) {
 // finding nor the settings warning names it.
 func TestManagedConfigWarnsNothingButChangedPiUnitMembers(t *testing.T) {
 	home := t.TempDir()
-	writeManagedConfig(t, home, ".pi/agent/mcp.json", `{"mcpServers":{"stub":{"type":"http",`+
-		`"url":"https://mcp.example.net"}}}`)
+	writeManagedConfig(t, home, ".pi/agent/keybindings.json", `{"bind":1}`)
 	ui := &termiotest.Mock{}
 
 	findings, err := ManagedConfigFindings(ManagedConfigFacts{
 		Home: home, Agent: "pi", StrictTransfer: true,
-		ReadBack: changedConfigBack(".pi/agent/mcp.json"), Logger: ui,
+		ReadBack: changedConfigBack(".pi/agent/keybindings.json"), Logger: ui,
 	})
 	require.NoError(t, err)
 	require.Empty(t, findings)

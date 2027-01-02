@@ -51,7 +51,7 @@ var piFamilyFiles = []piFamilyFile{
 		isReference:   piIsReference,
 		interpolation: piReferenceToken,
 		classify:      piFamilyWalk.mcpServers,
-		headerEnvVar:  nestedHeaderEnvVar,
+		headerEnvVar:  DerivedPiMCPHeaderEnvVarName,
 
 		keepsProviderWalk: false,
 	},
@@ -363,10 +363,21 @@ func DerivedPiHeaderEnvVarName(provider, header string) string {
 	return envVarSegment(provider) + "_" + envVarSegment(header) + "_" + piHeaderPairTag(provider, header)
 }
 
-// nestedHeaderEnvVar is the name an MCP server's credential header takes:
-// <SERVER>_<HEADER>, which the server's unique name keeps apart.
-func nestedHeaderEnvVar(owner, header string) string {
-	return envVarSegment(owner) + "_" + envVarSegment(header)
+// DerivedPiMCPHeaderEnvVarName returns the env-var name a pi MCP server's
+// credential header stores under: MCP_<SERVER>_<TOKEN|API_KEY|HEADER>_<pair
+// tag>, with TOKEN for Authorization, API_KEY for X-API-Key, and the upper-cased
+// header otherwise, and the tag the upper-case hex of the exact (server name,
+// header name) pair, so folding server names or header names keep their own
+// name.
+func DerivedPiMCPHeaderEnvVarName(server, header string) string {
+	suffix := envVarSegment(header)
+	switch strings.ToLower(header) {
+	case "authorization":
+		suffix = "TOKEN"
+	case "x-api-key":
+		suffix = "API_KEY"
+	}
+	return "MCP_" + envVarSegment(server) + "_" + suffix + "_" + piHeaderPairTag(server, header)
 }
 
 // piHeaderPairTag is the upper-case hex of the pair's digest's low-order four
@@ -393,7 +404,7 @@ func (w piFamilyWalk) mcpServers(document map[string]any) {
 	for _, name := range slices.Sorted(maps.Keys(servers)) {
 		server := secretshape.StringKeyedEntries(servers[name])
 		hosts := endpointHosts(server)
-		provider, owner := "mcp-"+name, "MCP_"+name
+		provider, owner := "mcp-"+name, name
 		path := []string{"mcpServers", name}
 		w.headers(provider, owner, hosts, secretshape.StringKeyedEntries(server["headers"]),
 			appendPathSegment(path, "headers"))

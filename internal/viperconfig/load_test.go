@@ -932,6 +932,36 @@ func TestParseLayerSettingsReportsRawLeavesAtDepth(t *testing.T) {
 	}
 }
 
+// TestParseLayerSettingsReportsNonRootEmptyMapping pins that a nested empty
+// mapping projects as a normalized empty-object raw leaf, while a root empty
+// mapping contributes no leaf.
+func TestParseLayerSettingsReportsNonRootEmptyMapping(t *testing.T) {
+	for ext, data := range map[string]string{
+		".yaml":  "network:\n  egress-deny: {}\n",
+		".json5": "{network: {'egress-deny': {}}}\n",
+	} {
+		t.Run(ext, func(t *testing.T) {
+			settings, err := ParseLayerSettings("config"+ext, []byte(data))
+			if err != nil {
+				t.Fatalf("ParseLayerSettings: %v", err)
+			}
+			want := []RawLeaf{
+				{KeyPath: []string{"network", "egress-deny"}, Value: map[string]any{}},
+			}
+			if diff := cmp.Diff(want, settings.RawLeaves); diff != "" {
+				t.Errorf("RawLeaves = %#v, want %#v (-want +got):\n%s", settings.RawLeaves, want, diff)
+			}
+		})
+	}
+	root, err := ParseLayerSettings("config.yaml", []byte("{}\n"))
+	if err != nil {
+		t.Fatalf("ParseLayerSettings root empty: %v", err)
+	}
+	if len(root.RawLeaves) != 0 {
+		t.Errorf("root empty mapping RawLeaves = %#v, want none", root.RawLeaves)
+	}
+}
+
 // TestParseLayerSettingsCreatesMappingForANullOnlyNestedPath pins that an
 // explicit null under a null-only mapping reports its null path.
 func TestParseLayerSettingsCreatesMappingForANullOnlyNestedPath(t *testing.T) {
@@ -986,6 +1016,28 @@ func TestParseGroupLayerSettingsRejectsCaseCollidingKeys(t *testing.T) {
 				t.Fatal("ParseGroupLayerSettings accepted case-colliding keys")
 			}
 			for _, part := range tc.wantParts {
+				if !strings.Contains(err.Error(), part) {
+					t.Errorf("err = %v; want it to contain %q", err, part)
+				}
+			}
+		})
+	}
+}
+
+// TestParseGroupLayerSettingsRejectsNonFiniteRawLeaves pins that a group file
+// whose raw leaf cannot be JSON-encoded for the approval projection is refused,
+// so a non-finite list element cannot hide a list change from the digest.
+func TestParseGroupLayerSettingsRejectsNonFiniteRawLeaves(t *testing.T) {
+	for ext, data := range map[string]string{
+		".yaml":  "network:\n  egress-deny:\n    - .nan\n    - evil.example\n",
+		".json5": "{network: {'egress-deny': [NaN, 'evil.example']}}\n",
+	} {
+		t.Run(ext, func(t *testing.T) {
+			_, err := ParseGroupLayerSettings("config"+ext, []byte(data))
+			if err == nil {
+				t.Fatal("ParseGroupLayerSettings accepted a non-finite raw leaf")
+			}
+			for _, part := range []string{"config" + ext, "network.egress-deny", "JSON"} {
 				if !strings.Contains(err.Error(), part) {
 					t.Errorf("err = %v; want it to contain %q", err, part)
 				}

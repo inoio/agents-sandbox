@@ -5,7 +5,7 @@ read_if: 'Implementing merge-queue integration builds, label preflight for run-i
 
 # CI capacity: merge queue and release branches
 
-Subspec 3 of the CI runner-capacity split. Siblings: [triggers and nightly](2027-01-01-ci-capacity-triggers-nightly.md),
+Subspec 3 of the CI runner-capacity split. Siblings:
 [PR gating and cache](2027-01-01-ci-capacity-pr-cache.md), [msb shards](2027-01-01-ci-capacity-msb-shards.md).
 
 ## Constraint and facts

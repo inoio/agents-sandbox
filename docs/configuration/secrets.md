@@ -22,7 +22,7 @@ variables. Put credentials in `env.secret` or `env.secret.yaml`, never in `env`.
 ## Host-side storage
 
 The launcher owns a private microsandbox home at `~/.local/share/agents-sandbox/msb` (or
-`$XDG_DATA_HOME/agents-sandbox/msb`). microsandbox stages each literal secret into a host secret store before it
+`$XDG_DATA_HOME/agents-sandbox/msb`, or the shortened `~/.asb/msb`). microsandbox stages each literal secret into a host secret store before it
 writes its catalog; the launcher selects the file backend, which keeps the values as owner-only files under
 `msb/secrets/managed/`. Nothing is written into the VM, and the real value still reaches only the proxy.
 
