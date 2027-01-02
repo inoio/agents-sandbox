@@ -133,6 +133,32 @@ The trust covers `/workspace` and the repository rooted there, also when the age
 Code looks for a trusted folder only up to the repository root, so a checkout nested inside `/workspace` (a sandbox
 started outside the worktree) still asks.
 
+### Claude Code's own setup and install state
+
+Claude Code's theme and security setup would re-run in every fresh sandbox, because its record of having completed
+setup lives in `~/.claude.json` — a login store that agents-sandbox never copies from your host. agents-sandbox
+therefore writes two keys into that file when they are missing, and keeps every value Claude Code itself recorded:
+
+- `hasCompletedOnboarding: true` — Claude Code goes straight to its prompt on a fresh sandbox instead of repeating the
+  text-style and security setup. If you set this key to `false` inside the sandbox, agents-sandbox keeps your value
+  and the setup asks again.
+- `installMethod: "native"` — the image installs Claude Code's native build and pins its version; with the key
+  recorded, Claude Code's `/status` install checks match what runs and stop telling you to run `claude install`,
+  which would download an unpinned Claude Code into the sandbox. Do not run `claude install` or `claude update`
+  inside the sandbox.
+
+For the pinned install to be visible to those checks, agents-sandbox also lays `~/.local/bin/claude` in the home
+volume, as a link to the binary the image installed — but only while nothing else holds that path, so an install you
+made inside the sandbox keeps running. On such a link `/status` reports Claude Code's own note about a launcher
+wrapper, which is expected and explains itself; with it, the checks no longer report the `claude` command as missing
+or broken.
+
+One of Claude Code's own questions this does not pre-answer: on a fresh home volume it asks once to make auto mode
+your default permission mode — even when your settings name another mode, such as an imported `acceptEdits`. Answer
+`No, keep accept edits` (or press Esc) to keep your mode; Claude Code remembers the answer, so it asks only on a fresh
+home volume. agents-sandbox does not silence this ask, because no `~/.claude.json` state key suppresses it
+(verified in the sandbox on claude-code 2.1.358) and the launcher keeps such a claude setup choice yours.
+
 ## Config snippet merge
 
 agents-sandbox provisions a single agent config into the VM. No embedded provider or permission config is shipped.

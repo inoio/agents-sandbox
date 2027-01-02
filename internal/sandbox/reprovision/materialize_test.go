@@ -496,3 +496,18 @@ func TestHostConfigStoreRemovesAMissingBaseSilently(t *testing.T) {
 		t.Fatalf("remove: %v", err)
 	}
 }
+
+// TestMaterializeIgnoresGuestHomeLinks pins that the host-target
+// materialization lays no install wrapper: its target is a machine where the
+// agent runs its own install.
+func TestMaterializeIgnoresGuestHomeLinks(t *testing.T) {
+	target := t.TempDir()
+	cf := &ConfigFiles{GuestHomeLinks: []guestHomeLink{claudeTestLink(t)}}
+
+	if err := Materialize(cf, VMHomeDir, target); err != nil {
+		t.Fatalf("Materialize: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(target, ".local")); !errors.Is(err, fs.ErrNotExist) {
+		t.Errorf("the wrapper path stat = %v, want not exist under the target", err)
+	}
+}

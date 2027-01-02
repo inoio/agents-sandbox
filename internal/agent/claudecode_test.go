@@ -8,6 +8,8 @@ import (
 	"strings"
 	"testing"
 
+	cmp "github.com/google/go-cmp/cmp"
+
 	"github.com/inoio/agents-sandbox/internal/agent"
 	"github.com/inoio/agents-sandbox/internal/sandbox/envsecret"
 )
@@ -222,5 +224,57 @@ func TestClaudeCodeHooksReportEachEvent(t *testing.T) {
 	}
 	if !strings.HasPrefix(file.Path, "/etc/claude-code/managed-settings.d/") {
 		t.Errorf("path = %q", file.Path)
+	}
+}
+
+// TestClaudeCodePreAnswersItsOnboardingState pins the remaining launcher keys
+// in claude-code's state file: hasCompletedOnboarding (its theme and security
+// setup re-runs on every fresh sandbox home it otherwise starts in) and
+// installMethod ("native", the record its install checks read, and the fact —
+// the image installs the native build). Both fill missing keys only, like the
+// other defaults in this file.
+func TestClaudeCodePreAnswersItsOnboardingState(t *testing.T) {
+	a, _ := agent.Lookup("claude-code")
+	defaulter, ok := agent.AsStateDefaulter(a)
+	if !ok {
+		t.Fatal("claude-code should implement StateDefaulter")
+	}
+	defaults := defaulter.StateDefaults()
+	if len(defaults) != 1 || defaults[0].Path != ".claude.json" {
+		t.Fatalf("StateDefaults = %+v, want one default for .claude.json", defaults)
+	}
+	if defaults[0].Keys["hasCompletedOnboarding"] != true {
+		t.Errorf("Keys = %v, want hasCompletedOnboarding true", defaults[0].Keys)
+	}
+	if defaults[0].Keys["installMethod"] != "native" {
+		t.Errorf("Keys = %v, want installMethod \"native\"", defaults[0].Keys)
+	}
+}
+
+// TestClaudeCodeNamesItsInstallWrapper pins the guest home link the launcher
+// lays for claude-code: its own install checks look for its command at
+// ~/.local/bin/claude (reported as missing or broken otherwise), and the
+// launcher's pinned binary lives in the tool tree.
+func TestClaudeCodeNamesItsInstallWrapper(t *testing.T) {
+	a, _ := agent.Lookup("claude-code")
+	linker, ok := agent.AsGuestHomeLinker(a)
+	if !ok {
+		t.Fatal("claude-code should implement GuestHomeLinker")
+	}
+	want := []agent.GuestHomeLink{{Target: "/opt/agents-sandbox/bin/claude", Link: ".local/bin/claude"}}
+	if diff := cmp.Diff(want, linker.GuestHomeLinks()); diff != "" {
+		t.Errorf("GuestHomeLinks (-want +got):\n%s", diff)
+	}
+}
+
+// TestGuestHomeLinksStayWithClaudeCode pins that no other profile declares a
+// guest home link: the next agent that needs one adds it beside this test.
+func TestGuestHomeLinksStayWithClaudeCode(t *testing.T) {
+	for _, name := range agent.Names() {
+		profile, _ := agent.Lookup(name)
+		_, ok := agent.AsGuestHomeLinker(profile)
+		if ok != (name == "claude-code") {
+			t.Errorf("%s implements GuestHomeLinker = %v", name, ok)
+		}
 	}
 }

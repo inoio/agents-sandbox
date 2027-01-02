@@ -37,6 +37,14 @@ const claudeEnvKeyDefaultRecord = "SB_" + claudeEnvKeyVar
 // claudeCodeStatePath is claude-code's global state file, home-relative.
 const claudeCodeStatePath = ".claude.json"
 
+// claudeToolBinaryPath is where the runner image bakes claude-code: the tool
+// tree's bin directory, which the image puts on the VM PATH.
+const claudeToolBinaryPath = "/opt/agents-sandbox/bin/claude"
+
+// claudeInstallLink is the VM-home path claude-code's own install checks look
+// for its command at; without it they report the command as missing or broken.
+const claudeInstallLink = ".local/bin/claude"
+
 // claudeCodeMCPFile is the launcher config-dir file whose mcpServers entries
 // merge into claude-code's user scope in the state file.
 const claudeCodeMCPFile = "mcp.json"
@@ -126,21 +134,28 @@ func (claudeCodeProfile) LoginHosts() map[string][]string {
 	return map[string][]string{claudeCodeName: {anthropicLoginHost}}
 }
 
-// StateDefaults pre-accepts Claude Code's folder-trust question for the
-// workspace in ~/.claude.json, its state file: the user chose the directory on
-// the host, and the VM is the isolation boundary. It also pre-approves the env
-// key's placeholder, as a whole value that fills a missing key only: claude-code
-// asks once whether to use an API key from its environment and remembers the
-// answer by the key's last 20 characters, the placeholder is 20 characters —
-// the only value ANTHROPIC_API_KEY takes in the VM, and one no real key can
-// match — so the recorded form is the placeholder, and the injected value it
-// then finds in its environment matches it. An answer claude-code already
-// recorded, a "No" included, is kept byte-for-byte.
+// StateDefaults answers the questions claude-code has already asked on the
+// host and the launcher must not lose. It pre-accepts Claude Code's
+// folder-trust question for the workspace in ~/.claude.json, its state file:
+// the user chose the directory on the host, and the VM is the isolation
+// boundary. It marks onboarding completed (a key claude records itself, so a
+// fresh sandbox home does not re-run its theme and security setup), records
+// the install its binary is (the native install the image baked, so /status's
+// install checks match what the launcher pins), and pre-approves the env
+// key's placeholder, as a whole value that fills a missing key only:
+// claude-code asks once whether to use an API key from its environment and
+// remembers the answer by the key's last 20 characters, the placeholder is 20
+// characters — the only value ANTHROPIC_API_KEY takes in the VM, and one no
+// real key can match — so the recorded form is the placeholder, and the
+// injected value it then finds in its environment matches it. An answer
+// claude-code already recorded, a "No" included, is kept byte-for-byte.
 func (claudeCodeProfile) StateDefaults() []StateDefault {
 	return []StateDefault{
 		{
 			Path: claudeCodeStatePath,
 			Keys: map[string]any{
+				"hasCompletedOnboarding": true,
+				"installMethod":          "native",
 				"projects": map[string]any{mounts.WorkspaceMountPath: map[string]any{
 					"hasTrustDialogAccepted": true,
 				}},
@@ -151,6 +166,17 @@ func (claudeCodeProfile) StateDefaults() []StateDefault {
 			LauncherTable: &LauncherTable{File: claudeCodeMCPFile, Key: claudeCodeMCPServersKey},
 		},
 	}
+}
+
+// GuestHomeLinks covers claude-code's own install checks, which look for its
+// command at the home-relative path claudeInstallLink (claude-code 2.1.358's
+// /status reports `claude command at ~/.local/bin/claude missing or broken`
+// while the path is absent). The launcher's pinned binary lives at
+// claudeToolBinaryPath, so the launcher lays the wrapper there; claude-code's
+// checks describe exactly this launcher-managed wrapper as their own expected
+// case.
+func (claudeCodeProfile) GuestHomeLinks() []GuestHomeLink {
+	return []GuestHomeLink{{Target: claudeToolBinaryPath, Link: claudeInstallLink}}
 }
 
 func (claudeCodeProfile) AttachCommand(_ string, args []string) string {

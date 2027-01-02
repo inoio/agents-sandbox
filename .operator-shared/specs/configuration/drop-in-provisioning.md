@@ -1,6 +1,6 @@
 ---
 description: 'Contract for the host→VM drop-in copy''s file scope - which provision-rule selections are launcher-managed single config-format files and which are user content (the instruction files and the skills/commands/agents/prompts/extensions/themes/workflows trees, and a broad "**" glob''s nested files) - used by the first-run host probe and seed, the copy-off gate a learning start passes, and what switching the copy off does with an existing home volume.'
-read_if: 'Changing `agent.ProvisionRule`/`ProvisionRules`, `agent.IsContentTreePattern`/`IsBroadGlobPattern`/`ProvisionRulesWithoutContentTrees`/`SelectManagedProvisionFile`, `ConfigFiles.Remove`/`volume.OfferHomeWithoutHostCopy`/`HostCopySettledVolume`/`ConfigFiles.Retired`/`agent.ProvisionRetirer`/`Provision`/`removeStalePaths`, the provisioning path-resolution and its conflict check (`resolveProvisioningPaths`/`validateResolvedMountWrites`/`ErrMountConflict`/`ErrHelperOutdated`/`ErrPathResolution`), the guest helper''s `resolve` verb, `learningRequiresHostCopyOff`, or `firstrun.HostFiles`/`SeedFromHost`; or diagnosing the copy-off ask a learning start shows while the copy is on, the new-home-volume question at a start with `provision-host-config` off, a mount conflict during provisioning, or a config-named file inside a skill tree seeding over the agent''s real config.'
+read_if: 'Changing `agent.ProvisionRule`/`ProvisionRules`, `agent.IsContentTreePattern`/`IsBroadGlobPattern`/`ProvisionRulesWithoutContentTrees`/`SelectManagedProvisionFile`, `ConfigFiles.Remove`/`volume.OfferHomeWithoutHostCopy`/`HostCopySettledVolume`/`ConfigFiles.Retired`/`agent.ProvisionRetirer`/`agent.GuestHomeLinker`/`reprovision.guestHomeLinksFor`/`layGuestHomeLinks`/`Provision`/`removeStalePaths`, the provisioning path-resolution and its conflict check (`resolveProvisioningPaths`/`validateResolvedMountWrites`/`ErrMountConflict`/`ErrHelperOutdated`/`ErrPathResolution`), the guest helper''s `resolve` verb, `learningRequiresHostCopyOff`, or `firstrun.HostFiles`/`SeedFromHost`; or diagnosing the copy-off ask a learning start shows while the copy is on, the new-home-volume question at a start with `provision-host-config` off, a mount conflict during provisioning, a claude-code install wrapper that did not (or should not) appear, or a config-named file inside a skill tree seeding over the agent''s real config.'
 ---
 
 # Drop-in provisioning file scope
@@ -81,6 +81,23 @@ has none yet, so both passes with a record and passes without one resolve and ju
 lexical pre-check does not list the
 state default's temporary write or the record, since a temporary file shares the state file's directory and no valid
 configured target under `/tmp` could lexical-match there; the in-VM resolution judges both.
+
+## Guest home links
+
+An agent's own install checks can expect its command at a home-relative path the launcher's pinned install does not
+occupy: claude-code (2.1.358) looks for it at `~/.local/bin/claude` and reports it `missing or broken` while the path
+is absent, pointing the user at `claude install`, which would download an unpinned claude. A profile with such a path
+implements `agent.GuestHomeLinker` (`GuestHomeLinks`, each `Target` the pinned tool-tree binary and `Link`
+home-relative); at provisioning (`reprovision.guestHomeLinksFor`/`layGuestHomeLinks`) the launcher lays each declared
+link only when its path holds nothing (its resolution answers the path itself with no symlink and the filesystem has
+no entry), so a link someone else laid — claude-code's own installer or the user's — keeps running, and the
+launcher's own link of an earlier start is not relaid. A link is never laid while its target binary is not in the VM
+(a dangling link would hand the agent's own checks a non-running install) or while its path resolves beneath a
+configured bind mount (a never-through-a-mount write, like a state file below one). Provisioning asks the path
+resolution over the links like every other touched path, so one resolution covers them; a helper failure of a lay is
+a provisioning error that names the link. Only claude-code declares links today (`~/.local/bin/claude` to the tool
+tree's claude), and claude-code's checks name exactly such a launcher wrapper as their expected case. `Materialize`
+ignores the links: its target is a host machine where the agent runs its own install.
 
 ## Switching the copy off
 

@@ -209,6 +209,9 @@ func provisioningResolvedPaths(cf *ConfigFiles) []string {
 			touched = append(touched, stateDefault.BasePath)
 		}
 	}
+	for _, link := range cf.GuestHomeLinks {
+		touched = append(touched, link.Path)
+	}
 	touched = append(touched, writtenHomeFilesPath)
 	touched = append(touched, cf.Remove...)
 	touched = append(touched, cf.Retired...)
