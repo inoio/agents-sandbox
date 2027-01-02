@@ -430,6 +430,12 @@ pi's schema requires (schemas/models.schema.json) beside a file that holds nothi
 past the members' rows, so a member's own refusal stands and the entry verdict is only told by what the copy hands
 the composer.
 
+A provider entry for a built-in id keeps pi's own endpoint: a `baseUrl` that spells pi 1.12.0's own default URL of
+that id — openrouter spells `https://openrouter.ai/api/v1` (pi 1.12.0 package, its pi-ai
+`openrouterProvider`'s `baseUrl`) — one trailing slash apart, moves no endpoint, so the entry imports with the
+harmless effect the built-in endpoint carries and its key decides as usual; any other URL refuses the entry's
+`baseUrl`, and the key beside it refuses for the moved endpoint it would travel.
+
 ### pi MCP servers
 
 The server itself stays an unevaluated path, so the user tier has to authorize it. The import summary names the

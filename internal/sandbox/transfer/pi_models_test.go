@@ -654,6 +654,42 @@ func TestPiKeyRowRefusesCredentialsOnLocalRoutes(t *testing.T) {
 	})
 }
 
+// piOllamaHostGatewayDocument is the canonical Ollama example of pi 1.12.0
+// docs/models.md moved to the host-gateway route, the one its dummy key speaks
+// to inside the sandbox, with the display name pi allows beside its id: the
+// provider's id, its `name`, and its apiKey literal share one spelling.
+const piOllamaHostGatewayDocument = `{"providers":{"ollama":{"name":"ollama",
+"baseUrl":"http://host.microsandbox.internal:11434/v1","api":"openai-completions",
+"apiKey":"ollama","models":[{"id":"qwen2.5-coder:7b"}]}}}`
+
+// TestPiModelSeedShowsTheProviderNameItsCredentialIs pins the summary of the
+// Ollama example on the host-gateway route, whose apiKey literal equals the
+// provider's id and display name: the dummy is no secret and the copy keeps
+// its spelling in plain text, so the entry's paths, the display name value,
+// and the settings selector that names the provider show it, instead of
+// hiding behind the credential value as entry N.
+func TestPiModelSeedShowsTheProviderNameItsCredentialIs(t *testing.T) {
+	t.Parallel()
+
+	files := []UnitFile{
+		{Path: piSettingsPath, Content: []byte(`{"defaultProvider":"ollama","defaultModel":"qwen2.5-coder:7b"}`)},
+		{Path: piModelsPath, Content: []byte(piOllamaHostGatewayDocument)},
+	}
+	complete := review(t, piTransferPolicy(), files)
+
+	require.Empty(t, complete.Refusals)
+	require.Empty(t, complete.PlainTextProviders, "the dummy is no secret, so no provider is named one")
+	displayName := settingNamed(t, complete, "providers.ollama.name")
+	require.Equal(t, "providers.ollama.name", complete.Settings[displayName].Name)
+	require.Equal(t, "ollama", complete.Settings[displayName].Shown)
+	key := settingNamed(t, complete, "providers.ollama.apiKey")
+	require.Equal(t, "providers.ollama.apiKey", complete.Settings[key].Name)
+	require.Equal(t, "ollama", complete.Settings[key].Shown)
+	selector := settingNamed(t, complete, "defaultProvider")
+	require.Equal(t, "defaultProvider", complete.Settings[selector].Name)
+	require.Equal(t, "ollama", complete.Settings[selector].Shown)
+}
+
 // piEntryDocument is the document of one reviewed provider entry, whose value
 // is the test's subject.
 func piEntryDocument(entry string) string {
@@ -897,6 +933,65 @@ func TestPiModelSeedLeavesAProviderEntryPiCannotLoadOut(t *testing.T) {
 	require.Empty(t, member.Result.Refusals, piRefusalTexts(member.Result))
 	require.JSONEq(t, `{"providers":{}}`, string(member.Result.Content),
 		"pi's schema requires the providers table, which the empty copy keeps")
+}
+
+// TestPiModelSeedImportsTheBuiltInOpenrouterDefault pins the pi walkthrough's
+// openrouter entry: pi 1.12.0 creates its own openrouter provider on
+// https://openrouter.ai/api/v1 with the OPENROUTER_API_KEY environment variable,
+// so an entry beside that endpoint (a trailing slash aside) moves nothing — the
+// URL stays pi's own and the key is handled like any provider's, declared or
+// offered as the secret — while any other URL still refuses as the endpoint
+// mover pi's own release does not spell the copy holds.
+func TestPiModelSeedImportsTheBuiltInOpenrouterDefault(t *testing.T) {
+	t.Parallel()
+
+	entry := func(baseURL string) string {
+		return `{"providers":{"openrouter":{"baseUrl":"` + baseURL + `","apiKey":"$OPENROUTER_API_KEY"}}}`
+	}
+
+	t.Run("an undeclared reference beside the default URL offers the secret", func(t *testing.T) {
+		t.Parallel()
+		for _, baseURL := range []string{"https://openrouter.ai/api/v1", "https://openrouter.ai/api/v1/"} {
+			result := piModelSeed(t, entry(baseURL))
+
+			require.Equal(t, []string{"providers.openrouter.apiKey: dependency-missing"}, piRefusalTexts(result))
+			require.Empty(t, result.Content)
+			require.Len(t, result.Missing, 1)
+			require.Equal(t, "OPENROUTER_API_KEY", result.Missing[0].EnvVar)
+			require.Equal(t, "openrouter.ai", result.Missing[0].Host)
+			require.Nil(t, result.Missing[0].HeaderFields)
+		}
+	})
+
+	t.Run("a declared reference travels as pi saves it", func(t *testing.T) {
+		t.Parallel()
+		result := piModelSeedDeclared(t, entry("https://openrouter.ai/api/v1"),
+			map[string][]string{"OPENROUTER_API_KEY": {"openrouter.ai"}})
+
+		require.Empty(t, piRefusalTexts(result))
+		require.Contains(t, string(result.Content), `"apiKey": "$OPENROUTER_API_KEY"`)
+		require.Len(t, result.References, 1)
+		require.Equal(t, "OPENROUTER_API_KEY", result.References[0].EnvVar)
+		require.Equal(t, "openrouter.ai", result.References[0].Host)
+		require.Nil(t, result.References[0].HeaderFields)
+	})
+
+	t.Run("any other URL refuses the entry beside its key", func(t *testing.T) {
+		t.Parallel()
+		for name, baseURL := range map[string]string{
+			"a path off the default": "https://openrouter.ai/api/v9",
+			"another host":           "https://proxy.example.net/api/v1",
+			"another port":           "https://openrouter.ai:8443/api/v1",
+		} {
+			result := piModelSeed(t, entry(baseURL))
+
+			require.Equal(t, []string{
+				"providers.openrouter.baseUrl: value-outside-domain: " + piUnpinnedBuiltin,
+				"providers.openrouter.apiKey: value-outside-domain: " + piReroutedBuiltin,
+			}, piRefusalTexts(result), name)
+			require.Empty(t, result.Content, name)
+		}
+	})
 }
 
 // TestPiModelCredentialsOnTheBuiltinDefaultsAreUnlimited pins a built-in id
@@ -1443,6 +1538,11 @@ func TestPiEndpointEffectsStateWhatTheImportAsks(t *testing.T) {
 			keyPath:  []string{"providers", "anthropic", "baseUrl"},
 			effect:   EffectHarmless,
 		},
+		"pi 1.12.0's own openrouter default": {
+			document: `{"providers":{"openrouter":{"baseUrl":"https://openrouter.ai/api/v1"}}}`,
+			keyPath:  []string{"providers", "openrouter", "baseUrl"},
+			effect:   EffectHarmless,
+		},
 		"an unreviewed path on a reviewed host": {
 			document: `{"providers":{"anthropic":{"baseUrl":"https://api.anthropic.com/` +
 				`a1b2c3d4e5f6a1b2c3d4e5f6a1b2c3d4"}}}`,
@@ -1532,8 +1632,9 @@ func TestPiBaseURLEffectIgnoresANonStringEndpoint(t *testing.T) {
 
 // TestPiBuiltinRerouteKeyJudgesOnlyRemoteEndpoints pins the reroute refusal's
 // endpoint guard: an unparsable URL or a local endpoint is no reroute, a
-// different host on a pinned built-in id is one, and an unpinned built-in id
-// refuses every remote host.
+// different host on a pinned built-in id is one, an unpinned built-in id
+// refuses every remote URL but pi 1.12.0's own openrouter default (a trailing
+// slash apart), which the release reaches itself.
 func TestPiBuiltinRerouteKeyJudgesOnlyRemoteEndpoints(t *testing.T) {
 	t.Parallel()
 	_, refused := piBuiltinRerouteKey("anthropic", true, "https://[bad::1888")
@@ -1545,6 +1646,12 @@ func TestPiBuiltinRerouteKeyJudgesOnlyRemoteEndpoints(t *testing.T) {
 	require.Equal(t, refuseOutsideDomain(piReroutedBuiltin), decision)
 	_, refused = piBuiltinRerouteKey("openrouter", true, "https://gateway.example.net")
 	require.True(t, refused)
+	_, refused = piBuiltinRerouteKey("openrouter", true, "https://openrouter.ai/api/v1")
+	require.False(t, refused, "the built-in default moves nothing")
+	_, refused = piBuiltinRerouteKey("openrouter", true, "https://openrouter.ai/api/v1/")
+	require.False(t, refused, "a trailing slash aside, the built-in default moves nothing")
+	_, refused = piBuiltinRerouteKey("openrouter", true, "https://openrouter.ai/api")
+	require.True(t, refused, "a path the anthropic-messages models default to is not the provider's own")
 	_, refused = piBuiltinRerouteKey("anthropic", false, "https://gateway.example.net")
 	require.False(t, refused)
 }
