@@ -716,6 +716,103 @@ if_has_clause_conjunct() {
   return 1
 }
 
+# if_has_positive_clause EXPR CLAUSE: succeed when normalized EXPR is CLAUSE
+# itself or CLAUSE is an exact top-level `&&` conjunct (optionally
+# parenthesized). A top-level `||` around it or a negation does not count.
+if_has_positive_clause() {
+  local expr="$1" clause="$2"
+  [[ "$expr" == "$clause" ]] && return 0
+  if_has_clause_conjunct "$expr" "$clause"
+}
+
+# active_login_step_ifs BLOCK: print `if:<value>` for every active step whose
+# non-comment content includes `docker login ghcr.io`, one per line; a step
+# without an active `if:` prints `if:`. Comments cannot create a step, satisfy
+# the login match, or supply the condition.
+active_login_step_ifs() {
+  awk '
+    function emit_step() {
+      if (in_step && is_login) print "if:" step_if
+    }
+    function reset_step() {
+      in_step = 1
+      is_login = 0
+      step_if = ""
+      collecting_if = 0
+    }
+    /^    steps:[[:space:]]*$/ { in_steps = 1; next }
+    in_steps && /^    [^[:space:]#]/ {
+      if (in_step) emit_step()
+      in_steps = 0
+      in_step = 0
+      is_login = 0
+      step_if = ""
+      collecting_if = 0
+      next
+    }
+    in_steps && /^      - / {
+      if (in_step) emit_step()
+      reset_step()
+      line = $0
+      sub(/^      - /, "", line)
+      stripped = line
+      sub(/^[[:space:]]+/, "", stripped)
+      if (stripped !~ /^#/ && line ~ /docker login ghcr[.]io/) is_login = 1
+      next
+    }
+    in_steps && in_step {
+      stripped = $0
+      sub(/^[[:space:]]+/, "", stripped)
+      if (stripped ~ /^#/) next
+      if (collecting_if) {
+        if ($0 ~ /^          /) {
+          continuation = stripped
+          sub(/[[:space:]]+#.*$/, "", continuation)
+          step_if = step_if " " continuation
+          next
+        }
+        collecting_if = 0
+      }
+      if ($0 ~ /^        if:/) {
+        value = $0
+        sub(/^        if:[[:space:]]*/, "", value)
+        sub(/[[:space:]]+#.*$/, "", value)
+        if (value ~ /^[>|][-+0-9]*$/) {
+          step_if = ""
+          collecting_if = 1
+        } else {
+          step_if = value
+          collecting_if = 0
+        }
+      }
+      if ($0 ~ /docker login ghcr[.]io/) is_login = 1
+    }
+    END { if (in_step) emit_step() }
+  ' <<<"$1"
+}
+
+# assert_login_step_if BLOCK EXPECTED MESSAGE: report MESSAGE unless BLOCK has
+# at least one active GHCR login step and every such step's active step-level
+# `if:` normalizes to EXPECTED.
+assert_login_step_if() {
+  local block="$1" expected="$2" message="$3"
+  local conditions line normalized found=0
+  conditions="$(active_login_step_ifs "$block")"
+  while IFS= read -r line; do
+    [[ -n "$line" ]] || continue
+    found=$((found + 1))
+    line="${line#if:}"
+    normalized="$(normalize_if_expression "if: $line")"
+    if [[ "$normalized" != "$expected" ]]; then
+      report "$message"
+      return 0
+    fi
+  done <<<"$conditions"
+  if [[ "$found" -eq 0 ]]; then
+    report "$message"
+  fi
+}
+
 # job_names: every job key under `jobs:`, in order (the `on:` events share the
 # two-space indent, so the section boundary has to be tracked).
 job_names() {
@@ -992,18 +1089,22 @@ done
 # runner, and `ready_for_review` in the types list re-triggers the full set.
 draft_gate="github.event_name != 'pull_request' || github.event.pull_request.draft != true"
 for job in test race deadcode hermetic vulncheck integration integration-podman; do
-  if [[ "$(job_if_expression "$(job_block "$job")")" != *"$draft_gate"* ]]; then
+  job_if_normalized="$(normalize_if_expression "$(job_if_expression "$(job_block "$job")")")"
+  if ! if_has_positive_clause "$job_if_normalized" "$draft_gate"; then
     report "ci.yml: '$job' if: is missing the draft gate (drafts must skip expensive PR jobs; ready_for_review runs them)"
   fi
 done
 for job in changes changelog lint; do
-  if [[ "$(job_if_expression "$(job_block "$job")")" == *"$draft_gate"* ]]; then
+  job_if_normalized="$(normalize_if_expression "$(job_if_expression "$(job_block "$job")")")"
+  if [[ "$job_if_normalized" == *"$draft_gate"* ]]; then
     report "ci.yml: '$job' must keep running on drafts (must not carry the draft gate)"
   fi
 done
 assert_workflow_draft_gate() {
   local label="$1" file="$2" job="$3"
-  if [[ "$(job_if_expression "$(workflow_job_block "$file" "$job")")" != *"$draft_gate"* ]]; then
+  local job_if_normalized
+  job_if_normalized="$(normalize_if_expression "$(job_if_expression "$(workflow_job_block "$file" "$job")")")"
+  if ! if_has_positive_clause "$job_if_normalized" "$draft_gate"; then
     report "$label: '$job' if: is missing the draft gate (drafts must skip the job; ready_for_review runs it)"
   fi
 }
@@ -1432,7 +1533,8 @@ contains_trimmed_line_job() {
 integration_block="$(job_block integration)"
 contains_trimmed_line_job "$integration_block" "$integration_cache_from" \
   || report "ci.yml: 'integration' cache-from line must pass the public cache for fork PRs with no same-repo exclusion"
-has_token "$integration_block" "if: \${{ github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository }}" \
+integration_cache_login_if="github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository"
+assert_login_step_if "$integration_block" "$integration_cache_login_if" \
   "ci.yml: 'integration' cache login must keep the same-repo guard (a fork PR has no packages scope)"
 if [[ -f "$MSB_PR_YML" ]]; then
   msb_pr_cache_ref_lines="$(matching_lines "$(<"$MSB_PR_YML")" '^[[:space:]]*cache-ref:' || true)"
@@ -1444,7 +1546,8 @@ if [[ -f "$MSB_PR_YML" ]]; then
   fi
 fi
 if [[ -f "$MSB_SUITE_YML" ]]; then
-  has_token "$(<"$MSB_SUITE_YML")" "if: \${{ inputs.cache-ref != '' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) }}" \
+  msb_suite_cache_login_if="inputs.cache-ref != '' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)"
+  assert_login_step_if "$(workflow_job_block "$MSB_SUITE_YML" msb)" "$msb_suite_cache_login_if" \
     "msb-suite.yml: GHCR cache login must require inputs.cache-ref != '' and a same-repo PR (forks import anonymously)"
   contains_trimmed_line "$MSB_SUITE_YML" "if: \${{ inputs.cache-ref != '' }}" \
     || report "msb-suite.yml: containerd image store must enable whenever inputs.cache-ref != '' (forks need it for registry import)"

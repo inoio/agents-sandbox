@@ -809,6 +809,51 @@ func TestCIGuards(t *testing.T) {
 		ciGuardsExpect(t, f.root, 1, "ci.yml: 'test' if: is missing the draft gate")
 	})
 
+	t.Run("ci test negating the draft gate", func(t *testing.T) {
+		t.Parallel()
+		f := newCIGuardsFixture(t)
+		f.replaceInJob(
+			"test",
+			" && (github.event_name != 'pull_request' || github.event.pull_request.draft != true)",
+			" && !(github.event_name != 'pull_request' || github.event.pull_request.draft != true)",
+			false,
+		)
+		ciGuardsExpect(t, f.root, 1, "ci.yml: 'test' if: is missing the draft gate")
+	})
+
+	t.Run("mutation job negating the draft gate", func(t *testing.T) {
+		t.Parallel()
+		f := newCIGuardsFixture(t)
+		f.replace(
+			".github/workflows/mutation.yml",
+			"    if: ${{ github.event_name != 'pull_request' || github.event.pull_request.draft != true }}\n",
+			"    if: ${{ !(github.event_name != 'pull_request' || github.event.pull_request.draft != true) }}\n",
+		)
+		ciGuardsExpect(t, f.root, 1, "mutation.yml: 'mutation' if: is missing the draft gate")
+	})
+
+	t.Run("codeql job negating the draft gate", func(t *testing.T) {
+		t.Parallel()
+		f := newCIGuardsFixture(t)
+		f.replace(
+			".github/workflows/codeql.yml",
+			"    if: ${{ github.event_name != 'pull_request' || github.event.pull_request.draft != true }}\n",
+			"    if: ${{ !(github.event_name != 'pull_request' || github.event.pull_request.draft != true) }}\n",
+		)
+		ciGuardsExpect(t, f.root, 1, "codeql.yml: 'analyze' if: is missing the draft gate")
+	})
+
+	t.Run("msb harness negating the draft gate", func(t *testing.T) {
+		t.Parallel()
+		f := newCIGuardsFixture(t)
+		f.replace(
+			".github/workflows/msb-pr.yml",
+			" && (github.event_name != 'pull_request' || github.event.pull_request.draft != true)",
+			" && !(github.event_name != 'pull_request' || github.event.pull_request.draft != true)",
+		)
+		ciGuardsExpect(t, f.root, 1, "msb-pr.yml: 'harness' if: is missing the draft gate")
+	})
+
 	t.Run("lint accidentally skipping drafts", func(t *testing.T) {
 		t.Parallel()
 		f := newCIGuardsFixture(t)
@@ -1347,6 +1392,34 @@ func TestCIGuards(t *testing.T) {
 		ciGuardsExpect(t, f.root, 1, "ci.yml: 'integration' cache login")
 	})
 
+	t.Run("ci integration commenting out the same-repo login guard", func(t *testing.T) {
+		t.Parallel()
+		f := newCIGuardsFixture(t)
+		f.replaceInJob(
+			"integration",
+			"        if: ${{ github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository }}\n",
+			"        # if: ${{ github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository }}\n",
+			false,
+		)
+		ciGuardsExpect(t, f.root, 1, "ci.yml: 'integration' cache login")
+	})
+
+	t.Run("ci integration moving the same-repo login guard to another step", func(t *testing.T) {
+		t.Parallel()
+		f := newCIGuardsFixture(t)
+		f.replaceInJob(
+			"integration",
+			"        if: ${{ github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository }}\n"+
+				"        run: echo \"${{ github.token }}\" | docker login ghcr.io -u \"${{ github.actor }}\" --password-stdin\n"+
+				"      - run: make test-integration\n",
+			"        run: echo \"${{ github.token }}\" | docker login ghcr.io -u \"${{ github.actor }}\" --password-stdin\n"+
+				"      - run: make test-integration\n"+
+				"        if: ${{ github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository }}\n",
+			false,
+		)
+		ciGuardsExpect(t, f.root, 1, "ci.yml: 'integration' cache login")
+	})
+
 	t.Run("msb workflow running on a pull request", func(t *testing.T) {
 		t.Parallel()
 		f := newCIGuardsFixture(t)
@@ -1611,6 +1684,34 @@ func TestCIGuards(t *testing.T) {
 			".github/workflows/msb-suite.yml",
 			"if: ${{ inputs.cache-ref != '' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) }}",
 			"if: ${{ inputs.cache-ref != '' }}",
+		)
+		ciGuardsExpect(t, f.root, 1, "msb-suite.yml: GHCR cache login")
+	})
+
+	t.Run("msb-suite commenting out the GHCR login guard", func(t *testing.T) {
+		t.Parallel()
+		f := newCIGuardsFixture(t)
+		f.replace(
+			".github/workflows/msb-suite.yml",
+			"        if: ${{ inputs.cache-ref != '' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) }}\n",
+			"        # if: ${{ inputs.cache-ref != '' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) }}\n",
+		)
+		ciGuardsExpect(t, f.root, 1, "msb-suite.yml: GHCR cache login")
+	})
+
+	t.Run("msb-suite moving the GHCR login guard to another step", func(t *testing.T) {
+		t.Parallel()
+		f := newCIGuardsFixture(t)
+		f.replace(
+			".github/workflows/msb-suite.yml",
+			"      - name: Log in to GHCR for the BuildKit cache\n"+
+				"        if: ${{ inputs.cache-ref != '' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) }}\n"+
+				"        run: echo \"${{ github.token }}\" | docker login ghcr.io -u \"${{ github.actor }}\" --password-stdin\n"+
+				"      - name: Harness journeys\n",
+			"      - name: Log in to GHCR for the BuildKit cache\n"+
+				"        run: echo \"${{ github.token }}\" | docker login ghcr.io -u \"${{ github.actor }}\" --password-stdin\n"+
+				"      - name: Harness journeys\n"+
+				"        if: ${{ inputs.cache-ref != '' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) }}\n",
 		)
 		ciGuardsExpect(t, f.root, 1, "msb-suite.yml: GHCR cache login")
 	})
@@ -2363,7 +2464,7 @@ jobs:
         run: echo enable-store
       - name: Log in to GHCR for the BuildKit cache
         if: ${{ inputs.cache-ref != '' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) }}
-        run: echo login
+        run: echo "${{ github.token }}" | docker login ghcr.io -u "${{ github.actor }}" --password-stdin
       - name: Harness journeys
         env:
           SHARD: ${{ inputs.shard }}
