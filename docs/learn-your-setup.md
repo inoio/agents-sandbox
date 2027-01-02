@@ -143,7 +143,7 @@ and other `settings` keys (such as `resourceName` or `region`) are unreviewed: y
 The second form is copied only: a learning session saves no change under `providers`, nor a model of a provider listed
 there. A changed or added native provider `settings.baseURL` still refuses the whole save against the launch baseline.
 `identities` is left out and never saved: a `command` identity runs a program that prints a token, and an `oidc`
-identity holds a client secret. The `identity` settings of a native provider or a remote MCP server, and any
+identity holds a client secret. The `identity` settings of a provider in either spelling or a remote MCP server, and any
 header or key value carrying the `{identity:<id>}` placeholder, refuse all the same.
 
 The reviewed permission action names include the ones opencode2 v2.7.0 adds (`artifact_publish`, `handoff`,
