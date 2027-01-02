@@ -215,9 +215,9 @@ func (codexPolicy) OmittableEntries(document *configdecode.TransferDocument) [][
 // matches the baseline, or absenceTarget when both hold none, so a switch can
 // name its old target. ok is false when the launch config no longer holds what
 // the baseline records, or the held value is no name a question may print, so
-// the old target cannot be named.
+// the old target cannot be named. The caller refuses a nil context first.
 func codexPreviousTarget(ctx *PolicyContext, keyPath []string, absenceTarget string) (string, bool) {
-	if ctx == nil || ctx.Baseline == nil || ctx.Current == nil {
+	if ctx.Baseline == nil || ctx.Current == nil {
 		return "", false
 	}
 	held := lookupMember(ctx.Current, keyPath...)

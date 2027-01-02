@@ -320,16 +320,16 @@ func groupCodexSecurityParts(parts []settingPart) []settingPart {
 // model id names the provider that serves it, so neither saves alone.
 func groupCodexModelSwitchParts(parts []settingPart, baseline EffectFingerprint) []settingPart {
 	switched := -1 // gomutants:disable INTEGER_DECREMENT,INTEGER_INCREMENT reason="any negative index means there is no switch part yet"
+	var switchedPart settingPart
 	for index, part := range parts {
 		if len(part.paths) == 1 && slices.Equal(part.paths[0], []string{keyCodexModelProvider}) {
 			// gomutants:disable-next-line INTEGER_DECREMENT,INTEGER_INCREMENT reason="an earlier index is the same part; the later one is the one the group sees"
-			switched = index
+			switched, switchedPart = index, part
 		}
 	}
-	if switched < 0 || !codexPartChanged(parts[switched], baseline) {
+	if switched < 0 || !codexPartChanged(switchedPart, baseline) {
 		return parts
 	}
-	switchedPart := parts[switched]
 	consumed := map[int]bool{}
 	for index, candidate := range parts {
 		if index == switched || !codexModelUsingProvider(candidate) || !codexPartChanged(candidate, baseline) {
@@ -338,7 +338,6 @@ func groupCodexModelSwitchParts(parts []settingPart, baseline EffectFingerprint)
 		mergeSettingPart(&switchedPart, candidate)
 		consumed[index] = true
 	}
-	switchedPart.savedTogether = true
 	return groupNewProviderParts(parts, switched, switchedPart, consumed)
 }
 

@@ -200,9 +200,9 @@ func codexConsentContext(t *testing.T, baseline, candidate, current string) *Pol
 // TestCodexModelProviderConsentAsksAboutASwitch pins that the model_provider
 // row asks about a switch the launch config still serves, that the old target
 // is the launch config's value while the baseline records it and `openai` when
-// neither holds one, that a target the launch config dropped or whose old
-// target the launch config lost asks nothing, and that the model row asks only
-// about a new provider.
+// neither holds one, that a target the launch config dropped, whose old target
+// the launch config lost, or whose entry moved on asks nothing, and that the
+// model row asks only about a new provider.
 func TestCodexModelProviderConsentAsksAboutASwitch(t *testing.T) {
 	t.Parallel()
 	for name, test := range map[string]struct {
@@ -226,6 +226,13 @@ func TestCodexModelProviderConsentAsksAboutASwitch(t *testing.T) {
 			current:   codexProviderSwitchBaseline,
 			want:      Consent{Kind: ConsentModelMove, Provider: "dove", Integration: "corp"},
 			wantOK:    true,
+		},
+		"switch to a target whose entry moved on": {
+			candidate: strings.Replace(
+				codexProviderSwitchCandidate("dove"),
+				`base_url = "https://dove.example/v1"`,
+				`base_url = "https://moved.example/v1"`, 1),
+			current: codexProviderSwitchBaseline,
 		},
 		"switch to a new provider": {
 			candidate: codexProviderSwitchCandidate("fresh") +
@@ -308,6 +315,47 @@ func TestCodexModelProviderConsentAsksAboutASwitch(t *testing.T) {
 
 			require.Equal(t, test.wantOK, ok, "consent: %+v", consent)
 			require.Equal(t, test.want, consent)
+		})
+	}
+}
+
+// TestCodexPreviousTargetNamesOnlyAStringTheBaselineRecords pins that the old
+// target is named only from a launch config string the baseline records: a
+// context missing the baseline or the launch config names none, and a held
+// value that is no string is no name even when it prints and matches.
+func TestCodexPreviousTargetNamesOnlyAStringTheBaselineRecords(t *testing.T) {
+	t.Parallel()
+	for name, test := range map[string]struct {
+		ctx        *PolicyContext
+		wantTarget string
+		wantOK     bool
+	}{
+		"a string the baseline records": {
+			ctx: &PolicyContext{
+				Baseline: codexConsentBaseline(t, `model_provider = "corp"`),
+				Current:  codexConsentDocument(t, `model_provider = "corp"`),
+			},
+			wantTarget: "corp",
+			wantOK:     true,
+		},
+		"no baseline": {
+			ctx: &PolicyContext{Current: codexConsentDocument(t, `model = "gpt-5"`)},
+		},
+		"no launch config": {
+			ctx: &PolicyContext{Baseline: codexConsentBaseline(t, `model = "gpt-5"`)},
+		},
+		"a held value that is no string": {
+			ctx: &PolicyContext{
+				Baseline: codexConsentBaseline(t, "model_provider = 5"),
+				Current:  codexConsentDocument(t, "model_provider = 5"),
+			},
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			target, ok := codexPreviousTarget(test.ctx, []string{"model_provider"}, "openai")
+			require.Equal(t, test.wantOK, ok, "target: %q", target)
+			require.Equal(t, test.wantTarget, target)
 		})
 	}
 }
@@ -2380,13 +2428,14 @@ func TestCodexNamesTheApprovalEffectOnlyForApprovalPolicy(t *testing.T) {
 
 func TestCodexModelProviderConsentNeedsADocumentAndAServedTarget(t *testing.T) {
 	t.Parallel()
-	unknownTarget, err := configdecode.ParseTransfer(
-		configdecode.FormatTOML, []byte(`model_provider = "ghost"`), readback.MaxHashedBytes)
-	require.NoError(t, err)
 	for name, ctx := range map[string]*PolicyContext{
-		"no context":                 nil,
-		"no document":                {},
-		"a target without its entry": {Document: unknownTarget},
+		"no context":  nil,
+		"no document": {},
+		// A complete context: the missing entry is the only refusal left, so
+		// removing it would offer the provider consent this test refuses.
+		"a target without its entry": codexConsentContext(
+			t, `model = "gpt-5"`, `model_provider = "ghost"`, `model = "gpt-5"`,
+		),
 	} {
 		_, asked := codexModelProviderConsent(opencode2Policy{}, []string{"model_provider"}, nil, ctx)
 		require.False(t, asked, name)

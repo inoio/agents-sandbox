@@ -215,6 +215,54 @@ func TestWriteBackPartsGroupCodexModelSwitchWithTheChangedModels(t *testing.T) {
 	require.False(t, switched.savedTogether, "no model changed, so nothing joins the part")
 }
 
+// TestWriteBackPartsGroupCodexModelSwitchWithTheSwitchPartFirst pins that the
+// grouping merges the changed models even when the switch part is the first
+// part the merge loop skips, and that a changed setting no model uses stays
+// its own part.
+func TestWriteBackPartsGroupCodexModelSwitchWithTheSwitchPartFirst(t *testing.T) {
+	t.Parallel()
+	policy, ok := WriteBackPolicyFor(codexPolicyName)
+	require.True(t, ok)
+	const baseline = `{"model":"gpt-5","model_provider":"corp",` +
+		`"model_providers":{"corp":{"base_url":"https://llm.corp.example/v1"}}}`
+	baselineFingerprint, err := FingerprintEffect(policy, parsedEffect(t, baseline))
+	require.NoError(t, err)
+
+	candidate := parsedEffect(t, `{"model_provider":"ollama","model":"gpt-5.6",`+
+		`"model_reasoning_effort":"high",`+
+		`"model_providers":{"corp":{"base_url":"https://llm.corp.example/v1"}}}`)
+
+	grouped := writeBackParts(policy, candidate, baselineFingerprint, nil)
+
+	require.Equal(t,
+		[]string{"model_provider+model", "model_reasoning_effort", "model_providers.corp"},
+		partNames(grouped))
+	switched := codexModelSwitchPart(grouped)
+	require.NotNil(t, switched)
+	require.True(t, switched.savedTogether)
+}
+
+// TestGroupCodexModelSwitchPartsSkipsAMultiPathPart pins that a part already
+// holding more than one path is not a switch part, so the grouping leaves it
+// alone.
+func TestGroupCodexModelSwitchPartsSkipsAMultiPathPart(t *testing.T) {
+	t.Parallel()
+	document := parsedEffect(t, `{"model_provider":"ollama","model":"gpt-5"}`)
+	parts := []settingPart{
+		{
+			paths: [][]string{{"model_provider"}, {"model"}},
+			nodes: []*configdecode.TransferValue{
+				lookupMember(document, "model_provider"), lookupMember(document, "model"),
+			},
+		},
+	}
+
+	grouped := groupCodexModelSwitchParts(parts, EffectFingerprint{})
+
+	require.Equal(t, []string{"model_provider+model"}, partNames(grouped))
+	require.False(t, grouped[0].savedTogether, "a part that already holds two paths is not a switch part")
+}
+
 func TestOfferedPartPathsAndSelectionMatchAJointPartByChangedOrFullPaths(t *testing.T) {
 	t.Parallel()
 	part := settingPart{paths: [][]string{{"a"}, {"b"}}}
