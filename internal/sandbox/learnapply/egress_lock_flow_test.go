@@ -41,6 +41,7 @@ func TestApplyWritesTheLockWithoutTheHostsTheUserLeftOut(t *testing.T) {
 	require.ElementsMatch(t, []string{"old.example", "login.example", "used.example"}, wroteSharedEgressAllow(t, cp))
 	require.NotContains(t, readFile(t, path), "telemetry.example")
 	require.Contains(t, lockPrompt, "  2. telemetry.example")
+	require.Contains(t, lockPrompt, "Only these destinations stay reachable")
 	require.Contains(t, strings.Join(*prompts, "\n"), egressExceptionsPrompt)
 }
 

@@ -209,6 +209,10 @@ changed (no configured entry differs)`) name it. A proxy from `network.proxy` is
 marker, or entries never recorded, lists as before; a VM state without the marker keeps working: nothing reads the
 marker's default.
 
+A recording-only recreate is suppressed while the learn owner lock is held and at least one client is attached. A
+concurrent shell attach then neither reports the recording as ended nor proposes a recording-only rebuild. Other
+recreate triggers and network-entry differences remain visible.
+
 ## Live env and extra-mount modification (#1109)
 
 `PlanReconfig` assigns env and extra host bind mounts to live tiers only when no recreate trigger is present:

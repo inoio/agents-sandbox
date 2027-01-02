@@ -1,6 +1,6 @@
 ---
-description: 'Contract for the launcher-set keys in an agent''s own state file: the `StateDefaulter` capability and its fill-missing merge, claude-code''s workspace trust, the `ANTHROPIC_API_KEY` placeholder approval, and its launcher-owned `mcpServers` table with its recorded base.'
-read_if: 'Changing `agent.StateDefaulter`/`StateDefault`/`agent.IfAbsent`/`agent.LauncherTable`, `reprovision.stateDefaultsFor`/`loadLauncherTable`/`mergeStateDefault`/`setKeys`/`setOwnedEntries`/`applyStateDefaults`/`recordOwnedBase`, claude-code''s workspace-trust or `customApiKeyResponses` pre-approval or `claude/mcp.json`; or diagnosing an agent''s question the launcher pre-answered (or one that came back), a lost or re-added MCP server, or a mirrored `claude/mcp.json`.'
+description: 'Contract for the launcher-set keys in an agent''s own state file: the `StateDefaulter` capability and its fill-missing merge, claude-code''s onboarding and install state, workspace trust, the `ANTHROPIC_API_KEY` placeholder approval, and its launcher-owned `mcpServers` table with its recorded base.'
+read_if: 'Changing `agent.StateDefaulter`/`StateDefault`/`agent.IfAbsent`/`agent.LauncherTable`, `reprovision.stateDefaultsFor`/`loadLauncherTable`/`mergeStateDefault`/`setKeys`/`setOwnedEntries`/`applyStateDefaults`/`recordOwnedBase`, claude-code''s `hasCompletedOnboarding` pre-answer, workspace-trust or `customApiKeyResponses` pre-approval or `claude/mcp.json`; or diagnosing an agent''s question the launcher pre-answered (or one that came back), a lost or re-added MCP server, or a mirrored `claude/mcp.json`.'
 ---
 
 # Agent state defaults
@@ -35,6 +35,12 @@ agent, `reprovision.stateDefaultsFor` resolves them to their VM paths, and
 - **claude-code's `~/.claude.json` defaults.** `projects["/workspace"].hasTrustDialogAccepted: true` pre-answers the
   folder-trust question for the directory the user chose on the host, and the VM is the isolation boundary (#780). Its
   launcher-owned table is `mcpServers` from `claude/mcp.json` in the launcher config scopes.
+  `hasCompletedOnboarding: true` marks claude-code's own setup done (claude-code records the same key when its setup
+  completes; verified in a real VM on 2.1.358), so a fresh sandbox home does not re-run its text-style and security
+  setup — the state-file key answers it where the launcher's state need not, because the file is a login store
+  (never copied from the host) and only synthesized keys reach it.
+  Claude-code's own installation diagnostics are answered in the runner image's environment instead, so the launcher
+  records no install-method state key here (see [claude-code](../agents/claude-code.md)).
   `customApiKeyResponses.approved` gains the `${ANTHROPIC_API_KEY}` placeholder, declared as a whole value
   (`agent.IfAbsent`, #1773): claude-code asks once whether to use an API key from its environment and remembers the
   answer by the key's last 20 characters — the placeholder is 20 characters and the only value `ANTHROPIC_API_KEY`
@@ -42,3 +48,8 @@ agent, `reprovision.stateDefaultsFor` resolves them to their VM paths, and
   it, so the approval needs no condition. While the file holds any `customApiKeyResponses` — a stored rejection, an
   approval of another key, an empty table — nothing is added: the answer, a stored "No" included, stays byte-for-byte,
   and only a state file without the object gains the pre-approval.
+  Claude-code's own one-time offer to make auto mode the default permission mode still asks on a fresh home volume
+  (2.1.285 shows it also when the user settings default to another mode, so an imported `acceptEdits` does not):
+  neither of the state keys the launcher could declare suppresses it (`hasSeenAutoDefaultNotice`,
+  `hasResetAutoModeOptInForDefaultOffer` offered anyway, verified in a real VM), so the launcher does not try; the
+  offer appears once per home volume and claude-code records its own answer.

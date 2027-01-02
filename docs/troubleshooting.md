@@ -328,6 +328,16 @@ git remote add origin https://example.com/repo.git
 
 If you need a tool that isn't in the base image (e.g., `go`, `rustc`, `python3`), add it to your project's custom Dockerfile, see [Runner Image]({% link runner-image.md %}) documentation.
 
+## Claude Code warns about its installation inside the sandbox
+
+claude-code only: agents-sandbox sets `DISABLE_INSTALLATION_CHECKS=1` in the runner image's environment, claude-code's
+switch (claude-code 2.1.358 verified) to skip its own installation checks, so `/status` and `claude doctor` report no
+install problems for the pinned build; see
+[Claude Code's own setup and install state]({% link configuration/agent.md %}#claude-codes-own-setup-and-install-state).
+Never run `claude install` or `claude update` inside the sandbox: both download or move a Claude Code the launcher did
+not pin. This is verified with claude-code 2.1.358 only; other versions may still print install
+warnings.
+
 ## Opencode plugins do not load in the sandbox
 
 opencode2 only: a local plugin or custom tool that imports an npm package works on your machine but not

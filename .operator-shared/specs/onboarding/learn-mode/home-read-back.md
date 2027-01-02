@@ -239,9 +239,10 @@ seed) follow symlinks, as a user's dotfiles legitimately may be.
 ## Baseline manifest
 
 Change detection rests on a manifest of the agent config dirs and the known credential paths — **path, size, mtime,
-and content hash** for files under a small size cap — taken when the learning session starts. It is recorded with the
-session (paths and a digest, never a value), so `config learn` compares the same baseline the session began with. It
-is not a scan of the home volume.
+and content hash** for files under a small size cap — taken when the learning session starts. Hashed files compare by
+content digest, so a size or mtime change alone is not a change; files over the cap are opaque and compare by size and
+mtime. The manifest is recorded with the session (paths and a digest, never a value), so `config learn` compares the
+same baseline the session began with. It is not a scan of the home volume.
 
 UC2's file-attributed detection will need a baseline from an ordinary run too, refreshed at the end of every run once
 that detection lands. A manifest must expect large, frequently-changing files inside a config

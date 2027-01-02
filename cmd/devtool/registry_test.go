@@ -103,6 +103,7 @@ Subcommands:
   classify-changes          Classify a changed-file list into code, exec, and harness flags.
   cleanup-merged-branches   Prune merged branches and their worktrees, then report what is left.
   ci-guards                 Validate the CI path classification and workflow invariants.
+  update-prs                Update open pull request branches from their bases, bottom-up through a stack.
 
 Exit status: 0 on success (each command documents its other clean or domain
 exit codes); 2 on a usage error; git and gh failures propagate their stderr and

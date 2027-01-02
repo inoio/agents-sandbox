@@ -640,7 +640,10 @@ against pi 1.12.0 (pi 1.12.0's own published schema and sources), file by file f
   headers), with the endpoint rules the [provider endpoints](#provider-endpoints) section describes for localhost and
   host-gateway routes, and the fields pi composes or routes around (`compat`, `oauth`, image model overrides, sampling
   tables, per-model `baseUrl`, `cost.tiers`) left out with their reason. An `apiKey` or credential header travels as a
-  secret like any other provider key.
+  secret like any other provider key. A provider pi builds in keeps pi's own endpoint: a `baseUrl` that repeats pi
+  1.12.0's own default URL for that id (`https://openrouter.ai/api/v1` for `openrouter`, a trailing slash apart)
+  moves nothing, so the entry imports and its key decides like any other, while any other `baseUrl` on a built-in id
+  refuses with the reason that the endpoint moved off the one pi reaches.
 - The MCP file reviews remote HTTP servers with a plain `url` (`type` `http` or `streamable-http`), their `enabled`,
   `exposure`, `toolExposure`, `description`, `timeout` and `protocol` fields, and their headers; stdio servers are left
   out with the reason `runs a program`, and so are `oauth.clientSecret`, `auth.provider`, and pi's own auth metadata. A
@@ -960,7 +963,11 @@ so every clone of it shares the same settings. It proposes:
   destinations the session used and the login hosts kept for the agent — and offers **Apply (accept all, default)**,
   **Modify (accept with exceptions, by number)** and **Skip**: Modify reads the numbers of the hosts to leave out, such
   as a telemetry host, so they stay out of the written list without editing the config afterwards. The entries you
-  already allow and the denied destinations are listed apart; the review names no other explanation. A hostname entry
+  already allow and the denied destinations are listed apart. A short note under the list says only these destinations
+  will be reachable, and that several providers can be learned by using them in one learn session. To learn another
+  provider later, run a learn session with `--network public` (for example `agents-sandbox run --network public
+  --learn`): the flag replaces the lock's `profile: none` for that run, so the provider is reachable, unless your `network.egress-deny` blocks it, and the
+  proposal adds its destinations to the lock. A hostname entry
   works on plain HTTP, and on HTTPS connections the sandbox
   decrypts and re-encrypts to verify the host name, so the lock also sets the agent's `intercept-tls: on` unless it
   is already on or `disable-strict` is set. When the agent is signed in (claude-code, codex, opencode2, pi, kimi-code,

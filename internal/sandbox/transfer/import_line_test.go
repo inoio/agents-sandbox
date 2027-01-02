@@ -666,9 +666,112 @@ func TestLineTextsHideARemovedMembersCredential(t *testing.T) {
 	member := WalkedMember{
 		Copied: true, Result: TransferResult{removedCredentials: []locatedCredential{{value: "plainvalue42"}}},
 	}
-	texts := newLineTexts(nil, nil, UnitWalk{Members: []WalkedMember{member}})
+	texts := newLineTexts(nil, nil, UnitWalk{Members: []WalkedMember{member}}, nil)
 
 	require.True(t, texts.hides("see plainvalue42"))
+}
+
+// TestLineTextsKeepAProviderNameItsLeftOutCredentialShows pins the same rule
+// for a left-out provider entry: its credential literal the contract calls a
+// name (it leaves no residue) stays out of the hiding lists.
+func TestLineTextsKeepAProviderNameItsLeftOutCredentialShows(t *testing.T) {
+	t.Parallel()
+	//exhaustruct:ignore // only the removed credential matters
+	member := WalkedMember{
+		Copied: true, Result: TransferResult{removedCredentials: []locatedCredential{
+			{path: []string{"providers", "ollama", "apiKey"}, value: "ollama", provider: "ollama"},
+		}},
+	}
+	texts := newLineTexts(nil, nil, UnitWalk{Members: []WalkedMember{member}}, piTransferPolicy())
+
+	require.False(t, texts.hides("ollama"))
+}
+
+// piProviderSetting is one setting of the member named name of pi's provider
+// entry document, for the line-text fixtures below.
+func piProviderSetting(document *configdecode.TransferDocument, name string) unitSetting {
+	return unitSetting{
+		file: piModelsPath, document: document,
+		part: settingPart{
+			paths: [][]string{{"providers", "ollama", name}},
+			nodes: []*configdecode.TransferValue{
+				lookupChild(lookupMember(document, "providers", "ollama"), name),
+			},
+		},
+	}
+}
+
+// TestLineTextsKeepAProviderNameCredentialShowable pins the hiding lists' rule
+// for a pi provider whose apiKey literal is its own name, the canonical Ollama
+// dummy the gateway route keeps in plain text: the value stays out of the
+// hiding lists, so the entry's paths and the name and selector values that
+// spell it print it.
+func TestLineTextsKeepAProviderNameCredentialShowable(t *testing.T) {
+	t.Parallel()
+	document, err := configdecode.ParseTransfer(configdecode.FormatJSON, []byte(
+		`{"providers":{"ollama":{"name":"ollama","apiKey":"ollama"}}}`), 1<<20)
+	require.NoError(t, err)
+
+	texts := newLineTexts(
+		[]unitSetting{
+			piProviderSetting(document, "name"), piProviderSetting(document, "apiKey"),
+		}, nil, UnitWalk{}, piTransferPolicy())
+
+	require.False(t, texts.hides("ollama"))
+}
+
+// TestLineTextsHideTheCredentialLiteralsBesideAProviderName pins the boundary
+// of the exemption: only the literal equal to its provider's id leaves the
+// lists. A value the walk stored, and a literal the same spelling that another
+// provider entry holds, keep the hidden form.
+func TestLineTextsHideTheCredentialLiteralsBesideAProviderName(t *testing.T) {
+	t.Parallel()
+	document, err := configdecode.ParseTransfer(configdecode.FormatJSON, []byte(
+		`{"providers":{"ollama":{"name":"ollama","apiKey":"ollama"},`+
+			`"corp":{"baseUrl":"http://host.microsandbox.internal:11434/v1","apiKey":"ollama"}}}`), 1<<20)
+	require.NoError(t, err)
+	corpKey := unitSetting{
+		file: piModelsPath, document: document,
+		part: settingPart{
+			paths: [][]string{{"providers", "corp", "apiKey"}},
+			nodes: []*configdecode.TransferValue{
+				lookupChild(lookupMember(document, "providers", "corp"), "apiKey"),
+			},
+		},
+	}
+	settings := []unitSetting{
+		piProviderSetting(document, "name"), piProviderSetting(document, "apiKey"),
+	}
+
+	t.Run("a stored value the spelling also becomes", func(t *testing.T) {
+		t.Parallel()
+		//exhaustruct:ignore // only the stored value matters
+		stored := WalkedMember{Copied: true, Result: TransferResult{storedValues: []string{"ollama"}}}
+		texts := newLineTexts(settings, nil, UnitWalk{Members: []WalkedMember{stored}}, piTransferPolicy())
+
+		require.True(t, texts.hides("ollama"), "a stored literal keeps hiding")
+		require.False(t, texts.showableName([]string{"providers", "ollama"}))
+	})
+
+	t.Run("a literal another provider entry holds", func(t *testing.T) {
+		t.Parallel()
+		texts := newLineTexts(
+			[]unitSetting{piProviderSetting(document, "name"), piProviderSetting(document, "apiKey"), corpKey},
+			nil, UnitWalk{}, piTransferPolicy())
+
+		require.True(t, texts.hides("ollama"),
+			"the exemption is per occurrence, so a wider literal keeps the name hidden")
+	})
+}
+
+// TestIsProviderNameCredentialKeepsAnEmptyValueWithNoProvider pins the
+// exemption's guard: a possible credential outside any provider entry with an
+// empty value names no provider's name, so the exemption never drops it.
+func TestIsProviderNameCredentialKeepsAnEmptyValueWithNoProvider(t *testing.T) {
+	t.Parallel()
+	//exhaustruct:ignore // only the path and the empty value matter
+	credential := locatedCredential{path: []string{"model"}}
+	require.False(t, isProviderNameCredential(piTransferPolicy(), credential))
 }
 
 func TestLineTextsKeepEveryLocatedCredentialPastAShortOne(t *testing.T) {

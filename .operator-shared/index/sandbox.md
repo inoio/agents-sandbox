@@ -182,7 +182,7 @@ read_if: 'Working in internal/sandbox (VM lifecycle, image building, docker/msb 
 
 ### `reconfig/` — Reconfiguration planning
 
-- `plan.go`, `prompts.go` — plans and resolves a project VM's reconfiguration (fingerprint diff → recreate vs restart) and its prompt; a network recreate of a VM whose state marks it as learn-mode recording and whose recorded entries match this run's wants is announced as the recording end with one line (`Plan.RecordingEnded`, `specs/vm/reconfig-decision.md`)
+- `plan.go`, `prompts.go` — plans and resolves a project VM's reconfiguration (fingerprint diff → recreate vs restart) and its prompt; a network recreate of a VM marked as learn-mode recording whose recorded entries match this run's wants is announced as the recording end with one line unless the learn owner and a client remain active (`Plan.RecordingEnded`, `specs/vm/reconfig-decision.md`)
 
 ### `reprovision/` — Reconfig and reprovision planning
 
