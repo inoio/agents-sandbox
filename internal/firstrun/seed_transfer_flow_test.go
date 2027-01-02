@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"syscall"
 	"testing"
@@ -2476,6 +2477,19 @@ func TestSeedLeavesAPiLocalEndpointPartOut(t *testing.T) {
 		"providers.ollama-host.api", "providers.ollama-host.models", "providers.ollama-host.name",
 	} {
 		require.Contains(t, result.LeftOutSettings, leftOut, result.LeftOutSettings)
+	}
+	// The import names what it left out: each part carries the refusal that
+	// held it, so the pi composition reason stands beside the loopback one.
+	for _, want := range []struct{ item, reason string }{
+		{"providers.ollama-host.baseUrl", "the URL points at the sandbox VM pi runs in"},
+		{"providers.ollama-host.apiKey", "there is no endpoint to send it to"},
+		{"providers.ollama-host.api", "pi composes the entry's chat models from an api and an endpoint"},
+		{"providers.ollama-host.models", "pi composes the entry's chat models from an api and an endpoint"},
+		{"providers.ollama-host.name", "pi composes the entry's chat models from an api and an endpoint"},
+	} {
+		require.True(t, slices.ContainsFunc(result.NotImported, func(item NotImported) bool {
+			return item.Item == want.item && strings.Contains(item.Reason, want.reason)
+		}), "%s beside %s in %v", want.item, want.reason, result.NotImported)
 	}
 	managed, ok := managedPi(slugDir, "models.json")
 	require.True(t, ok)
