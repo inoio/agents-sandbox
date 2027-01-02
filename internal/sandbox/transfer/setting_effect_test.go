@@ -512,6 +512,14 @@ func TestOpencode2RefusedRuleShapesKeepNeutralEffects(t *testing.T) {
 			),
 			undecided,
 		},
+		"a rule whose effect is a reference": {
+			v2RuleNode(
+				configdecode.TransferMember{Key: keyAction, Value: wordNode("shell")},
+				configdecode.TransferMember{Key: keyResource, Value: wordNode("*")},
+				configdecode.TransferMember{Key: keyEffect, Value: wordNode("${X}")},
+			),
+			undecided,
+		},
 		"an empty rule list": {
 			&configdecode.TransferValue{Kind: configdecode.TransferArray},
 			harmless,

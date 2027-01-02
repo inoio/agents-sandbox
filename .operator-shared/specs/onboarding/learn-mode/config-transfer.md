@@ -525,8 +525,8 @@ nothing whatever the import says: the policy leaves them outside like the other
 `artifact_publish` and `handoff` are granted only by an `allow` rule naming the action
 (`explicitActions` in `packages/core/src/permission/policy.ts`), so opencode2's blanket default never grants them. The
 import states that instead of what opencode2 allows by default: a rule naming one of them carries a default that says
-the action is granted only when an allow rule names it, and a rule list naming actions of both kinds names both
-facts.
+the action is granted only when an allow rule names it, a rule list naming actions of both kinds names both facts,
+and a wildcard `*` rule's line states the same.
 
 v2.7.0's top-level `automations` boolean defaults to true and runs prompts, shell commands or code
 on timers or MCP events (`packages/schema/src/config.ts`, `packages/core/src/automation.ts`). The
