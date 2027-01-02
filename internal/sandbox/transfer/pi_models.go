@@ -48,9 +48,11 @@ var piChatApis = []string{
 // sorted by id: a built-in id whose models.json baseUrl points elsewhere is a
 // reroute, and its entry refuses with or without a key. The built-in ids
 // without an entry (amazon-bedrock, azure, cloudflare-ai-gateway,
-// cloudflare-workers-ai, google-vertex, opencode, opencode-go, openrouter,
-// radius, typesafe) resolve their endpoint per model, account, or login, so
-// the transfer cannot name the host a reroute would move away from.
+// cloudflare-workers-ai, google-vertex, opencode, opencode-go, radius,
+// typesafe) resolve their endpoint per model, account, or login, so the
+// transfer cannot name the host a reroute would move away from. openrouter
+// resolves its chat endpoints per API beside the one provider default URL its
+// pi 1.12.0 bundle spells, which piBuiltinAPIURLs pins instead.
 var piBuiltinAPIHosts = []piBuiltinAPIHost{
 	{"ant-ling", "api.ant-ling.com"},
 	{"anthropic", "api.anthropic.com"},
@@ -92,6 +94,35 @@ var piBuiltinAPIHosts = []piBuiltinAPIHost{
 type piBuiltinAPIHost struct {
 	id   string
 	host string
+}
+
+// piBuiltinAPIURLs pins the default baseUrl of the built-in pi-ai 1.12.0
+// providers whose bundle creates the provider on one static endpoint while its
+// models resolve per API or login: pi 1.12.0 (package of the release, its
+// pi-ai openrouterProvider's createProvider) spells openrouter on
+// OPENROUTER_BASE_URL with an envApiKeyAuth of OPENROUTER_API_KEY. The other
+// built-in ids without an entry spell no provider default, so their models'
+// per-API baseUrls are no pin: a baseUrl equal to the pinned one, one trailing
+// slash apart, is what pi 1.12.0 reaches itself, and an entry holding it moves
+// the endpoint nowhere.
+var piBuiltinAPIURLs = []piBuiltinAPIURL{
+	{"openrouter", "https://openrouter.ai/api/v1"},
+}
+
+// piBuiltinAPIURL is one built-in provider default URL of the pin.
+type piBuiltinAPIURL struct {
+	id  string
+	url string
+}
+
+// piBuiltinAPIURLOf is the built-in default URL of id when pi 1.12.0 pins one.
+func piBuiltinAPIURLOf(id string) (string, bool) {
+	index := slices.IndexFunc(piBuiltinAPIURLs, func(url piBuiltinAPIURL) bool { return url.id == id })
+	if index < 0 {
+		// gomutants:disable-next-line RETURN_ZERO reason="an unpinned built-in id names no default URL, which callers refuse"
+		return "", false
+	}
+	return piBuiltinAPIURLs[index].url, true
 }
 
 // piProviderIDPattern is the provider id pi's own provider entries spell: a
@@ -144,6 +175,15 @@ func piBuiltinAPIHostOf(id string) (string, bool) {
 		return "", false
 	}
 	return piBuiltinAPIHosts[index].host, true
+}
+
+// piBuiltinDefaultURL reports whether raw spells id's own default endpoint as
+// pi 1.12.0 spells it, one trailing slash apart, so the copy moves the
+// endpoint nowhere.
+func piBuiltinDefaultURL(id, raw string) bool {
+	defaultURL, pinned := piBuiltinAPIURLOf(id)
+	return pinned &&
+		strings.TrimSuffix(raw, "/") == strings.TrimSuffix(defaultURL, "/")
 }
 
 // piBaseURLEndpoint parses raw as a pi provider endpoint. It refuses a URL
@@ -380,9 +420,11 @@ func piChatAPIRow(node *configdecode.TransferValue) Decision {
 
 // piBaseURLDecision judges a provider's baseUrl: an endpoint URL the grammar
 // admits, of a reviewed shape, and â on a built-in id â on the host pi's own
-// release says the provider reaches by default. A reroute off that host
-// refuses whatever a key beside it holds, so the built-in models never reach
-// an endpoint the rules did not review.
+// release says the provider reaches by default, or on pi 1.12.0's own default
+// URL of a built-in id whose models resolve beside it per API
+// (piBuiltinDefaultURL). A reroute off either refuses whatever a key beside it
+// holds, so the built-in models never reach an endpoint the rules did not
+// review.
 func piBaseURLDecision(keyPath []string, node *configdecode.TransferValue, _ *PolicyContext) Decision {
 	if node.Kind != configdecode.TransferString || holdsReference(node.Scalar) {
 		return refuseNonString(node)
@@ -408,7 +450,8 @@ func piBaseURLDecision(keyPath []string, node *configdecode.TransferValue, _ *Po
 		if pinned && !strings.EqualFold(endpoint.Hostname(), defaultHost) {
 			return refuseOutsideDomain(piReroutedBuiltin)
 		}
-		if !pinned && slices.Contains(piBuiltinProviders, keyPath[1]) {
+		if !pinned && slices.Contains(piBuiltinProviders, keyPath[1]) &&
+			!piBuiltinDefaultURL(keyPath[1], node.Scalar) {
 			return refuseOutsideDomain(piUnpinnedBuiltin)
 		}
 	}
@@ -417,8 +460,9 @@ func piBaseURLDecision(keyPath []string, node *configdecode.TransferValue, _ *Po
 
 // piBaseURLEffect states what a provider's endpoint does for the user who
 // takes it over: a remote endpoint pi did not review asks at every import and
-// names the host, a host-gateway endpoint carries its network note, and a
-// same-host built-in endpoint is the one pi's own release reaches anyway.
+// names the host, a host-gateway endpoint carries its network note, a
+// same-host built-in endpoint or pi 1.12.0's own default URL of a built-in id
+// is the one pi's own release reaches anyway.
 func piBaseURLEffect(
 	keyPath []string,
 	node *configdecode.TransferValue,
@@ -445,7 +489,7 @@ func piBaseURLEffect(
 	reviewedHost := true
 	if keyPath[0] == piUnitProviderKey {
 		reviewedHost = strings.EqualFold(strings.ToLower(endpoint.Hostname()),
-			strings.ToLower(builtinHostOf(keyPath[1])))
+			strings.ToLower(builtinHostOf(keyPath[1]))) || piBuiltinDefaultURL(keyPath[1], node.Scalar)
 	}
 	pathReviewed := piReviewedURLPath(endpoint.EscapedPath())
 	if reviewedHost && pathReviewed {
@@ -919,9 +963,14 @@ func piPortRefusal(
 // login pi stores or its environment credential would follow it, and the base
 // URL row refuses the entry wherever it stands, so the import holds with the
 // latter's refusal either way. The key row names it too, so no secret is
-// stored for the moved host while the value's member is in the document.
+// stored for the moved host while the value's member is in the document. An
+// entry beside pi 1.12.0's own default URL (piBuiltinDefaultURL) moves no
+// endpoint, and the key row decides as it does beside a same-host URL.
 func piBuiltinRerouteKey(provider string, builtin bool, raw string) (Decision, bool) {
 	if !builtin {
+		return Decision{}, false
+	}
+	if piBuiltinDefaultURL(provider, raw) {
 		return Decision{}, false
 	}
 	pinned, _ := piBuiltinAPIHostOf(provider)

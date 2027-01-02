@@ -3251,6 +3251,12 @@ const (
 	piStrictModelsBase   = `{"providers":{"acme":{"name":"Acme","baseUrl":"https://llm.example.net/v1",` +
 		`"apiKey":"sk-acme-key"}}}`
 	piStrictMCPBase = `{"mcpServers":{"docs":{"type":"http","url":"https://mcp.example.net/mcp","enabled":false}}}`
+	// piOllamaHostGatewayUnitDocument is the canonical Ollama example on the
+	// host-gateway route, whose apiKey literal pi's docs write as the provider's
+	// own name.
+	piOllamaHostGatewayUnitDocument = `{"providers":{"ollama":{"name":"ollama",` +
+		`"baseUrl":"http://host.microsandbox.internal:11434/v1","api":"openai-completions",` +
+		`"apiKey":"ollama","models":[{"id":"qwen2.5-coder:7b"}]}}}`
 )
 
 // piStrictFacts builds the facts of a pi session whose home holds each member
@@ -3384,4 +3390,31 @@ func TestStrictPiWriteBackSavesABooleanBesideAProviderAuthHeader(t *testing.T) {
 	saved, err := configdecode.Decode(configdecode.FormatJSON, []byte(piManagedContent(t, findings)))
 	require.NoError(t, err)
 	require.Equal(t, true, saved["quietStartup"])
+}
+
+// A provider entry whose apiKey literal is the provider's own name — the
+// canonical Ollama dummy pi's docs write on the host-gateway route — leaves the
+// plain-text name standing in the copy, so the session's selectors that name it
+// are offered and saved instead of the unshowable-value warning.
+func TestStrictPiWriteBackSavesASelectorAProviderNameCredentialNames(t *testing.T) {
+	facts, ui := piStrictFacts(t,
+		map[string]string{piSettingsRel: piStrictSettingsBase, piModelsRel: piOllamaHostGatewayUnitDocument},
+		map[string]string{
+			piSettingsRel: `{"radiusIntroShown":true,"quietStartup":true,` +
+				`"defaultProvider":"ollama","defaultModel":"qwen2.5-coder:7b"}`,
+			piModelsRel: piOllamaHostGatewayUnitDocument,
+		})
+	// The walkthrough's session changed settings.json alone: the Ollama entry
+	// the programs seeded, the read-back saw unchanged, so no provisioned member
+	// was written again behind the provider the selectors name.
+	facts.ReadBack.Changed = []string{piSettingsRel}
+	writePerSlugPiSettings(t, facts.Paths, piStrictSettingsBase)
+
+	findings := managedConfigFindings(t, facts)
+
+	require.Empty(t, ui.WarnCalls)
+	saved, err := configdecode.Decode(configdecode.FormatJSON, []byte(piManagedContent(t, findings)))
+	require.NoError(t, err)
+	require.Equal(t, "ollama", saved["defaultProvider"])
+	require.Equal(t, "qwen2.5-coder:7b", saved["defaultModel"])
 }
