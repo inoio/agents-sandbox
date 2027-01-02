@@ -1485,7 +1485,6 @@ func TestCIGuards(t *testing.T) {
 		f := newCIGuardsFixture(t)
 		for _, rel := range []string{
 			".github/workflows/msb.yml",
-			".github/workflows/msb-pr.yml",
 			".github/workflows/msb-suite.yml",
 		} {
 			if err := os.Remove(f.path(rel)); err != nil {
@@ -1493,6 +1492,15 @@ func TestCIGuards(t *testing.T) {
 			}
 		}
 		ciGuardsExpect(t, f.root, 0, "")
+	})
+
+	t.Run("missing msb-pr.yml is rejected", func(t *testing.T) {
+		t.Parallel()
+		f := newCIGuardsFixture(t)
+		if err := os.Remove(f.path(".github/workflows/msb-pr.yml")); err != nil {
+			t.Fatalf("remove msb-pr.yml: %v", err)
+		}
+		ciGuardsExpect(t, f.root, 1, "msb-pr.yml: on.pull_request declares no types")
 	})
 
 	t.Run("a failing git ls-files is reported", func(t *testing.T) {

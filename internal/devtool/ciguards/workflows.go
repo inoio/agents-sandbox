@@ -101,7 +101,7 @@ func (c *checker) checkPullRequestTypes() {
 	c.assertPullRequestTypes("ci.yml", ".github/workflows/ci.yml", true, true)
 	c.assertPullRequestTypes("mutation.yml", ".github/workflows/mutation.yml", false, true)
 	c.assertPullRequestTypes("codeql.yml", ".github/workflows/codeql.yml", false, true)
-	c.assertPullRequestTypes("msb-pr.yml", ".github/workflows/msb-pr.yml", false, false)
+	c.assertPullRequestTypes("msb-pr.yml", ".github/workflows/msb-pr.yml", false, true)
 }
 
 func (c *checker) assertPullRequestTypes(label, relative string, requireLabeled, required bool) {
