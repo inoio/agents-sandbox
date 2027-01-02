@@ -318,18 +318,8 @@ func reviewedFinding(
 	if len(excluded) == 0 {
 		return true
 	}
-	// A carve may write only over the state the reviewed plans were resolved
-	// from, so a change made while the dialog was open refuses like an Apply does.
-	current, refused, planErr := planWrites(*finding, opts, batch)
-	if refused == nil && planErr == nil {
-		refused = planChangedRefusal(*plans, current)
-	}
-	if refused == nil && planErr == nil {
-		*finding = withEgressExceptions(*finding, excluded)
-		*plans, refused, planErr = planWrites(*finding, opts, batch)
-	}
-	if refused != nil || planErr != nil {
-		stopped, _ := stopPlanning(*result, refused, planErr)
+	if refused, err := carveReviewedPlans(finding, plans, excluded, opts, batch); refused != nil || err != nil {
+		stopped, _ := stopPlanning(*result, refused, err)
 		*result = stopped
 		return false
 	}
@@ -603,6 +593,24 @@ func savedSecretsNote(written []plannedWrite) string {
 		return ""
 	}
 	return "Secret " + strings.Join(names, ", ") + " stays saved on the host; a retry reuses it."
+}
+
+// carveReviewedPlans takes the excluded hosts out of the finding and plans it
+// again. It writes only over the state the reviewed plans were resolved from, so
+// a change made while the dialog was open refuses like an Apply does.
+func carveReviewedPlans(
+	finding *analyser.Finding, plans *[]plannedWrite, excluded []string, opts ApplyOptions, batch applyBatch,
+) (*refusal, error) {
+	current, refused, err := planWrites(*finding, opts, batch)
+	if refused != nil || err != nil {
+		return refused, err
+	}
+	if refused = planChangedRefusal(*plans, current); refused != nil {
+		return refused, nil
+	}
+	*finding = withEgressExceptions(*finding, excluded)
+	*plans, refused, err = planWrites(*finding, opts, batch)
+	return refused, err
 }
 
 // planChangedNote reports an accepted finding whose plan changed while the

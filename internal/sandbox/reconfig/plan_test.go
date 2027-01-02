@@ -681,6 +681,11 @@ func TestPlanReconfigRecordingEnd(t *testing.T) {
 			if plan.Recreate != tc.wantRecreate {
 				t.Fatalf("plan.Recreate = %v, want %v (changes %+v)", plan.Recreate, tc.wantRecreate, plan.Changes)
 			}
+			// The rebuild applies every change, so none rides it as a live modify.
+			if plan.Recreate && (plan.ModifyEnv || plan.RestartDaemons) {
+				t.Errorf("plan = modify env %v, restart daemons %v, want neither beside a recreate",
+					plan.ModifyEnv, plan.RestartDaemons)
+			}
 			if plan.RecordingEnded != tc.wantRecordingEnded {
 				t.Errorf("plan.RecordingEnded = %v, want %v", plan.RecordingEnded, tc.wantRecordingEnded)
 			}
