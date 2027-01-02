@@ -92,6 +92,9 @@ type importSummaryUI interface {
 
 // chooseImportSettings shows the import summary and returns what the user
 // chose. A question that fails imports nothing.
+// notReviewedReason is the reason shown for a setting no policy row reviews.
+const notReviewedReason = "not reviewed"
+
 func chooseImportSettings(ui importSummaryUI, offer firstrun.SummaryOffer) firstrun.SummaryAnswer {
 	//exhaustruct:ignore // the zero answer imports everything recommended
 	nothing := firstrun.SummaryAnswer{ImportNothing: true}
@@ -346,7 +349,7 @@ func (s *importSummary) stillForced(index int, leftOut []int) bool {
 // summary said about it.
 func notSelected(setting transfer.ImportSetting) string {
 	unreviewed := ""
-	if len(setting.Consent) > 0 && !strings.Contains(setting.Reason, "not reviewed") {
+	if len(setting.Consent) > 0 && !strings.Contains(setting.Reason, notReviewedReason) {
 		unreviewed = "agents-sandbox has not reviewed it"
 	}
 	var details []string
@@ -536,7 +539,7 @@ func (s *importSummary) reason(index int, state settingState) string {
 	setting := s.review.Settings[index]
 	var parts []string
 	reason := setting.Reason
-	if len(setting.Consent) > 0 && !strings.Contains(reason, "not reviewed") {
+	if len(setting.Consent) > 0 && !strings.Contains(reason, notReviewedReason) {
 		reason = strings.TrimPrefix(reason+", not reviewed", ", ")
 	}
 	if reason != "" {
@@ -828,7 +831,7 @@ func (s *importSummary) repeatChoices(ui importSummaryUI) {
 		if setting.Effect == transfer.EffectLoosens || setting.Effect == transfer.EffectRunsProgram ||
 			len(setting.Consent) > 0 || setting.Warning != "" {
 			reason := s.reason(index, s.selection.State(index))
-			if reason == "not reviewed" {
+			if reason == notReviewedReason {
 				ui.Warnf("first-run setup: taking over %s", setting.Name)
 				continue
 			}

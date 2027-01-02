@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"os"
 	"strings"
 
 	"github.com/inoio/agents-sandbox/internal/configpaths"
@@ -362,7 +363,9 @@ func printSummary(ui termio.Logger, summary Summary, settingsDir string) {
 		summary.ServicesReached,
 		summary.KeysUsed,
 	)
-	ui.Infof("Settings are stored in %s", settingsDir)
+	if _, err := os.Stat(settingsDir); err == nil {
+		ui.Infof("Settings are stored in %s", settingsDir)
+	}
 	if len(summary.Denied) > 0 {
 		ui.Infof("Denied destinations (never auto-allowed): %s", strings.Join(summary.Denied, ", "))
 	}

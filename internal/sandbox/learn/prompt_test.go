@@ -564,12 +564,13 @@ func TestExitPromptInteractiveLaterSummarizesObservation(t *testing.T) {
 // TestPrintSummaryReportsDeniedDestinations pins the summary line, the line
 // naming where the settings live, and the separate denied note.
 func TestPrintSummaryReportsDeniedDestinations(t *testing.T) {
+	settingsDir := t.TempDir()
 	ui := &termiotest.Mock{}
 	printSummary(ui, Summary{
 		ServicesReached: 2,
 		KeysUsed:        1,
 		Denied:          []string{"blocked.example", "denied.example"},
-	}, "/home/u/.config/agents-sandbox/repo")
+	}, settingsDir)
 
 	if len(ui.InfoCalls) != 3 {
 		t.Fatalf("InfoCalls = %v, want the summary, the settings line, and the denied note", ui.InfoCalls)
@@ -577,7 +578,7 @@ func TestPrintSummaryReportsDeniedDestinations(t *testing.T) {
 	if !strings.Contains(ui.InfoCalls[0], "2 services reached, 1 keys used") {
 		t.Errorf("summary line = %q, want the counts", ui.InfoCalls[0])
 	}
-	if ui.InfoCalls[1] != "Settings are stored in /home/u/.config/agents-sandbox/repo" {
+	if ui.InfoCalls[1] != "Settings are stored in "+settingsDir {
 		t.Errorf("settings line = %q, want the per-slug config dir", ui.InfoCalls[1])
 	}
 	if !strings.Contains(ui.InfoCalls[2], "Denied destinations") ||
@@ -1221,7 +1222,7 @@ func TestPrintSummaryWarnsWithAReportedFinding(t *testing.T) {
 		Finding: analyser.Finding{Evidence: analyser.Evidence{Summary: "applied"}},
 	}
 
-	printSummary(ui, Summary{Results: []learnapply.ApplyResult{applied, reported}}, "/settings/dir")
+	printSummary(ui, Summary{Results: []learnapply.ApplyResult{applied, reported}}, t.TempDir())
 
 	if len(ui.InfoCalls) != 2 {
 		t.Fatalf("InfoCalls = %v, want the summary and the settings line", ui.InfoCalls)
@@ -1964,4 +1965,13 @@ func TestRunExitPromptReturnsItsChoiceAndReadsNothingBackUnlessReviewing(t *test
 			require.Equal(t, analyses, analysed)
 		})
 	}
+}
+
+func TestPrintSummaryNamesNoSettingsDirThatDoesNotExist(t *testing.T) {
+	t.Parallel()
+	ui := &termiotest.Mock{}
+
+	printSummary(ui, Summary{}, filepath.Join(t.TempDir(), "absent"))
+
+	require.NotContains(t, strings.Join(ui.InfoCalls, "\n"), "Settings are stored")
 }
