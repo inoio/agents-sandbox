@@ -534,7 +534,7 @@ func claudeMCPServerMemberDecision(
 	case keyEnv:
 		return claudeMCPEnvDecision(keyPath, node)
 	case keyHeaders:
-		return claudeMCPHeadersDecision(keyPath, node)
+		return claudeMCPHeadersDecision(keyPath, node, ctx)
 	case keyURL:
 		return claudeMCPURLDecision(node)
 	default:
@@ -710,10 +710,12 @@ func claudeMCPDollarReferencesOnly(value string) bool {
 }
 
 // claudeMCPHeadersDecision decides a projected server's headers table and each
-// entry. Only a reviewed plain header travels; any other header name, and a
-// credential or reference in a plain header, needs a secret and leaves the
-// server out until header tokens are imported.
-func claudeMCPHeadersDecision(keyPath []string, node *configdecode.TransferValue) Decision {
+// entry. A reviewed plain header travels as written unless it holds a
+// credential or reference; any other header holds a credential, which is a
+// secret of the server's host and of that header.
+func claudeMCPHeadersDecision(
+	keyPath []string, node *configdecode.TransferValue, ctx *PolicyContext,
+) Decision {
 	if len(keyPath) == 3 {
 		if node.Kind != configdecode.TransferObject {
 			return refuse(ReasonValueOutsideDomain)
@@ -733,13 +735,55 @@ func claudeMCPHeadersDecision(keyPath []string, node *configdecode.TransferValue
 		return claudeMCPRefuse(ReasonMCPHeaderUnsupported, "has a header agents-sandbox does not import")
 	}
 	if !readback.IsPlainPiHeaderName(header) {
-		return claudeMCPCredentialHeaderRefusal()
+		return claudeMCPHeaderSecretDecision(keyPath, node, ctx)
 	}
 	value := node.Scalar
 	if claudeMCPTextCredential(value) || holdsReference(value) {
 		return claudeMCPCredentialHeaderRefusal()
 	}
 	return claudeMCPAllow()
+}
+
+// claudeMCPHeaderSecretDecision applies the MCP header token rules: a literal
+// token is stored as a secret and a whole ${NAME} needs a declaration or the
+// secret offer. claude-code expands ${NAME} from its environment, so any
+// declared placeholder works.
+func claudeMCPHeaderSecretDecision(
+	keyPath []string, node *configdecode.TransferValue, ctx *PolicyContext,
+) Decision {
+	if !claudeMCPDollarReferencesOnly(node.Scalar) {
+		meaning, _ := claudeMCPReferenceMeaning(keyHeaders, node.Scalar)
+		return claudeMCPRefuse(ReasonUnauthorizedReference, meaning)
+	}
+	server, header := keyPath[:2], keyPath[3]
+	address := append(slices.Clone(server), keyURL)
+	host, reachable := remoteMCPHost(lookupMember(ctx.Document, address...))
+	prefix, token := mcpSplitScheme(node.Scalar)
+	_, envVar, isReference := authorizableReference(token)
+	if !reachable || token == "" || strings.ContainsFunc(token, unicode.IsSpace) ||
+		!isReference && holdsReference(token) {
+		return claudeMCPRefuse(ReasonMCPHeaderUnsupported,
+			"has a header that needs an https `url` with a literal DNS host and one token or `${NAME}`, "+
+				"optionally after `Bearer`, `Basic` or `Token`")
+	}
+	binding := CredentialBinding{
+		Provider: "mcp-" + server[1], EnvVar: "", Hosts: []string{host}, Host: host,
+		Prefix: prefix, HeaderField: strings.ToLower(header), Form: ReferenceEnv,
+	}
+	neverSubstituted := uninterceptedPortEndpoint(ctx.Document, address...)
+	if isReference {
+		binding.EnvVar = envVar
+		_, declared := scopesFor(ctx.DeclaredEnvVars, ctx.HeaderScopes, envVar, binding.HeaderFields())
+		if !declared && neverSubstituted {
+			return refuse(ReasonCredentialEndpointPort)
+		}
+		return declaredReference(ctx, binding)
+	}
+	if neverSubstituted {
+		return refuse(ReasonCredentialEndpointPort)
+	}
+	binding.EnvVar = mcpHeaderEnvVar(server[1], header)
+	return Decision{Disposition: StaticCredential, Reason: "", Binding: &binding}
 }
 
 func claudeMCPCredentialHeaderRefusal() Decision {

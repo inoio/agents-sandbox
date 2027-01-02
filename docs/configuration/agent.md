@@ -232,9 +232,9 @@ the very moment the launcher rewrites it can be lost (the launcher writes only w
 server entry changed or a state default the launcher fills in was missing).
 
 With `experimental.strict-config-transfer` on, "Learn from my host setup" imports the user- and local-scope MCP servers
-of the host's `~/.claude.json` (local wins per name) into this per-slug `claude/mcp.json`, leaving servers that need a
-secret, have a header whose name is not a reviewed plain header, or have a member such as `headersHelper` or `oauth` on
-the host with the reason. The import takes over only the admitted server fields and never copies the rest of the state
+of the host's `~/.claude.json` (local wins per name) into this per-slug `claude/mcp.json`. Header tokens
+[become secrets]({% link learn-your-setup.md %}); servers with a member such as `headersHelper` or `oauth`, or with a
+credential that has no host to scope it to, stay on the host with the reason. The import takes over only the admitted server fields and never copies the rest of the state
 file. Without a terminal the `settings.json` settings still import and the servers are left out and reported.
 
 To add a server by hand inside the sandbox instead, run

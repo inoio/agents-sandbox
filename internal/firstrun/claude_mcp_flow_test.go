@@ -64,11 +64,57 @@ func TestStrictSeedImportsClaudeMCPProjectionWithLocalWinning(t *testing.T) {
 	}
 }
 
+func TestStrictSeedClaudeMCPStoresAHeaderTokenAsASecretOfItsHost(t *testing.T) {
+	const literal = "opaque-token-value"
+	state := `{"mcpServers":{"docs":{"type":"http","url":"https://docs.example/mcp",` +
+		`"headers":{"Authorization":"Bearer ` + literal + `"}},` +
+		`"left-out":{"type":"http","url":"https://other.example/mcp","oauth":{},` +
+		`"headers":{"Authorization":"Bearer other-token-value"}}}}`
+
+	slugDir, _, result, err := claudeMCPStrictSeed(t,
+		state, "/home/you/work/widget", SeedOptions{ChooseSettings: takeEverySetting})
+
+	require.NoError(t, err)
+	require.Equal(t, []string{"mcpServers.left-out"}, result.LeftOutSettings)
+	require.Len(t, result.HeaderSecrets, 1)
+	require.Equal(t, "docs.example", result.HeaderSecrets[0].Host)
+	managed, err := os.ReadFile(filepath.Join(slugDir, "claude", "mcp.json"))
+	require.NoError(t, err)
+	require.Contains(t, string(managed), "Bearer ${MCP_DOCS_TOKEN}")
+	require.NotContains(t, string(managed), literal)
+	declared, err := os.ReadFile(filepath.Join(slugDir, "env.secret.yaml"))
+	require.NoError(t, err)
+	for _, expected := range []string{"MCP_DOCS_TOKEN", literal, "docs.example", "authorization"} {
+		require.Contains(t, string(declared), expected)
+	}
+	require.NotContains(t, string(declared), "other-token-value")
+}
+
+func TestStrictSeedClaudeMCPOffersTheSecretAHeaderReferenceLacks(t *testing.T) {
+	state := `{"mcpServers":{"docs":{"type":"http","url":"https://docs.example/mcp",` +
+		`"headers":{"Authorization":"Bearer ${DOCS_TOKEN}"}}}}`
+	var offers []SecretOffer
+
+	slugDir, _, result, err := claudeMCPStrictSeed(t, state, "/home/you/work/widget", SeedOptions{
+		ChooseSettings: takeEverySetting,
+		CreateSecrets:  acceptSecretOffers(&offers),
+		LookupEnv:      hostEnvironment(map[string]string{"DOCS_TOKEN": "opaque-token-value"}),
+	})
+
+	require.NoError(t, err)
+	require.Len(t, offers, 1)
+	require.Empty(t, result.LeftOutSettings)
+	require.Equal(t, []string{"DOCS_TOKEN"}, result.CreatedSecrets)
+	managed, err := os.ReadFile(filepath.Join(slugDir, "claude", "mcp.json"))
+	require.NoError(t, err)
+	require.Contains(t, string(managed), "Bearer ${DOCS_TOKEN}")
+}
+
 func TestStrictSeedClaudeMCPLeavesOutServersNeedingASecretWithReason(t *testing.T) {
 	const literal = "opaque-token-value"
 	state := `{"mcpServers":{` +
 		`"docs":{"type":"http","url":"https://docs.example/mcp"},` +
-		`"header":{"type":"http","url":"https://header.example/mcp",` +
+		`"header":{"type":"http","url":"https://192.0.2.1/mcp",` +
 		`"headers":{"Authorization":"Bearer ` + literal + `"}},` +
 		`"envcred":{"command":"npx","env":{"GITHUB_TOKEN":"ghp_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}},` +
 		`"helper":{"type":"http","url":"https://helper.example/mcp","headersHelper":"/bin/token"}}}`
@@ -94,7 +140,7 @@ func TestStrictSeedClaudeMCPLeavesOutServersNeedingASecretWithReason(t *testing.
 	managed, err := os.ReadFile(filepath.Join(slugDir, "claude", "mcp.json"))
 	require.NoError(t, err)
 	require.Contains(t, string(managed), "https://docs.example/mcp")
-	for _, left := range []string{"header", "envcred", "helper", literal, "ghp_aaaaaaaa"} {
+	for _, left := range []string{"192.0.2.1", "envcred", "helper", literal, "ghp_aaaaaaaa"} {
 		require.NotContains(t, string(managed), left)
 	}
 	require.Equal(t, []string{"mcpServers.envcred", "mcpServers.header", "mcpServers.helper"},
@@ -109,7 +155,7 @@ func TestStrictSeedClaudeMCPLeavesOutServersNeedingASecretWithReason(t *testing.
 	for _, note := range result.NotImported {
 		byItem[note.Item] = note
 	}
-	require.Contains(t, byItem["mcpServers.header"].Reason, "env.secret.yaml")
+	require.Contains(t, byItem["mcpServers.header"].Reason, "https")
 	require.Contains(t, byItem["mcpServers.envcred"].Reason, "env.secret.yaml")
 	require.Contains(t, byItem["mcpServers.helper"].Reason, "headersHelper")
 }
