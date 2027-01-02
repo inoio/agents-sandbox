@@ -89,6 +89,55 @@ func TestComputeGroupRejectsMalformedLauncherConfig(t *testing.T) {
 	require.Error(t, err)
 }
 
+// TestComputeGroupRejectsNonFiniteLauncherConfigValues pins that a group file
+// with a non-finite value in a list is refused rather than projected with an
+// empty raw value that lets a later list change reuse the approval digest.
+func TestComputeGroupRejectsNonFiniteLauncherConfigValues(t *testing.T) {
+	for name, content := range map[string]string{
+		"config.yaml":  "network:\n  egress-deny:\n    - .nan\n    - evil.example\n",
+		"config.json5": "{network: {'egress-deny': [NaN, 'evil.example']}}\n",
+	} {
+		t.Run(name, func(t *testing.T) {
+			groupDir := filepath.Join(t.TempDir(), configpaths.ProjectConfigDir)
+			writeGroupFile(t, groupDir, name, content)
+
+			_, err := ComputeGroup(groupDir)
+			require.Error(t, err)
+			require.Contains(t, err.Error(), name)
+		})
+	}
+}
+
+// TestGroupApprovalBindsEmptyMappingLauncherSetting pins that adding an empty
+// mapping to a group config changes the approval digest even though viper's
+// settings view omits it, binding the policy change that replaces an inherited
+// egress deny list.
+func TestGroupApprovalBindsEmptyMappingLauncherSetting(t *testing.T) {
+	groupDir, cp := realGroupLauncherConfigFixture(t, "network:\n  egress-deny:\n    - evil.example\n")
+	writeGroupFile(t, groupDir, "config.yaml", "cpus: 4\n")
+
+	initial, err := ComputeGroup(groupDir)
+	require.NoError(t, err)
+	approval := toApproval(initial)
+	require.True(t, Evaluate(initial, approval).Approved)
+	require.Equal(t, []string{"evil.example"}, resolverEgressDeny(t, cp))
+
+	writeGroupFile(t, groupDir, "config.yaml", "cpus: 4\nnetwork:\n  egress-deny: {}\n")
+	changed, err := ComputeGroup(groupDir)
+	require.NoError(t, err)
+	require.NotEqual(t, initial.Digest(), changed.Digest())
+	require.False(t, Evaluate(changed, approval).Approved)
+	require.Contains(t, launcherConfigEntries(changed), `raw-key ["network","egress-deny"]: {}`)
+	require.Empty(t, resolverEgressDeny(t, cp))
+}
+
+func resolverEgressDeny(t *testing.T, cp configpaths.ConfigPaths) []string {
+	t.Helper()
+	resolver, err := viperconfig.NewResolver(nil, cp, "")
+	require.NoError(t, err)
+	return resolver.Config().Network.EgressDeny
+}
+
 // TestComputeGroupRejectsCaseCollidingLauncherConfigKeys pins that a group
 // config whose sibling keys fold together under viper's lowercasing fails the
 // projection instead of letting approval and resolution disagree on which one

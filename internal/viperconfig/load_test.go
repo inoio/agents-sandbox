@@ -994,6 +994,28 @@ func TestParseGroupLayerSettingsRejectsCaseCollidingKeys(t *testing.T) {
 	}
 }
 
+// TestParseGroupLayerSettingsRejectsNonFiniteRawLeaves pins that a group file
+// whose raw leaf cannot be JSON-encoded for the approval projection is refused,
+// so a non-finite list element cannot hide a list change from the digest.
+func TestParseGroupLayerSettingsRejectsNonFiniteRawLeaves(t *testing.T) {
+	for ext, data := range map[string]string{
+		".yaml":  "network:\n  egress-deny:\n    - .nan\n    - evil.example\n",
+		".json5": "{network: {'egress-deny': [NaN, 'evil.example']}}\n",
+	} {
+		t.Run(ext, func(t *testing.T) {
+			_, err := ParseGroupLayerSettings("config"+ext, []byte(data))
+			if err == nil {
+				t.Fatal("ParseGroupLayerSettings accepted a non-finite raw leaf")
+			}
+			for _, part := range []string{"config" + ext, "network.egress-deny", "JSON"} {
+				if !strings.Contains(err.Error(), part) {
+					t.Errorf("err = %v; want it to contain %q", err, part)
+				}
+			}
+		})
+	}
+}
+
 // TestParseGroupLayerSettingsAcceptsNonCollidingSequence pins that a sequence
 // of mappings without case-colliding siblings passes the group collision check.
 func TestParseGroupLayerSettingsAcceptsNonCollidingSequence(t *testing.T) {
