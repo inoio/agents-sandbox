@@ -256,7 +256,6 @@ func resolveReconfigDecision(
 	if plan.RecordingEnded && otherClients > 0 && learnSessionOwned(k) {
 		// A recording-only recreate waits while its owner and an attached client remain.
 		plan.Recreate = false
-		plan.RecordingEnded = false
 	}
 	actions, err := reconfig.ResolveReconfig(ctx, ui, plan, otherClients, plan.Changes)
 	if err != nil {

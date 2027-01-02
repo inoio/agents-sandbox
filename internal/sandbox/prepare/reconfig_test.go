@@ -886,6 +886,133 @@ func TestResolveReconfigDecisionDoesNotEndActiveLearningSessionForShell(t *testi
 	}
 }
 
+// TestResolveReconfigDecisionProposesTheRecordingEndRecreateWithoutOtherClients
+// pins the deferral's boundary: with no other client attached the recording-end
+// recreate is still proposed, even while another launcher holds the learn owner
+// lock — the deferral only waits for sessions this run would disconnect.
+func TestResolveReconfigDecisionProposesTheRecordingEndRecreateWithoutOtherClients(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	key := testVMKey()
+	releaseLearnOwner, err := learn.ClaimSession(key)
+	if err != nil {
+		t.Fatalf("ClaimSession: %v", err)
+	}
+	t.Cleanup(releaseLearnOwner)
+
+	base := network.Policy{
+		Profiles:    []network.Profile{network.ProfileNone},
+		EgressAllow: []string{"old.example"},
+	}
+	overlay := network.Policy{
+		Profiles:     []network.Profile{network.ProfileNone},
+		EgressAllow:  []string{"old.example"},
+		InterceptTLS: network.InterceptOn,
+	}
+	overlay = overlay.WithUpstreamCACerts("/tmp/learn-ca.pem")
+	overlay.Proxy = network.Proxy{Protocol: network.ProxyHTTPConnect, Address: "127.0.0.1:49991"}
+	homeState := matchingHomeState(overlay)
+	homeState.LearnRecording = true
+	homeState.NetworkState = state.NetworkState{Hash: overlay.Fingerprint(), Entries: base.Describe()}
+
+	fixture := newReconfigFixture(t, launcherLiveMounts(0, 0, "vol"), nil)
+	fixture.ui.IsInteractiveResult = true
+	var prompts []string
+	fixture.ui.SelectFn = func(prompt string, _ []termio.Choice, _ string) (string, error) {
+		prompts = append(prompts, prompt)
+		return "k", nil
+	}
+	recreated, err := fixture.decide(t, options.RunOptions{Agent: "opencode2", Network: base}, homeState)
+	if err != nil {
+		t.Fatalf("resolveReconfigDecision: %v", err)
+	}
+	if !recreated {
+		t.Error("the recording-end recreate was deferred with no other client attached")
+	}
+	if diff := cmp.Diff(
+		[]string{"Rebuilding the project VM (learn mode recording ended)"},
+		fixture.ui.WarnCalls,
+	); diff != "" {
+		t.Errorf("warnings (-want +got):\n%s", diff)
+	}
+	if diff := cmp.Diff([]string(nil), prompts); diff != "" {
+		t.Errorf("prompts (-want +got):\n%s", diff)
+	}
+}
+
+// TestResolveReconfigDecisionPromptsForAnUnrelatedRecreateWhileTheLearnOwnerHolds
+// pins the deferral's scope: it waits only for a recording-only recreate. A
+// recreate forced by another change still goes to the attached clients as the
+// normal rebuild prompt, even while another launcher holds the learn owner lock.
+func TestResolveReconfigDecisionPromptsForAnUnrelatedRecreateWhileTheLearnOwnerHolds(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	key := testVMKey()
+	releaseLearnOwner, err := learn.ClaimSession(key)
+	if err != nil {
+		t.Fatalf("ClaimSession: %v", err)
+	}
+	t.Cleanup(releaseLearnOwner)
+	releaseClient, err := state.AcquireClientLease(key)
+	if err != nil {
+		t.Fatalf("AcquireClientLease: %v", err)
+	}
+	t.Cleanup(releaseClient)
+
+	policy := network.Policy{Profiles: []network.Profile{network.ProfileNone}}
+	fixture := newReconfigFixture(t, launcherLiveMounts(1024, 16384, "vol"), nil)
+	fixture.ui.IsInteractiveResult = true
+	var prompts []string
+	fixture.ui.SelectFn = func(prompt string, _ []termio.Choice, _ string) (string, error) {
+		prompts = append(prompts, prompt)
+		return "k", nil
+	}
+	recreated, err := fixture.decide(
+		t,
+		options.RunOptions{Agent: "opencode2", Network: policy, TmpSize: "4G"},
+		matchingHomeState(policy),
+	)
+	if err != nil {
+		t.Fatalf("resolveReconfigDecision: %v", err)
+	}
+	if recreated {
+		t.Error("the unrelated recreate was applied with a client attached")
+	}
+	if len(prompts) != 1 {
+		t.Fatalf("prompts = %v, want the one rebuild prompt for the attached client", prompts)
+	}
+	if !strings.Contains(prompts[0], "/tmp tmpfs size") {
+		t.Errorf("rebuild prompt %q does not name the tmp size change", prompts[0])
+	}
+}
+
+// TestLearnSessionOwned pins the ownership probe: a free lock reads as
+// unowned and the probe gives its claim back so the run can take the session,
+// while a held lock reads as owned and the holder's claim survives the probe.
+func TestLearnSessionOwned(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	k := testVMKey()
+
+	if learnSessionOwned(k) {
+		t.Error("learnSessionOwned = true for a free lock, want false")
+	}
+	release, err := learn.ClaimSession(k)
+	if err != nil {
+		t.Fatalf("ClaimSession after the probe = %v, want the probe's claim released", err)
+	}
+	release()
+
+	ownerRelease, err := learn.ClaimSession(k)
+	if err != nil {
+		t.Fatalf("ClaimSession: %v", err)
+	}
+	t.Cleanup(ownerRelease)
+	if !learnSessionOwned(k) {
+		t.Error("learnSessionOwned = false while another launcher holds the lock, want true")
+	}
+	if _, err := learn.ClaimSession(k); !errors.Is(err, learn.ErrSessionOwned) {
+		t.Errorf("ClaimSession after the probe = %v, want the holder's claim untouched", err)
+	}
+}
+
 func TestResolveReconfigDecisionWarnsWithTheMountsThatChanged(t *testing.T) {
 	previous := mounts.Mounts{"/home/dev/.m2": {Source: "/host/.m2"}}
 	desired := mounts.Mounts{"/host": {Source: "/"}}
