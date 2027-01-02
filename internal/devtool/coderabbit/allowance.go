@@ -182,8 +182,8 @@ func evaluateAllowance(ctx context.Context, deps Deps, login string) (AllowanceR
 	var events []gh.IssueEvent
 	var commentsErr error
 	var eventsErr error
-	forEachConcurrently(2, func(index int) {
-		if index == 0 {
+	reads := []func(){
+		func() {
 			comments, commentsErr = readRecent(
 				ctx,
 				deps.GH,
@@ -191,15 +191,19 @@ func evaluateAllowance(ctx context.Context, deps Deps, login string) (AllowanceR
 				cutoff,
 				func(comment gh.IssueComment) string { return comment.CreatedAt },
 			)
-			return
-		}
-		events, eventsErr = readRecent(
-			ctx,
-			deps.GH,
-			eventsListing,
-			cutoff,
-			func(event gh.IssueEvent) string { return event.CreatedAt },
-		)
+		},
+		func() {
+			events, eventsErr = readRecent(
+				ctx,
+				deps.GH,
+				eventsListing,
+				cutoff,
+				func(event gh.IssueEvent) string { return event.CreatedAt },
+			)
+		},
+	}
+	forEachConcurrently(len(reads), func(index int) {
+		reads[index]()
 	})
 	if commentsErr != nil {
 		return AllowanceResult{}, fmt.Errorf("cannot read the issue comments: %w", commentsErr)
@@ -397,7 +401,7 @@ func evaluatePullRequestTriggers(
 		results[index].charged = pullRequestCharged
 		results[index].pending = pullRequestPending
 	})
-	charged := make([]trigger, 0)
+	var charged []trigger
 	for _, result := range results {
 		if result.err != nil {
 			return AllowanceResult{}, result.err

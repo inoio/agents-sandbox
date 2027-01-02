@@ -2187,6 +2187,93 @@ func TestRequestCoderabbitReviewCancellationBetweenCandidates(t *testing.T) {
 	}
 }
 
+func TestEvaluateCandidatesCancelledBeforeStarting(t *testing.T) {
+	h := newSweepHarness(t)
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	run := h.directRun()
+	run.ctx = ctx
+
+	if code := run.evaluateCandidates(); code != 1 {
+		t.Fatalf("evaluateCandidates = %d, want 1", code)
+	}
+	if calls := h.fake.recordedCalls(); len(calls) != 0 {
+		t.Fatalf("calls = %v, want none", calls)
+	}
+}
+
+func TestRequestCoderabbitReviewCancellationStopsQueuedCandidates(t *testing.T) {
+	h := newSweepHarness(t)
+	for number := 1; number <= 5; number++ {
+		h.addPR(sweepPRFixture{
+			number: number,
+			head:   fmt.Sprintf("head%d", number),
+		})
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	started := make(chan int, 4)
+	release := make(chan struct{})
+	h.fake.onCall = func(args []string) {
+		if len(args) < 2 || args[0] != "api" || args[1] != "graphql" {
+			return
+		}
+		number := 0
+		for _, arg := range args {
+			if value, found := strings.CutPrefix(arg, "n="); found {
+				if _, err := fmt.Sscanf(value, "%d", &number); err != nil {
+					return
+				}
+			}
+		}
+		if number < 1 || number > 4 {
+			return
+		}
+		started <- number
+		<-release
+	}
+	done := make(chan int, 1)
+	go func() {
+		done <- RequestReview(
+			ctx,
+			RequestReviewOptions{SettleWindow: 900 * time.Second},
+			Deps{
+				GH:         h.fake,
+				Clock:      h.clock,
+				Sleeper:    h.sleeper,
+				Classifier: func(context.Context, []string) (bool, error) { return true, nil },
+			},
+			&h.stdout,
+			&h.stderr,
+		)
+	}()
+	for range 4 {
+		select {
+		case <-started:
+		case <-time.After(5 * time.Second):
+			t.Fatal("four candidate evaluations did not start")
+		}
+	}
+	cancel()
+	close(release)
+	var status int
+	select {
+	case status = <-done:
+	case <-time.After(5 * time.Second):
+		t.Fatal("RequestReview did not return after cancellation")
+	}
+
+	if status != 1 {
+		t.Fatalf("status = %d, want 1", status)
+	}
+	for _, call := range h.fake.recordedCalls() {
+		if strings.Contains(call, "n=5") ||
+			strings.Contains(call, "head5") ||
+			strings.Contains(call, "/pulls/5") {
+			t.Fatalf("fifth candidate was read after cancellation: %q", call)
+		}
+	}
+}
+
 func TestRequestCoderabbitReviewDecodeFailures(t *testing.T) {
 	cases := []struct {
 		name  string

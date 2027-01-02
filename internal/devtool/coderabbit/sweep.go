@@ -171,6 +171,8 @@ func (r *sweepRun) runPass() int {
 	return r.triggerSelected(r.eligible[0])
 }
 
+// evaluateCandidates evaluates candidates concurrently, skipping queued work
+// and returning 1 when the context is canceled.
 func (r *sweepRun) evaluateCandidates() int {
 	if r.ctx.Err() != nil {
 		return 1

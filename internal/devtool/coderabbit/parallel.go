@@ -9,9 +9,6 @@ const maxConcurrentGHReads = 4
 // forEachConcurrently invokes visit for every index in [0, count) with at most
 // maxConcurrentGHReads calls in flight, and waits for all of them to finish.
 func forEachConcurrently(count int, visit func(int)) {
-	if count <= 0 {
-		return
-	}
 	workers := min(maxConcurrentGHReads, count)
 	indices := make(chan int)
 	var wait sync.WaitGroup
