@@ -271,6 +271,29 @@ func TestAssertPathsIgnoreBlocks(t *testing.T) {
 		) {
 		t.Fatalf("one violations = %q", oneChecker.violations)
 	}
+	two := filepath.Join(dir, "two.yml")
+	if err := os.WriteFile(
+		two,
+		[]byte(
+			"on:\n  push:\n    paths-ignore:\n      - '**.md'\n  pull_request:\n    paths-ignore:\n      - '.gitignore'\n",
+		),
+		0o600,
+	); err != nil {
+		t.Fatalf("write two: %v", err)
+	}
+	twoChecker := checker{root: dir, violations: nil}
+	twoChecker.assertPathsIgnoreBlocks("two.yml", two, 2)
+	if len(twoChecker.violations) != 2 ||
+		!strings.HasPrefix(
+			twoChecker.violations[0],
+			"two.yml block 1: the non-code path set differs from the canonical set",
+		) ||
+		!strings.HasPrefix(
+			twoChecker.violations[1],
+			"two.yml block 2: the non-code path set differs from the canonical set",
+		) {
+		t.Fatalf("two violations = %q", twoChecker.violations)
+	}
 }
 
 func TestCanonicalDifference(t *testing.T) {

@@ -6,6 +6,10 @@ name: CodeQL
 # Default setup must be disabled for this to run; see the code-scanning spec.
 on:
   pull_request:
+    # Declaring types replaces the default set, so the defaults repeat and
+    # `ready_for_review` re-triggers the scan when a draft is marked ready;
+    # drafts skip `analyze`.
+    types: [opened, synchronize, reopened, ready_for_review]
     # The complement of the `changes` gate in ci.yml: a change that cannot alter
     # scanned code (docs, the operator brain, the Homebrew formula, issue
     # templates, the dev VM, repo agent tooling (.agents), opencode.jsonc,
@@ -42,6 +46,7 @@ concurrency:
 jobs:
   analyze:
     name: analyze (${{ matrix.language }})
+    if: ${{ github.event_name != 'pull_request' || github.event.pull_request.draft != true }}
     runs-on: ubuntu-latest
     timeout-minutes: 30
     permissions:

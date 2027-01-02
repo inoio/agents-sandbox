@@ -29,6 +29,9 @@ const (
 	piToolBash     = "bash"
 	piToolCodemode = "codemode"
 	piToolSearch   = "tool_search"
+	piAsk          = "ask"
+	piAlways       = "always"
+	piNever        = "never"
 	piIDOpenAI     = "openai"
 )
 
@@ -36,7 +39,7 @@ const (
 // @earendil-works/pi-ai@1.12.0: the keys of MODELS in its dist/models.generated.js.
 // A settings row that names any other id asks about the import, never refuses.
 var piBuiltinProviders = []string{
-	"amazon-bedrock", "ant-ling", "anthropic", "azure", "baseten", "cerebras",
+	"amazon-bedrock", "ant-ling", "anthropic", azureProvider, "baseten", "cerebras",
 	"cloudflare-ai-gateway", "cloudflare-workers-ai", "deepseek", "fireworks",
 	"github-copilot", "google", "google-ai-ultra", "google-vertex", "groq",
 	"huggingface", "kimi-coding", "meta", "minimax", "minimax-cn", "mistral",
@@ -613,8 +616,14 @@ func piDropsEntries(node *configdecode.TransferValue) bool {
 }
 
 // piSkillsDecision judges pi's skills setting: the legacy table form asks, the
-// array names host skill paths, and anything else has no reviewed shape.
-func piSkillsDecision(node *configdecode.TransferValue) Decision {
+// array names host skill paths, and anything else has no reviewed shape. On a
+// write-back the array is the user tier's value the save leaves out and names,
+// so a change pi cannot take over never blocks the reviewed settings.
+func piSkillsDecision(keyPath []string, node *configdecode.TransferValue, ctx *PolicyContext) Decision {
+	if ctx != nil && ctx.Direction == TransferWriteBack {
+		// gomutants:disable-next-line RETURN_ZERO reason="rowTable.decide rewrites an Allow at this saveLeftOut row into the same unreviewed left-out decision"
+		return unreviewed()
+	}
 	//exhaustive:ignore
 	switch node.Kind {
 	case configdecode.TransferObject:
@@ -637,10 +646,254 @@ func piSkillsEffect(_ []string, node *configdecode.TransferValue, _ *configdecod
 	return chosenEveryTime("is the legacy table pi still reads")
 }
 
-// piReviewedTheme reports whether name is a theme id that is no opaque run,
-// whose value that row's import would otherwise copy silently.
-func piReviewedTheme(name string) bool {
-	return piThemeName.MatchString(name) && !opaqueModelName.MatchString(name)
+// The write-back consents pi's rows carry: pi's provider targets, its tool
+// activation, and the values whose baseline record decides a change. Services
+// a save covers the same rows the import answers, so no setting needs a
+// blanket question.
+
+// piDefaultProviderConsent is the consent a changed defaultProvider needs: pi
+// starts from the provider it names, and the save introduces it when the
+// baseline holds no provider-file entry for it, the way a new model target
+// does.
+func piDefaultProviderConsent(
+	_ opencode2Policy, _ []string, node *configdecode.TransferValue, _ *PolicyContext,
+) (Consent, bool) {
+	if node.Kind != configdecode.TransferString {
+		return Consent{}, false
+	}
+	return piSelectorConsent(node.Scalar)
+}
+
+// piDefaultModelConsent is the consent a changed defaultModel needs: pi
+// restores the pair whose provider the value or the sibling defaultProvider
+// names, so the save introduces that provider when the baseline holds no
+// entry for it.
+func piDefaultModelConsent(
+	_ opencode2Policy, _ []string, node *configdecode.TransferValue, ctx *PolicyContext,
+) (Consent, bool) {
+	if node.Kind != configdecode.TransferString || ctx == nil || ctx.Document == nil {
+		return Consent{}, false
+	}
+	provider, paired := piPairProviderOf(ctx.Document, node.Scalar)
+	if _, _, qualified := piModelProviderOf(node.Scalar); !qualified && !paired {
+		// pi restores an unpaired plain term in its own provider, which the
+		// value itself names no provider of.
+		return Consent{}, false
+	}
+	return piSelectorConsent(provider)
+}
+
+// piEnabledModelsConsent is the consent a changed enabledModels needs: the
+// provider a qualified entry names is the provider pi matches it inside, so
+// the save introduces that provider when the baseline holds no entry for it.
+// An unqualified entry pi matches against every provider it has is the user's
+// choice already.
+func piEnabledModelsConsent(
+	_ opencode2Policy, _ []string, node *configdecode.TransferValue, ctx *PolicyContext,
+) (Consent, bool) {
+	// A wrong-kind element carries no reference pi's own shapes encode, so
+	// the walk hands it with no provider to name, and the loop skips it.
+	for _, element := range node.Elements {
+		// piModelProviderOf leaves the provider empty for an unqualified term
+		// and a slash-leading one, and both are the user's choice already.
+		provider, term, _ := piModelProviderOf(element.Scalar)
+		if provider == "" || !piModelTermPattern.MatchString(term) {
+			continue
+		}
+		if ctx != nil && ctx.Baseline.Holds([]string{piUnitProviderKey, provider}) {
+			continue
+		}
+		return piSelectorConsent(provider)
+	}
+	return Consent{}, false
+}
+
+// piThinkingLevelConsent is the consent a modelThinkingLevels key needs: a
+// provider-qualified key names the provider pi resolves it inside, so the
+// save introduces that provider when the baseline holds no entry for it.
+func piThinkingLevelConsent(
+	_ opencode2Policy, keyPath []string, _ *configdecode.TransferValue, _ *PolicyContext,
+) (Consent, bool) {
+	provider, _, _ := piModelProviderOf(keyPath[len(keyPath)-1])
+	if provider == "" {
+		return Consent{}, false
+	}
+	return piSelectorConsent(provider)
+}
+
+// piSelectorConsent names a provider the save introduces, with no host: pi's
+// endpoint comes from its provider file, which the baseline or another
+// snippet supplies. The rows pick a provider of pi's own grammar before
+// they call this.
+func piSelectorConsent(provider string) (Consent, bool) {
+	return Consent{Kind: ConsentProvider, Provider: provider, Host: "", EnvVar: "", Integration: ""}, true
+}
+
+// piDefaultToolsConsent is the consent a tools change needs when pi would not
+// start from the tool set the baseline's list resolves to: resolveDefaultTools
+// replaces the set pi starts with by the list's plain names and applies +name
+// and -name in order, so an entry the baseline's list does not hold beside it —
+// a plain or +name entry that rewrites the narrow set the import installed or
+// widens what pi runs, in a held list or a fresh one — and a reordering the
+// fold answers differently, as ["+bash","-bash"] re-spelled to ["-bash","+bash"],
+// ask as one consent. A list that holds the baseline's entries and only runs
+// removals after them, or a fresh one that holds only removals, starts pi from
+// that set minus the named tools and saves itself; against the baseline's empty
+// list, which pi resolves to its empty start, appended removals instead
+// re-ground pi to its default and ask. The consent row asks once for the whole
+// change.
+func piDefaultToolsConsent(
+	_ opencode2Policy, keyPath []string, node *configdecode.TransferValue, ctx *PolicyContext,
+) (Consent, bool) {
+	if ctx == nil {
+		return Consent{}, false
+	}
+	held := ctx.Baseline.HeldElements(keyPath)
+	// The walk hands the whole list at the row's path and one entry beside the
+	// list's, so both shapes decide as entries do.
+	entries := node.Elements
+	if node.Kind == configdecode.TransferString {
+		entries = []*configdecode.TransferValue{node}
+	}
+	// An element was encoded with its list, so it encodes alone.
+	digests := make([]string, len(entries))
+	for index, entry := range entries {
+		digests[index], _ = valueDigest(entry)
+	}
+	for index, entry := range entries {
+		if entry.Kind != configdecode.TransferString || piRemovesTool(entry.Scalar) {
+			// A wrong kind is the walk's to refuse, a removal only drops.
+			continue
+		}
+		if !slices.Contains(held, digests[index]) {
+			return piDefaultToolsChangeConsent(), true
+		}
+	}
+	if node.Kind != configdecode.TransferArray {
+		// An entry beside its list holds no list of its own to re-ground pi with.
+		return Consent{}, false
+	}
+	comparison, _ := ctx.Baseline.Compare(keyPath, node)
+	if comparison == NodeEqual {
+		// The unchanged list saves itself.
+		return Consent{}, false
+	}
+	if piReorderedToolEntries(digests, held) {
+		return piDefaultToolsChangeConsent(), true
+	}
+	if ctx.Baseline.Holds(keyPath) && len(held) == 0 {
+		return piDefaultToolsChangeConsent(), true
+	}
+	return Consent{}, false
+}
+
+// piDefaultToolsChangeConsent is the consent of a tools change: the save
+// installs a start set pi did not start from at the baseline.
+func piDefaultToolsChangeConsent() Consent {
+	return Consent{Kind: ConsentSecurity, Provider: "", Host: "", EnvVar: "", Integration: "defaultTools"}
+}
+
+// piReorderedToolEntries reports whether digests and held hold the same element
+// digests, so the list reorders entries pi folds in order: a reordered +name and
+// -name pair answers the fold differently.
+func piReorderedToolEntries(digests, held []string) bool {
+	return slices.Equal(slices.Sorted(slices.Values(digests)), held)
+}
+
+// piImageBlockingConsent is the consent a blockImages change needs when the
+// save would switch pi's image blocking off: the change loosens what the
+// import restricts, so the save asks about it individually. An added or
+// kept value saves itself; a removal refuses at the row.
+func piImageBlockingConsent(
+	_ opencode2Policy, _ []string, node *configdecode.TransferValue, ctx *PolicyContext,
+) (Consent, bool) {
+	if node.Kind != configdecode.TransferBool || node.Scalar != jsonFalse || ctx == nil {
+		return Consent{}, false
+	}
+	comparison, _ := ctx.Baseline.Compare([]string{"images", "blockImages"}, node)
+	if comparison != NodeChanged {
+		return Consent{}, false
+	}
+	return Consent{
+		Kind: ConsentSecurity, Provider: "", Host: "", EnvVar: "", Integration: "images.blockImages",
+	}, true
+}
+
+// piNewProviderConsent is the consent a provider entry the baseline holds no
+// entry for needs: the save introduces the provider, so it asks about it, no
+// host. A provider the baseline holds stays covered by its own rows.
+func piNewProviderConsent(
+	_ opencode2Policy, keyPath []string, _ *configdecode.TransferValue, _ *PolicyContext,
+) (Consent, bool) {
+	if len(keyPath) != 2 || keyPath[0] != piUnitProviderKey {
+		return Consent{}, false
+	}
+	return piSelectorConsent(keyPath[1])
+}
+
+// piNewKeyConsent is the consent a credential the baseline holds no key for
+// needs, for a provider and an MCP server header alike: the save stores a
+// secret of the derived name for the entry's endpoint host, so it asks about
+// it, naming that host. A key the baseline holds is held by the save; its
+// change refuses at the row.
+func piNewKeyConsent(
+	_ opencode2Policy, keyPath []string, _ *configdecode.TransferValue, ctx *PolicyContext,
+) (Consent, bool) {
+	if len(keyPath) != 3 || keyPath[0] != piUnitProviderKey || keyPath[2] != keyAPIKey {
+		return Consent{}, false
+	}
+	return piCredentialConsent(ctx, keyPath[1], false)
+}
+
+// piHeaderConsent is the consent a header credential the baseline lacks needs,
+// for a provider and an MCP server header alike: the save stores a secret of
+// the derived name for the endpoint host, so it asks about it, naming that
+// host.
+func piHeaderConsent(
+	_ opencode2Policy, keyPath []string, node *configdecode.TransferValue, ctx *PolicyContext,
+) (Consent, bool) {
+	if _, kind := piHeaderValueOf(keyPath[len(keyPath)-1], node); kind != piHeaderCredential {
+		return Consent{}, false
+	}
+	return piCredentialConsent(ctx, keyPath[1], keyPath[0] == piMCPServersKey)
+}
+
+// piCredentialConsent names the credential the save introduces for owner, one
+// the rules scope to owner's reviewed endpoint host. A host the rules refuse
+// stays off the consent: the consent names the owner alone.
+func piCredentialConsent(ctx *PolicyContext, owner string, mcp bool) (Consent, bool) {
+	var endpoint piCredentialEndpoint
+	var refusal *Decision
+	if mcp {
+		endpoint, refusal = piMCPEndpointOf(ctx, owner)
+	} else {
+		endpoint, refusal = piCredentialEndpointOf(ctx, owner)
+	}
+	host := ""
+	if refusal == nil && endpoint.kind == piEndpointRemote {
+		host = strings.ToLower(endpoint.url.Hostname())
+	}
+	return Consent{Kind: ConsentAPIKey, Provider: owner, Host: host, EnvVar: "", Integration: ""}, true
+}
+
+// piMCPServerConsent is the consent a remote MCP server entry the baseline
+// lacks needs: the save introduces the server, so it asks about the endpoint
+// it reaches. A server the baseline holds stays covered by its own rows.
+func piMCPServerConsent(
+	_ opencode2Policy, keyPath []string, node *configdecode.TransferValue, _ *PolicyContext,
+) (Consent, bool) {
+	if len(keyPath) != 2 || keyPath[0] != piMCPServersKey {
+		return Consent{}, false
+	}
+	integration := ""
+	if endpoint := lookupChild(
+		node,
+		piMCPEndpointKey,
+	); endpoint != nil &&
+		endpoint.Kind == configdecode.TransferString {
+		integration = inASCII(endpoint.Scalar)
+	}
+	return Consent{Kind: ConsentMCP, Provider: "", Host: "", EnvVar: "", Integration: integration}, true
 }
 
 // piThemeDecision admits a theme id and leaves any other plain string to the
@@ -653,22 +906,63 @@ func piThemeDecision(node *configdecode.TransferValue) Decision {
 	return refuseNonString(node)
 }
 
+// piFixedOutRow is a fixed row at a top-level setting that a host copy may run
+// or read a host path through: on a seed it refuses with its meaning, so the
+// import lists the setting; on a write-back it is the user tier's value the
+// save leaves out and names.
 func piFixedOutRow(meaning string, names ...string) policyRow {
-	return row(func(_ opencode2Policy, _ []string, _ *configdecode.TransferValue, _ *PolicyContext) Decision {
+	return row(func(_ opencode2Policy, _ []string, _ *configdecode.TransferValue, ctx *PolicyContext) Decision {
+		if ctx != nil && ctx.Direction == TransferWriteBack {
+			// gomutants:disable-next-line RETURN_ZERO reason="rowTable.decide rewrites an Allow at this saveLeftOut row into the same unreviewed left-out decision"
+			return unreviewed()
+		}
 		decision := refuse(ReasonValueOutsideDomain)
 		decision.Meaning = meaning
 		return decision
-	}, named(names...))
+	}, named(names...)).leftOut()
+}
+
+// piReviewedTheme reports whether name is a theme id that is no opaque run,
+// whose value that row's import would otherwise copy silently.
+func piReviewedTheme(name string) bool {
+	return piThemeName.MatchString(name) && !opaqueModelName.MatchString(name)
 }
 
 // piProjectTrustEffect judges pi's fallback project-trust value against pi's
 // own default, ask.
 var piProjectTrustEffect = map[string]settingEffect{
-	"ask": harmless,
-	"always": loosens("project extensions and packages load without asking").
+	piAsk: harmless,
+	piAlways: loosens("project extensions and packages load without asking").
 		otherwise("pi asks before it trusts a project directory"),
-	"never": restricts("pi never trusts a project directory").
+	piNever: restricts("pi never trusts a project directory").
 		otherwise("pi asks before it trusts a project directory"),
+}
+
+// piProjectTrustWords are the values of defaultProjectTrust pi's own settings
+// carry; pi reads any other word as its default, ask.
+var piProjectTrustWords = []string{piAsk, piAlways, piNever}
+
+// piProjectTrustDecision judges pi's fallback project-trust value: pi's own
+// words, and, when the baseline holds the setting, every other word — pi reads
+// an unknown word as ask, so a session's word beside the trust value the import
+// installed would move what pi trusts a project directory for out of the row's
+// value, and the save refuses rather than leaving the word to the user tier.
+func piProjectTrustDecision(keyPath []string, node *configdecode.TransferValue, ctx *PolicyContext) Decision {
+	if slices.Contains(piProjectTrustWords, node.Scalar) {
+		return allow()
+	}
+	if node.Kind != configdecode.TransferString || holdsReference(node.Scalar) {
+		return refuseNonString(node)
+	}
+	if ctx == nil || !ctx.Baseline.Holds(keyPath) {
+		return unreviewed()
+	}
+	if comparison, _ := ctx.Baseline.Compare(keyPath, node); comparison == NodeEqual {
+		return unreviewed()
+	}
+	decision := refuse(ReasonValueOutsideDomain)
+	decision.Meaning = "pi reads an unknown project-trust word as ask"
+	return decision
 }
 
 // piUnit is the profile's statement of the file pi reads together; the policy
@@ -676,15 +970,40 @@ var piProjectTrustEffect = map[string]settingEffect{
 var piUnit = sync.OnceValue(func() agent.ConfigUnit { return configUnitOf(piPolicyName) })
 
 // piPolicy is the reviewed strict-transfer policy for pi's
-// ~/.pi/agent/{settings,models,mcp}.json: the rows admit the host seed and
-// remove pi's own state from the unit. It implements only the host seed: no
-// write-back policy exists until pi's reviewed save lands.
+// ~/.pi/agent/{settings,models,mcp}.json: the rows admit the host seed and the
+// write-back, and remove pi's own state from the unit. The save changes
+// settings.json only; the provider and MCP files stay in the unit, where a
+// changed endpoint, key or header refuses the save and every other change is
+// named and left out.
 type piPolicy struct{}
 
 func piTransferPolicy() TransferPolicy { return piPolicy{} }
 
 func (piPolicy) Name() string           { return piPolicyName }
 func (piPolicy) HarnessVersion() string { return versions.Reviewed[piPolicyName] }
+
+// piForeignSettingsTable reports whether keyPath names one of the tables pi
+// reads from its provider and MCP files alone; pi's settings.json declares
+// neither.
+func piForeignSettingsTable(keyPath []string) bool {
+	return len(keyPath) == 1 && (keyPath[0] == piUnitProviderKey || keyPath[0] == piMCPServersKey)
+}
+
+// piRefusesForeignSettingsTable reports whether a write-back refuses its save
+// at the providers or mcpServers table the managed settings.json holds, because
+// it differs from the baseline's: pi reads these tables from its provider and
+// MCP files alone, so a table set aside out of the merged document would walk
+// the changed key and header checks of their entries' rows past its own files
+// as well, and the save no longer holds nothing pi runs. A table the baseline
+// carries unchanged keeps its rows below.
+func piRefusesForeignSettingsTable(ctx *PolicyContext, keyPath []string, node *configdecode.TransferValue) bool {
+	if ctx == nil || ctx.Direction != TransferWriteBack || !piForeignSettingsTable(keyPath) ||
+		ctx.Path != piUnit().ManagedPath() {
+		return false
+	}
+	comparison, _ := ctx.Baseline.Compare(keyPath, node)
+	return comparison != NodeEqual
+}
 
 // FileSupported admits the file the profile's unit says the transfer copies.
 func (piPolicy) FileSupported(filePath string) bool {
@@ -705,9 +1024,41 @@ func (piPolicy) Compare(keyPath []string) CompareMode { return piTable.compareMo
 // StaticSegment reports whether a row spells the last segment of keyPath.
 func (piPolicy) StaticSegment(keyPath []string) bool { return piTable.staticSegment(keyPath) }
 
+// UnitFiles lists the files pi reads: settings.json, models.json and mcp.json.
+// The save keeps the provider and MCP files in the unit, so a member the
+// session changed but did not leave is reported rather than treated as
+// deleted.
+func (piPolicy) UnitFiles() []string { return piUnit().HomePaths() }
+
+// ManagedFile is the file the launcher merges its config into; the save
+// changes settings.json alone.
+func (piPolicy) ManagedFile() string { return piUnit().ManagedPath() }
+
+// ProviderEntry is providers.<id>, the entry pi's provider file carries.
+func (piPolicy) ProviderEntry(provider string) []string {
+	return []string{piUnitProviderKey, provider}
+}
+
+// Dependencies is empty: pi names no other path a saved change depends on.
+func (piPolicy) Dependencies([]string) [][]string { return nil }
+
+// Consent is the consent of the row that decides keyPath, when it has one.
+func (piPolicy) Consent(
+	keyPath []string, node *configdecode.TransferValue, ctx *PolicyContext,
+) (Consent, bool) {
+	return piTable.consentFor(piTable.receiver, keyPath, node, ctx)
+}
+
 // Decides finds the first row that decides keyPath; a path no row matches is
-// unreviewed.
+// unreviewed. On a write-back, a providers or mcpServers table the managed
+// settings.json holds that differs from the baseline refuses the save ahead of
+// its rows: pi reads these tables from its provider and MCP files alone, and a
+// table walked out of the merged document would keep the changed key and header
+// checks of those files' rows from deciding beside it.
 func (piPolicy) Decides(keyPath []string, node *configdecode.TransferValue, ctx *PolicyContext) Decision {
+	if piRefusesForeignSettingsTable(ctx, keyPath, node) {
+		return refuse(ReasonWriteBackChanged)
+	}
 	return piTable.decide(keyPath, node, ctx)
 }
 
@@ -735,122 +1086,134 @@ var piRows = []policyRow{
 	// Model selectors: a selector pi resolves inside one summarised provider
 	// stays pi's own choice, and anything pi resolves wider — a provider
 	// outside the pinned allowlist, an unqualified list entry, a pattern in
-	// a place pi reads exact — asks about the import or refuses it.
-	row(pathRow(piProviderDecision), named("defaultProvider")).havingEffect(piProviderEffect),
+	// a place pi reads exact — asks about the import or refuses it. On a save
+	// a selector changed to a provider the baseline holds no entry for asks
+	// about the introduction; the other changes save themselves.
+	row(pathRow(piProviderDecision), named("defaultProvider")).saved().
+		consenting(piDefaultProviderConsent).havingEffect(piProviderEffect),
 	row(wordRow(piThinkingLevels...), named("defaultThinkingLevel")).
-		havingWordList(piThinkingLevels, harmless),
-	row(pathRow(piDefaultModelDecision), named("defaultModel")).havingEffect(piDefaultModelEffect),
-	row(pathRow(piModelsDecision), named("enabledModels")).havingEffect(piEnabledModelsEffect),
-	row(objectRow, named("modelThinkingLevels")).having(harmless),
+		saved().havingWordList(piThinkingLevels, harmless),
+	row(pathRow(piDefaultModelDecision), named("defaultModel")).
+		saved().consenting(piDefaultModelConsent).havingEffect(piDefaultModelEffect),
+	row(pathRow(piModelsDecision), named("enabledModels")).
+		saved().consenting(piEnabledModelsConsent).havingEffect(piEnabledModelsEffect),
+	row(objectRow, named("modelThinkingLevels")).saved().having(harmless),
 	row(pathRow(piModelThinkingDecision), named("modelThinkingLevels"), matching(piReviewModelKey)).
-		havingEffect(piModelThinkingEffect),
+		saved().consenting(piThinkingLevelConsent).havingEffect(piModelThinkingEffect),
 
-	// Restrictions: what narrows pi travels with the copy; leaving one out
-	// warns the restriction is then missing in the sandbox.
-	row(wordRow("ask", "always", "never"), named("defaultProjectTrust")).
-		havingWordValues(piProjectTrustEffect, undecided),
+	// Restrictions: what narrows pi travels with the copy, and on a save an
+	// added entry beside the baseline's list — which resolves the set pi starts
+	// with anew, narrow or wide — asks as one consent while a removal only
+	// drops, so the session cannot install the narrow set back. The word whose
+	// change pi's own trust and analytics answer is the save's to refuse at the
+	// row, and the extensions list is one the save never writes.
+	row(pathRow(piProjectTrustDecision), named("defaultProjectTrust")).
+		comparingExactly().havingWordValues(piProjectTrustEffect, undecided),
 	row(pathRow(piDefaultToolsDecision), named("defaultTools")).
-		havingEffect(piDefaultToolsEffect),
+		saved().comparing(CompareAppend).consenting(piDefaultToolsConsent).havingEffect(piDefaultToolsEffect),
 	row(pathRow(piExtensionsDecision), named("extensions")).
-		havingEffect(piExtensionsEffect),
-	row(boolRow, named("images"), named("blockImages")).havingByValue(map[string]settingEffect{
+		leftOut().havingEffect(piExtensionsEffect),
+	row(boolRow, named("images"), named("blockImages")).
+		saved().comparing(CompareHeld).consenting(piImageBlockingConsent).havingByValue(map[string]settingEffect{
 		jsonTrue:  restricts("pi sends no images to the models"),
 		jsonFalse: harmless,
 	}, undecided),
 
-	// Harmless preferences from pi's own settings reference.
-	row(piBoolOrWordRow("header"), named("quietStartup")).havingWordList([]string{"header"}, harmless),
+	// Harmless preferences from pi's own settings reference. A session change
+	// at one of them saves itself.
+	row(piBoolOrWordRow("header"), named("quietStartup")).saved().havingWordList([]string{"header"}, harmless),
 	row(boolRow, named(
 		"hideThinkingBlock", "collapseChangelog", "enableSkillCommands", "showHardwareCursor",
 		"fullscreenCopyOnSelect",
-	)).having(harmless),
+	)).saved().having(harmless),
 	row(piBoolOrWordRow("regular", "fullscreen"), named("tuiMode")).
-		havingWordList([]string{"regular", "fullscreen"}, harmless),
+		saved().havingWordList([]string{"regular", "fullscreen"}, harmless),
 	row(piBoolOrWordRow("transcript", "resume-hint"), named("fullscreenExitOutput")).
-		havingWordList([]string{"transcript", "resume-hint"}, harmless),
-	row(piBoolOrWordRow(claudeAutoMode, "always", "hidden"), named("fullscreenScrollbar")).
-		havingWordList([]string{claudeAutoMode, "always", "hidden"}, harmless),
-	row(numberRow(0, 1, true), named("outputPad")).having(harmless),
-	row(numberRow(0, 3, false), named("editorPaddingX")).having(harmless),
-	row(numberRow(3, 20, false), named("autocompleteMaxVisible")).having(harmless),
+		saved().havingWordList([]string{"transcript", "resume-hint"}, harmless),
+	row(piBoolOrWordRow(claudeAutoMode, piAlways, "hidden"), named("fullscreenScrollbar")).
+		saved().havingWordList([]string{claudeAutoMode, piAlways, "hidden"}, harmless),
+	row(numberRow(0, 1, true), named("outputPad")).saved().having(harmless),
+	row(numberRow(0, 3, false), named("editorPaddingX")).saved().having(harmless),
+	row(numberRow(3, 20, false), named("autocompleteMaxVisible")).saved().having(harmless),
 	row(piNumberOrWordRow(1, 100, false, claudeAutoMode), named("fullscreenWheelScrollLines")).
-		havingWordList([]string{claudeAutoMode}, harmless),
+		saved().havingWordList([]string{claudeAutoMode}, harmless),
 	row(piNumberOrWordRow(0, math.MaxFloat64, false, "disabled"),
 		named("httpIdleTimeoutMs", "websocketConnectTimeoutMs")).
-		havingWordList([]string{"disabled"}, harmless),
+		saved().havingWordList([]string{"disabled"}, harmless),
 	row(wordRow(claudeAutoMode, "sse", "websocket", "websocket-cached"), named("transport")).
-		havingWordList([]string{claudeAutoMode, "sse", "websocket", "websocket-cached"}, harmless),
+		saved().havingWordList([]string{claudeAutoMode, "sse", "websocket", "websocket-cached"}, harmless),
 	row(wordRow("off", "streaming", "idle"), named("cacheWarming")).
-		havingWordList([]string{"off", "streaming", "idle"}, harmless),
-	row(boolRow, named("enableAnalytics")).havingByValue(map[string]settingEffect{
+		saved().havingWordList([]string{"off", "streaming", "idle"}, harmless),
+	row(boolRow, named("enableAnalytics")).saved().comparingExactly().havingByValue(map[string]settingEffect{
 		jsonTrue:  loosens("sends pi's usage data"),
 		jsonFalse: harmless,
 	}, undecided),
-	row(valueRow(piThemeDecision), named("theme")).havingWordKnown(
+	row(valueRow(piThemeDecision), named("theme")).saved().havingWordKnown(
 		func(word string, _ *configdecode.TransferDocument) bool {
 			return piReviewedTheme(word)
 		}, harmless),
 
-	row(objectRow, named("images")).having(harmless),
-	row(boolRow, named("images"), named("autoResize")).having(harmless),
+	row(objectRow, named("images")).saved().having(harmless),
+	row(boolRow, named("images"), named("autoResize")).saved().having(harmless),
 
-	row(objectRow, named("compaction")).having(harmless),
-	row(boolRow, named("compaction"), named("enabled")).having(harmless),
+	row(objectRow, named("compaction")).saved().having(harmless),
+	row(boolRow, named("compaction"), named("enabled")).saved().having(harmless),
 	row(numberRow(0, maxPiJSONInt, true),
-		named("compaction"), named("reserveTokens", "keepRecentTokens")).having(harmless),
-	row(objectRow, named("compaction"), named("modelOverrides")).having(harmless),
-	row(objectRow, named("compaction"), named("modelOverrides"), matching(piReviewModelKey)).having(harmless),
+		named("compaction"), named("reserveTokens", "keepRecentTokens")).saved().having(harmless),
+	row(objectRow, named("compaction"), named("modelOverrides")).saved().having(harmless),
+	row(objectRow, named("compaction"), named("modelOverrides"), matching(piReviewModelKey)).
+		saved().having(harmless),
 	row(numberRow(0, maxPiJSONInt, true), named("compaction"), named("modelOverrides"),
-		matching(piReviewModelKey), named("reserveTokens", "keepRecentTokens")).having(harmless),
+		matching(piReviewModelKey), named("reserveTokens", "keepRecentTokens")).saved().having(harmless),
 
-	row(objectRow, named("branchSummary")).having(harmless),
-	row(piNonNegativeNumber, named("branchSummary"), named("reserveTokens")).having(harmless),
-	row(boolRow, named("branchSummary"), named("skipPrompt")).having(harmless),
+	row(objectRow, named("branchSummary")).saved().having(harmless),
+	row(piNonNegativeNumber, named("branchSummary"), named("reserveTokens")).saved().having(harmless),
+	row(boolRow, named("branchSummary"), named("skipPrompt")).saved().having(harmless),
 
-	row(objectRow, named("retry")).having(harmless),
-	row(boolRow, named("retry"), named("enabled")).having(harmless),
+	row(objectRow, named("retry")).saved().having(harmless),
+	row(boolRow, named("retry"), named("enabled")).saved().having(harmless),
 	row(piNonNegativeNumber,
-		named("retry"), named("maxRetries", "baseDelayMs", "maxAgentDelayMs")).having(harmless),
-	row(objectRow, named("retry"), named("provider")).having(harmless),
+		named("retry"), named("maxRetries", "baseDelayMs", "maxAgentDelayMs")).saved().having(harmless),
+	row(objectRow, named("retry"), named("provider")).saved().having(harmless),
 	row(piNonNegativeNumber, named("retry"), named("provider"),
-		named("timeoutMs", "maxRetries", "maxRetryDelayMs")).having(harmless),
+		named("timeoutMs", "maxRetries", "maxRetryDelayMs")).saved().having(harmless),
 
-	row(objectRow, named("terminal")).having(harmless),
+	row(objectRow, named("terminal")).saved().having(harmless),
 	row(boolRow,
-		named("terminal"), named("showImages", "clearOnShrink", "showTerminalProgress")).having(harmless),
-	row(piNonNegativeNumber, named("terminal"), named("imageWidthCells")).having(harmless),
+		named("terminal"), named("showImages", "clearOnShrink", "showTerminalProgress")).saved().having(harmless),
+	row(piNonNegativeNumber, named("terminal"), named("imageWidthCells")).saved().having(harmless),
 	row(piBoolFalseOrWordRow("kitty", "iterm2", claudeAutoMode), named("terminal"), named("images")).
-		havingWordList([]string{"kitty", "iterm2", claudeAutoMode}, harmless),
+		saved().havingWordList([]string{"kitty", "iterm2", claudeAutoMode}, harmless),
 	row(piBoolOrWordRow(claudeAutoMode), named("terminal"), named("hyperlinks", "trueColor")).
-		havingWordList([]string{claudeAutoMode}, harmless),
+		saved().havingWordList([]string{claudeAutoMode}, harmless),
 
-	row(objectRow, named("markdown")).having(harmless),
-	row(piPlainStringRow, named("markdown"), named("codeBlockIndent")).havingWordKnown(
+	row(objectRow, named("markdown")).saved().having(harmless),
+	row(piPlainStringRow, named("markdown"), named("codeBlockIndent")).saved().havingWordKnown(
 		func(word string, _ *configdecode.TransferDocument) bool {
 			return piReviewedPlainString(word)
 		}, harmless),
 	row(wordRow("off", "final", "streaming"), named("markdown"), named("mermaid")).
-		havingWordList([]string{"off", "final", "streaming"}, harmless),
-	row(boolRow, named("markdown"), named("showLinkUrls")).having(harmless),
+		saved().havingWordList([]string{"off", "final", "streaming"}, harmless),
+	row(boolRow, named("markdown"), named("showLinkUrls")).saved().having(harmless),
 
 	// codemode.mode never switches the codemode tool on: pi registers the tool
 	// inactive and only defaultTools/--tools/setActiveTools activate it
 	// (extensions/codemode/index.ts), so either admitted value is the pinned
 	// default spelling or the section spell of a tool that is not running.
-	row(objectRow, named("codemode")).having(harmless),
+	row(objectRow, named("codemode")).saved().having(harmless),
 	row(wordRow("on", "only"), named("codemode"), named("mode")).
-		havingWordList([]string{"on", "only"}, harmless),
-	row(piNonNegativeNumber, named("codemode"), named("inlineBudget")).having(harmless),
+		saved().havingWordList([]string{"on", "only"}, harmless),
+	row(piNonNegativeNumber, named("codemode"), named("inlineBudget")).saved().having(harmless),
 
-	row(objectRow, named("notices", "warnings")).having(harmless),
+	row(objectRow, named("notices", "warnings")).saved().having(harmless),
 	row(boolRow,
 		named("notices"), named("cacheMisses", "cacheWarming", "compactionCosts", "reasoningDrops")).
-		having(harmless),
-	row(boolRow, named("warnings"), named("anthropicExtraUsage")).having(harmless),
+		saved().having(harmless),
+	row(boolRow, named("warnings"), named("anthropicExtraUsage")).saved().having(harmless),
 
-	row(objectRow, named("thinkingBudgets")).having(harmless),
+	row(objectRow, named("thinkingBudgets")).saved().having(harmless),
 	row(piNonNegativeNumber, named("thinkingBudgets"), named("minimal", "low", "medium", "high")).
-		having(harmless),
+		saved().having(harmless),
 
 	// The keys pi migrates on load stay their pi 1.12.0 spellings: asked, and
 	// never taken by a decision the user did not make.
@@ -862,7 +1225,9 @@ var piRows = []policyRow{
 	// /share stays unreviewed until a run pins where pi sends its sessions.
 	unreviewedRow(named("sessionShareDestination")).having(unknownWordEffect()),
 
-	row(valueRow(piSkillsDecision), named("skills")).havingEffect(piSkillsEffect),
+	row(pathRow(piSkillsDecision), named("skills")).leftOut().havingEffect(piSkillsEffect),
+	// The settings the import fixed out are the write-back's own left-out
+	// values, named and never written.
 	piFixedOutRow("runs pi packages; install them in the sandbox", "packages"),
 	piFixedOutRow("sends model requests and keys through a proxy", "httpProxy"),
 	piFixedOutRow("store keys as secrets, not in settings", "apiKeys"),

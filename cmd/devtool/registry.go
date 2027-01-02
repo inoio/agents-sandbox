@@ -398,6 +398,15 @@ var commands = []command{
 		},
 	},
 	{
+		name:                    "update-prs",
+		helpLine:                "  update-prs                Update open pull request branches from their bases, bottom-up through a stack.",
+		cancellationAware:       true,
+		cancelsChildrenOnSignal: false,
+		run: func(execution commandContext) int {
+			return runUpdatePRs(execution.ctx, execution.args, execution.stdout, execution.stderr)
+		},
+	},
+	{
 		name:                    "fetch-base",
 		helpLine:                "  fetch-base                Fetch a base branch into its remote-tracking ref with hooks disabled.",
 		cancellationAware:       false,
