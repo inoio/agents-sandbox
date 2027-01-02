@@ -61,6 +61,20 @@ func (c *checker) checkExemptSites() {
 			"internal/devtool/classify/classify.go: exec derivation line 'if code || docsPattern.MatchString(path) {' is missing",
 		)
 	}
+	imagePattern, _ := rawConstant(classifyRules, "ImagePattern")
+	const wantImagePattern = `^(internal/sandbox/image/|internal/agent/|internal/sandbox/guest/|internal/sandbox/mounts/)`
+	if imagePattern != wantImagePattern {
+		c.reportf(
+			"internal/devtool/classify/rules.go: ImagePattern must be '%s' (found '%s')",
+			wantImagePattern,
+			imagePattern,
+		)
+	}
+	if !containsTrimmedLine(classifyGo, "if imagePattern.MatchString(path) {") {
+		c.report(
+			"internal/devtool/classify/classify.go: image derivation line 'if imagePattern.MatchString(path) {' is missing",
+		)
+	}
 }
 
 func (c *checker) checkChangelogTestExemption() {

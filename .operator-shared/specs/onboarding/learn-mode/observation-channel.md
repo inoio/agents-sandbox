@@ -192,9 +192,11 @@ when other clients are attached — with the prompt naming the temporary observa
 never written for the overlay. If the observation channel cannot start for another reason, the run continues as a
 passive read-back session, which establishes facts 1–3 and proposes no network change. It can still propose a static
 secret whose endpoint the entry's own config names (the config-entry fallback in [findings and apply](findings-and-apply.md)),
-since that needs no attribution. The launcher records the overlay's fingerprint as the running VM's network state, so
-the first ordinary run after a learning session sees the overlay gone and recreates the VM again through the same
-path.
+since that needs no attribution. The launcher persists the overlay's fingerprint as the running VM's network state —
+marked (`learn_recording`) and describing the user policy underneath it, so the recording proxy is never listed — so
+the first ordinary run after a learning session sees the overlay gone and recreates the VM through the same path,
+announced as the recording end
+([reconfiguration decision](../../vm/reconfig-decision.md#learn-mode-recording-end-1836)).
 
 The overlay replaces the VM's configured `network.proxy` with the local observation proxy. For either configured
 protocol, it uses `http.Transport.Proxy`; the standard library handles CONNECT and cancellation. Transport errors are

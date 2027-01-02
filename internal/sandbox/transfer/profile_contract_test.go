@@ -51,29 +51,31 @@ func TestConfigUnitOfStopsForAnAgentWithoutAUnit(t *testing.T) {
 }
 
 // TestPiPolicyAndProfileSupportTheSameFiles pins that the pi policy and the
-// profile read one file set: every file the policy copies is one the profile
-// declares in its unit, and the login store and files the profile names outside
-// the unit stay outside it.
+// profile read one file set: the write-back reads the files the profile
+// declares in its unit in load order, its managed file is the profile's, and
+// the login store and files the profile names outside the unit stay outside it.
 func TestPiPolicyAndProfileSupportTheSameFiles(t *testing.T) {
 	t.Parallel()
 	profile, ok := agent.Lookup("pi")
 	require.True(t, ok)
-	policy, ok := PolicyFor("pi")
+	policy, ok := WriteBackPolicyFor("pi")
 	require.True(t, ok)
 
 	unit, ok := agent.ConfigUnitOf(profile)
 	require.True(t, ok)
+	require.Equal(t, unit.HomePaths(), policy.UnitFiles())
+	require.Equal(t, unit.ManagedPath(), policy.ManagedFile())
+	require.True(t, policy.FileSupported(policy.ManagedFile()))
 	for _, home := range unit.HomePaths() {
 		require.True(t, policy.FileSupported(home), home)
 		require.True(t, policy.UnitMember(home), home)
 	}
-	require.True(t, policy.FileSupported(unit.ManagedPath()))
 	// The login store and keybindings stay outside the unit.
 	for _, name := range []string{"auth.json", "keybindings.json"} {
 		require.False(t, policy.FileSupported(path.Join(unit.Dir, name)), name)
 		require.False(t, policy.UnitMember(path.Join(unit.Dir, name)), name)
 	}
-	// The seed is the policy's only direction until the reviewed save lands.
-	_, writeBack := WriteBackPolicyFor("pi")
-	require.False(t, writeBack, "pi declares no write-back policy")
+	providerEntry := []string{"providers", "acme"}
+	require.Equal(t, providerEntry, policy.ProviderEntry("acme"))
+	require.Empty(t, policy.Dependencies(providerEntry))
 }

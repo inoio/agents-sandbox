@@ -85,15 +85,29 @@ func TestRunClassifyChangesOutput(t *testing.T) {
 		content string
 		want    string
 	}{
-		{name: "empty", content: "", want: "code=false\nexec=false\nharness=false\n"},
-		{name: "docs only", content: "docs/guide.md\n", want: "code=false\nexec=true\nharness=false\n"},
-		{name: "code only", content: "internal/thing.go\n", want: "code=true\nexec=true\nharness=false\n"},
-		{name: "inert only", content: "README.md\n.gitignore\n", want: "code=false\nexec=false\nharness=false\n"},
-		{name: "harness code", content: "internal/agent/opencode2.go\n", want: "code=true\nexec=true\nharness=true\n"},
+		{name: "empty", content: "", want: "code=false\nexec=false\nharness=false\nimage=false\n"},
+		{name: "docs only", content: "docs/guide.md\n", want: "code=false\nexec=true\nharness=false\nimage=false\n"},
+		{name: "code only", content: "internal/thing.go\n", want: "code=true\nexec=true\nharness=false\nimage=false\n"},
+		{
+			name:    "inert only",
+			content: "README.md\n.gitignore\n",
+			want:    "code=false\nexec=false\nharness=false\nimage=false\n",
+		},
+		{
+			name:    "image-sensitive agent path",
+			content: "internal/agent/opencode2.go\n",
+			want:    "code=true\nexec=true\nharness=true\nimage=true\n",
+		},
+		{name: "image-inert sdk pin", content: "go.mod\n", want: "code=true\nexec=true\nharness=true\nimage=false\n"},
+		{
+			name:    "image-sensitive guest path",
+			content: "internal/sandbox/guest/helper.go\n",
+			want:    "code=true\nexec=true\nharness=false\nimage=true\n",
+		},
 		{
 			name:    "interior blank line is code",
 			content: "README.md\n\nREADME.md\n",
-			want:    "code=true\nexec=true\nharness=false\n",
+			want:    "code=true\nexec=true\nharness=false\nimage=false\n",
 		},
 	}
 	for _, tc := range cases {
@@ -129,7 +143,7 @@ func TestRunClassifyChangesLargeList(t *testing.T) {
 	if status != 0 {
 		t.Fatalf("status = %d, want 0; stderr: %s", status, stderr.String())
 	}
-	want := "code=true\nexec=true\nharness=false\n"
+	want := "code=true\nexec=true\nharness=false\nimage=false\n"
 	if stdout.String() != want {
 		t.Fatalf("stdout = %q, want %q", stdout.String(), want)
 	}
@@ -142,7 +156,7 @@ func TestRunDispatchesClassifyChanges(t *testing.T) {
 	if status != 0 {
 		t.Fatalf("status = %d, want 0; stderr: %s", status, stderr.String())
 	}
-	want := "code=false\nexec=true\nharness=false\n"
+	want := "code=false\nexec=true\nharness=false\nimage=false\n"
 	if stdout.String() != want {
 		t.Fatalf("stdout = %q, want %q", stdout.String(), want)
 	}

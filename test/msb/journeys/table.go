@@ -18,6 +18,7 @@ var Journeys = []Journey{
 	strictClaudeSeedJourney,
 	strictClaudeSubscriptionSeedJourney,
 	strictPiSeedJourney,
+	strictPiSaveJourney,
 	setupInstructionsJourney, strictClaudeSaveJourney,
 	reviewSaveJourney,
 	strictCodexSeedJourney,
@@ -154,6 +155,11 @@ var Exemptions = map[string]map[string]string{
 	strictPiSeedJourney.Name: exemptionsFor(
 		strictPiSeedJourney,
 		"the strict-pi-seed journey drives pi's settings.json, models.json and mcp.json seed (#1461)",
+		nil,
+	),
+	strictPiSaveJourney.Name: exemptionsFor(
+		strictPiSaveJourney,
+		"the strict-pi-save journey saves pi's settings.json write-back; the other harnesses have their own save journeys (#1461)",
 		nil,
 	),
 	setupInstructionsJourney.Name: exemptionsFor(

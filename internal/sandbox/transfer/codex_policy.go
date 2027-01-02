@@ -37,8 +37,10 @@ const (
 	keyCodexAPIVersion     = "api-version"
 	codexReadOnly          = "read-only"
 	codexFullAccess        = "danger-full-access"
+	codexWorkspaceWrite    = "workspace-write"
 	codexShellTool         = "shell_tool"
 	codexSearchOff         = "disabled"
+	codexApprovalNever     = "never"
 	// codexAuthHeader is the header codex sends a provider's key in.
 	codexAuthHeader = "authorization"
 )
@@ -85,6 +87,8 @@ var (
 		{keyCodexTUI, "model_availability_nux"},
 		{keyCodexTUI, "screen_reader_detection_done"},
 	}
+	// codexSandboxModes are the sandbox modes codex names.
+	codexSandboxModes = []string{codexReadOnly, codexWorkspaceWrite, codexFullAccess}
 	// codexOmittableTopLevel are the top-level entries that run a command, load
 	// code or send telemetry; the user tier may authorize them, and the seed may
 	// leave them out.
@@ -168,10 +172,10 @@ func (codexPolicy) Decides(keyPath []string, node *configdecode.TransferValue, c
 }
 
 // unreviewedForSave marks a value the walk keeps for comparison but the save
-// leaves out: codex's unreviewed approval policy value.
+// leaves out: codex's unreviewed approval policy values other than never.
 func (codexPolicy) unreviewedForSave(keyPath []string, node *configdecode.TransferValue) bool {
 	return len(keyPath) == 1 && keyPath[0] == keyCodexApprovalPolicy &&
-		codexApprovalDecision(node).Disposition == Unreviewed
+		node.Scalar != codexApprovalNever && codexApprovalDecision(node).Disposition == Unreviewed
 }
 
 // DropState removes codex's own state and its hooks, which are imported on
@@ -209,20 +213,27 @@ func (codexPolicy) OmittableEntries(document *configdecode.TransferDocument) [][
 	return entries
 }
 
-// codexSecurityConsent is the consent a changed reviewed security setting needs.
-// An unreviewed value is never asked: it is left out instead.
+// codexSecurityConsent is the consent a changed reviewed security setting needs,
+// and one for approval_policy never, which runs commands without asking. An
+// unreviewed value other than never is not asked: it is left out instead.
 func codexSecurityConsent(
 	_ opencode2Policy, keyPath []string, node *configdecode.TransferValue, _ *PolicyContext,
 ) (Consent, bool) {
 	if len(keyPath) != 1 || node.Kind != configdecode.TransferString {
 		return Consent{}, false
 	}
-	if keyPath[0] == keyCodexApprovalPolicy && codexApprovalDecision(node).Disposition != Allow {
+	approvalNever := keyPath[0] == keyCodexApprovalPolicy && node.Scalar == codexApprovalNever
+	if keyPath[0] == keyCodexApprovalPolicy && !approvalNever &&
+		codexApprovalDecision(node).Disposition != Allow {
 		return Consent{}, false
 	}
-	return Consent{
-		Kind: ConsentSecurity, Provider: "", Host: "", EnvVar: "", Integration: keyPath[0],
-	}, true
+	consent := Consent{
+		Kind: ConsentSecurity, Provider: "", Host: "", EnvVar: "", Integration: keyPath[0], Effect: "",
+	}
+	if approvalNever {
+		consent.Effect = "codex then runs commands without asking"
+	}
+	return consent, true
 }
 
 func codexModelProviderConsent(
@@ -299,7 +310,6 @@ var codexRows = func() []policyRow {
 	verbosityLevels := []string{"low", "medium", "high"}
 	searchModes := []string{codexSearchOff, "cached", "indexed", "live"}
 	fileOpeners := []string{"vscode", "vscode-insiders", "windsurf", "cursor", jsonNone}
-	sandboxModes := []string{codexReadOnly, "workspace-write", codexFullAccess}
 	return []policyRow{
 		row(pathRow(codexCredentialStoreDecision),
 			named(secretshape.CredentialStoreKey, secretshape.MCPCredentialStoreKey)).havingWordEffect(
@@ -363,12 +373,12 @@ var codexRows = func() []policyRow {
 		row(valueRow(codexApprovalDecision), named(keyCodexApprovalPolicy)).
 			saved().comparing(CompareHeld).consenting(codexSecurityConsent).
 			havingEffect(codexApprovalEffect),
-		row(wordRow(sandboxModes...), named(keyCodexSandboxMode)).
+		row(pathRow(codexSandboxModeDecision), named(keyCodexSandboxMode)).
 			saved().comparing(CompareHeld).consenting(codexSecurityConsent).
 			havingWordValues(map[string]settingEffect{
-				codexReadOnly:     restricts("codex keeps its commands from writing").otherwise(codexSandboxDefault),
-				"workspace-write": restricts("codex limits where its commands write").otherwise(codexSandboxDefault),
-				codexFullAccess:   harmless,
+				codexReadOnly:       restricts("codex keeps its commands from writing").otherwise(codexSandboxDefault),
+				codexWorkspaceWrite: restricts("codex limits where its commands write").otherwise(codexSandboxDefault),
+				codexFullAccess:     harmless,
 			}, undecided),
 
 		row(objectRow, providers).saved().having(harmless),
@@ -484,6 +494,24 @@ const (
 	codexApprovalDefault = "`on-request`"
 )
 
+// codexSandboxLeftOutMeaning is why the seed leaves codex's workspace-write
+// sandbox out: its commands already run inside a VM that is the boundary the
+// setting would add a second sandbox for. NotRead() counts it among the
+// refusals an import may leave out without asking.
+const codexSandboxLeftOutMeaning = "codex's own sandbox is redundant: the VM is the boundary, and codex then searches the web live unless `web_search` is `disabled` or `indexed`"
+
+// codexSandboxModeDecision refuses the workspace-write sandbox on the host
+// seed, where its commands run inside the VM that already is their boundary,
+// and adopts a session's value in the write-back like any reviewed setting.
+func codexSandboxModeDecision(_ []string, node *configdecode.TransferValue, ctx *PolicyContext) Decision {
+	if node.Scalar == codexWorkspaceWrite && ctx.Direction != TransferWriteBack {
+		decision := refuse(ReasonValueOutsideDomain)
+		decision.Meaning = codexSandboxLeftOutMeaning
+		return decision
+	}
+	return wordIn(node, slices.Contains(codexSandboxModes, node.Scalar))
+}
+
 // codexSandboxMode is the document's sandbox mode, or the launcher's default
 // from the system config when it sets none.
 func codexSandboxMode(document *configdecode.TransferDocument) string {
@@ -502,7 +530,7 @@ var codexApprovalEffect rowEffect = func(
 	switch node.Scalar {
 	case "on-request":
 		return harmless
-	case "never":
+	case codexApprovalNever:
 		if codexSandboxMode(document) == codexReadOnly {
 			return restricts("the agent cannot ask to leave its read-only sandbox").otherwise(codexApprovalDefault)
 		}
@@ -716,11 +744,10 @@ func codexBearerTokenDecision(keyPath []string, node *configdecode.TransferValue
 func codexMCPKeyBinding(
 	document *configdecode.TransferDocument, server []string,
 ) (CredentialBinding, bool) {
-	endpoint, ok := codexMCPServerURL(lookupMember(document, append(slices.Clone(server), "url")...))
+	host, ok := remoteMCPHost(lookupMember(document, append(slices.Clone(server), "url")...))
 	if !ok {
 		return CredentialBinding{}, false
 	}
-	host := strings.ToLower(endpoint.Hostname())
 	return CredentialBinding{
 		Provider: "mcp-" + server[1], EnvVar: "", Hosts: []string{host}, Host: host,
 		HeaderField: codexAuthHeader, Form: ReferenceVariable,
@@ -779,26 +806,37 @@ func codexVariableKeyDecision(
 	return decision
 }
 
-// codexMCPServerURL parses an MCP server URL that names its https host
-// literally: a plain DNS name with no userinfo, query or fragment, and no
-// reference or dollar expansion.
-func codexMCPServerURL(node *configdecode.TransferValue) (*url.URL, bool) {
+// remoteMCPHost parses an MCP server URL that names its https host literally:
+// a plain DNS name with no userinfo, query or fragment, and no reference or
+// dollar expansion. It returns the lower-cased host.
+func remoteMCPHost(node *configdecode.TransferValue) (string, bool) {
 	if node == nil || holdsReference(node.Scalar) ||
 		strings.Contains(node.Scalar, "$") ||
 		strings.ContainsFunc(node.Scalar, func(character rune) bool {
 			return unicode.IsSpace(character) || unicode.IsControl(character)
 		}) {
-		return nil, false
+		return "", false
 	}
 	endpoint, err := url.Parse(node.Scalar)
 	if err != nil || endpoint.Scheme != schemeHTTPS || endpoint.User != nil ||
 		strings.ContainsAny(node.Scalar, "?#") {
-		return nil, false
+		return "", false
 	}
 	host := strings.ToLower(endpoint.Hostname())
 	if !plainDNSName.MatchString(host) || ambiguousHostSpelling(host) {
+		return "", false
+	}
+	return host, true
+}
+
+// codexMCPServerURL parses an MCP server URL that names its https host
+// literally: a plain DNS name with no userinfo, query or fragment, and no
+// reference or dollar expansion.
+func codexMCPServerURL(node *configdecode.TransferValue) (*url.URL, bool) {
+	if _, ok := remoteMCPHost(node); !ok {
 		return nil, false
 	}
+	endpoint, _ := url.Parse(node.Scalar)
 	return endpoint, true
 }
 
