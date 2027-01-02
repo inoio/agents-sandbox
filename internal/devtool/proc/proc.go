@@ -40,6 +40,10 @@ var procClock clock = realClock{}
 
 var createTempFile = os.CreateTemp
 
+var createPipe = os.Pipe
+
+var streamDrainTimeout = defaultGrace
+
 var kill = syscall.Kill
 
 // Options controls one child execution.
@@ -246,12 +250,12 @@ func startStreamingProcess(
 		}
 		stdinFile = file
 	}
-	stdoutReader, stdoutWriter, err := os.Pipe()
+	stdoutReader, stdoutWriter, err := createPipe()
 	if err != nil {
 		cleanupStdin(stdinFile)
 		return nil, newError(err.Error(), 2, false)
 	}
-	stderrReader, stderrWriter, err := os.Pipe()
+	stderrReader, stderrWriter, err := createPipe()
 	if err != nil {
 		_ = stdoutReader.Close()
 		_ = stdoutWriter.Close()
@@ -311,7 +315,7 @@ func (p *streamingProcess) waitCopies() {
 		p.copies.Wait()
 		close(done)
 	}()
-	timer := time.NewTimer(defaultGrace)
+	timer := time.NewTimer(streamDrainTimeout)
 	defer timer.Stop()
 	select {
 	case <-done:

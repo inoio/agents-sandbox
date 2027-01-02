@@ -556,6 +556,124 @@ func TestRunStream(t *testing.T) {
 			t.Fatalf("RunStream: %v", err)
 		}
 	})
+
+	t.Run("empty command fails", func(t *testing.T) {
+		err := RunStream(context.Background(), nil, Options{}, nil, nil)
+		var commandErr *Error
+		if !errors.As(err, &commandErr) || commandErr.ExitCode != 1 {
+			t.Fatalf("err = %v, want *Error with status 1", err)
+		}
+	})
+
+	t.Run("canceled context does not start", func(t *testing.T) {
+		ctx, cancel := context.WithCancel(context.Background())
+		cancel()
+		err := RunStream(ctx, []string{"touch", filepath.Join(t.TempDir(), "started")}, Options{}, nil, nil)
+		var commandErr *Error
+		if !errors.As(err, &commandErr) ||
+			commandErr.ExitCode != 1 ||
+			commandErr.Stderr != context.Canceled.Error() {
+			t.Fatalf("err = %v, want canceled status 1", err)
+		}
+	})
+
+	t.Run("forwards stdin", func(t *testing.T) {
+		stdout := newNotifyingWriter()
+		stderr := newNotifyingWriter()
+		err := RunStream(
+			context.Background(),
+			helperCommand(t),
+			Options{Stdin: []byte("hello"), Env: helperEnv("echo", "PROC_HELPER_VALUE=value")},
+			stdout,
+			stderr,
+		)
+		if err != nil {
+			t.Fatalf("RunStream: %v", err)
+		}
+		if !strings.Contains(stdout.String(), "stdin=hello\n") {
+			t.Fatalf("stdout = %q, want stdin echo", stdout.String())
+		}
+	})
+
+	t.Run("start failure reports diagnostic and status", func(t *testing.T) {
+		missing := filepath.Join(t.TempDir(), "missing-command")
+		err := RunStream(context.Background(), []string{missing}, Options{}, nil, nil)
+		var commandErr *Error
+		if !errors.As(err, &commandErr) {
+			t.Fatalf("err = %v (%T), want *Error", err, err)
+		}
+		if commandErr.ExitCode != 2 || !strings.Contains(commandErr.Stderr, "missing-command") {
+			t.Fatalf("Error = %+v, want start failure status 2", commandErr)
+		}
+	})
+
+	t.Run("stdout pipe failure returns setup error", func(t *testing.T) {
+		previous := createPipe
+		t.Cleanup(func() { createPipe = previous })
+		createPipe = func() (*os.File, *os.File, error) {
+			return nil, nil, errors.New("pipe failed")
+		}
+		err := RunStream(context.Background(), []string{"/bin/true"}, Options{}, nil, nil)
+		var commandErr *Error
+		if !errors.As(err, &commandErr) || commandErr.ExitCode != 2 {
+			t.Fatalf("err = %v, want setup error status 2", err)
+		}
+	})
+
+	t.Run("stderr pipe failure closes the first pipe", func(t *testing.T) {
+		previous := createPipe
+		t.Cleanup(func() { createPipe = previous })
+		calls := 0
+		createPipe = func() (*os.File, *os.File, error) {
+			calls++
+			if calls == 2 {
+				return nil, nil, errors.New("stderr pipe failed")
+			}
+			return previous()
+		}
+		err := RunStream(context.Background(), []string{"/bin/true"}, Options{}, nil, nil)
+		var commandErr *Error
+		if !errors.As(err, &commandErr) || commandErr.ExitCode != 2 {
+			t.Fatalf("err = %v, want setup error status 2", err)
+		}
+	})
+
+	t.Run("cancellation during setup cleans pipes", func(t *testing.T) {
+		previous := createPipe
+		t.Cleanup(func() { createPipe = previous })
+		ctx, cancel := context.WithCancel(context.Background())
+		defer cancel()
+		createPipe = func() (*os.File, *os.File, error) {
+			reader, writer, err := previous()
+			cancel()
+			return reader, writer, err
+		}
+		err := RunStream(ctx, []string{"/bin/true"}, Options{Stdin: []byte("x")}, nil, nil)
+		var commandErr *Error
+		if !errors.As(err, &commandErr) || commandErr.ExitCode != 1 {
+			t.Fatalf("err = %v, want canceled status 1", err)
+		}
+	})
+}
+
+func TestWaitCopiesClosesReadersOnTimeout(t *testing.T) {
+	previous := streamDrainTimeout
+	streamDrainTimeout = 10 * time.Millisecond
+	t.Cleanup(func() { streamDrainTimeout = previous })
+	reader, writer, err := os.Pipe()
+	if err != nil {
+		t.Fatalf("os.Pipe: %v", err)
+	}
+	defer writer.Close()
+	var process streamingProcess
+	process.readers = []*os.File{reader}
+	process.copies.Add(1)
+	go copyStream(&process.copies, io.Discard, reader, &sync.Mutex{})
+	process.waitCopies()
+	if _, err := reader.Read(make([]byte, 1)); !errors.Is(err, os.ErrClosed) {
+		t.Fatalf("reader read after timeout = %v, want closed", err)
+	}
+	process.cleanup()
 }
 
 func TestRunCanceledContextDoesNotStart(t *testing.T) {
