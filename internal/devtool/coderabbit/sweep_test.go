@@ -99,6 +99,7 @@ type sweepFake struct {
 	reviews           map[int][]gh.Review
 	comments          map[int][]gh.IssueComment
 	events            map[int][]gh.IssueEvent
+	timeline          map[int][]gh.IssueEvent
 	checks            map[int][]map[string]any
 	files             map[int][]gh.ChangedFile
 	headReads         map[int]string
@@ -108,6 +109,7 @@ type sweepFake struct {
 	queued            map[int]bool
 	autoMerge         map[int]bool
 	states            map[int]string
+	compareRaw        map[string]string
 	allowanceComments []gh.IssueComment
 	allowanceEvents   []gh.IssueEvent
 	readErrors        []sweepFakeError
@@ -127,6 +129,7 @@ func newSweepFake() *sweepFake {
 		reviews:           map[int][]gh.Review{},
 		comments:          map[int][]gh.IssueComment{},
 		events:            map[int][]gh.IssueEvent{},
+		timeline:          map[int][]gh.IssueEvent{},
 		checks:            map[int][]map[string]any{},
 		files:             map[int][]gh.ChangedFile{},
 		headReads:         map[int]string{},
@@ -136,6 +139,7 @@ func newSweepFake() *sweepFake {
 		queued:            map[int]bool{},
 		autoMerge:         map[int]bool{},
 		states:            map[int]string{},
+		compareRaw:        map[string]string{},
 		allowanceComments: nil,
 		allowanceEvents:   nil,
 		readErrors:        nil,
@@ -313,6 +317,12 @@ func (f *sweepFake) handleAPI(path string) (string, error) {
 	if path == "user" {
 		return fmt.Sprintf("{\"login\":%q}", f.login), nil
 	}
+	if spec, ok := strings.CutPrefix(path, "repos/{owner}/{repo}/compare/"); ok {
+		if raw, found := f.compareRaw[spec]; found {
+			return raw, nil
+		}
+		return "{}", nil
+	}
 	switch {
 	case strings.HasPrefix(path, "repos/{owner}/{repo}/issues/comments?"):
 		return marshalSweepSlice(f.allowanceComments)
@@ -360,7 +370,7 @@ func (f *sweepFake) handleAPI(path string) (string, error) {
 	case parts[3] == "issues" && parts[5] == "events":
 		return marshalSweepSlice(f.events[number])
 	case parts[3] == "issues" && parts[5] == "timeline":
-		return "[]", nil
+		return marshalSweepSlice(f.timeline[number])
 	default:
 		return "", fmt.Errorf("unexpected api path: %s", path)
 	}
@@ -510,19 +520,33 @@ func (h *sweepHarness) setReviews(number int, reviews ...gh.Review) {
 	h.fake.reviews[number] = reviews
 }
 
-func (h *sweepHarness) setComments(number int, comments ...gh.IssueComment) {
+func (h *sweepHarness) setComments(comments ...gh.IssueComment) {
 	h.t.Helper()
-	h.fake.comments[number] = comments
+	h.fake.comments[42] = comments
 }
 
-func (h *sweepHarness) setEvents(number int, events ...gh.IssueEvent) {
+func (h *sweepHarness) setEvents(events ...gh.IssueEvent) {
 	h.t.Helper()
-	h.fake.events[number] = events
+	h.fake.events[42] = events
+}
+
+func (h *sweepHarness) setTimeline(events ...gh.IssueEvent) {
+	h.t.Helper()
+	h.fake.timeline[42] = events
 }
 
 func (h *sweepHarness) setChecks(number int, checks ...map[string]any) {
 	h.t.Helper()
 	h.fake.checks[number] = checks
+}
+
+func (h *sweepHarness) setCompare(base, head string, payload any) {
+	h.t.Helper()
+	data, err := json.Marshal(payload)
+	if err != nil {
+		h.t.Fatalf("marshal compare payload: %v", err)
+	}
+	h.fake.compareRaw[base+"..."+head] = string(data)
 }
 
 func (h *sweepHarness) setQueued(number int) {
@@ -1151,7 +1175,7 @@ func TestRequestCoderabbitReviewSummaryCoverage(t *testing.T) {
 			if login == "" {
 				login = "coderabbitai[bot]"
 			}
-			h.setComments(42, sweepSummaryComment(login, testCase.body, at))
+			h.setComments(sweepSummaryComment(login, testCase.body, at))
 
 			status := h.run(RequestReviewOptions{SettleWindow: 900 * time.Second})
 
@@ -1419,8 +1443,8 @@ func TestRequestCoderabbitReviewRecentActivity(t *testing.T) {
 		for _, testCase := range cases {
 			h := newSweepHarness(t)
 			h.addPR(sweepPRFixture{number: 42, head: "head42", headDate: testCase.headDate})
-			h.setEvents(42, testCase.events...)
-			h.setComments(42, testCase.comments...)
+			h.setEvents(testCase.events...)
+			h.setComments(testCase.comments...)
 
 			status := h.run(RequestReviewOptions{SettleWindow: 900 * time.Second})
 
@@ -1553,7 +1577,8 @@ func TestRequestCoderabbitReviewListStackMember(t *testing.T) {
 	if status != 0 {
 		t.Fatalf("status = %d, want 0; stderr: %s", status, h.stderr.String())
 	}
-	want := "12:00:00 PR #2: would label review-ready\n"
+	want := "12:00:00 PR #2: would label review-ready" +
+		" (score 5: stack -2, functional +4, semantic +3, diff +0)\n"
 	if h.stdout.String() != want {
 		t.Fatalf("stdout = %q, want %q", h.stdout.String(), want)
 	}
@@ -1591,7 +1616,7 @@ func TestRequestCoderabbitReviewOrderingAndOutput(t *testing.T) {
 		h.assertWrites("pr comment 42 --body @coderabbitai review")
 	})
 
-	t.Run("selection prefers labelled, then oldest head, then lowest number", func(t *testing.T) {
+	t.Run("selection tie-breakers prefer labelled, then oldest head, then lowest number", func(t *testing.T) {
 		cases := []struct {
 			name  string
 			prs   []sweepPRFixture
@@ -1713,9 +1738,12 @@ func TestRequestCoderabbitReviewOrderingAndOutput(t *testing.T) {
 		if status != 0 {
 			t.Fatalf("status = %d, want 0; stderr: %s", status, h.stderr.String())
 		}
-		want := "12:00:00 PR #5: would comment @coderabbitai review\n" +
-			"12:00:00 PR #2: would label review-ready\n" +
-			"12:00:00 PR #3: would label review-ready\n"
+		want := "12:00:00 PR #5: would comment @coderabbitai review" +
+			" (score 7: stack 0, functional +4, semantic +3, diff +0)\n" +
+			"12:00:00 PR #2: would label review-ready" +
+			" (score 7: stack 0, functional +4, semantic +3, diff +0)\n" +
+			"12:00:00 PR #3: would label review-ready" +
+			" (score 7: stack 0, functional +4, semantic +3, diff +0)\n"
 		if h.stdout.String() != want {
 			t.Fatalf("stdout = %q, want %q", h.stdout.String(), want)
 		}
@@ -2295,7 +2323,7 @@ func TestRequestCoderabbitReviewMalformedActivityTimestamps(t *testing.T) {
 	t.Run("comment timestamp", func(t *testing.T) {
 		h := newSweepHarness(t)
 		h.addPR(sweepPRFixture{number: 42, head: "head42"})
-		h.setComments(42, gh.IssueComment{
+		h.setComments(gh.IssueComment{
 			User:      gh.User{Login: "me"},
 			Body:      "@coderabbitai review",
 			CreatedAt: "not-a-time",
@@ -2315,7 +2343,7 @@ func TestRequestCoderabbitReviewMalformedActivityTimestamps(t *testing.T) {
 	t.Run("event timestamp", func(t *testing.T) {
 		h := newSweepHarness(t)
 		h.addPR(sweepPRFixture{number: 42, head: "head42"})
-		h.setEvents(42, gh.IssueEvent{
+		h.setEvents(gh.IssueEvent{
 			Event:     "labeled",
 			Label:     gh.Label{Name: "review-ready"},
 			Actor:     gh.User{Login: "me"},
@@ -2582,6 +2610,1488 @@ func TestWaitForAllowanceOutcomes(t *testing.T) {
 	})
 }
 
+func evaluateCandidateScore(t *testing.T, h *sweepHarness) sweepScore {
+	t.Helper()
+	run := h.directRun()
+	if code := run.discoverCandidates(); code != 0 {
+		t.Fatalf("discoverCandidates code = %d; stderr: %s", code, h.stderr.String())
+	}
+	for index := range run.candidates {
+		if run.candidates[index].number != 42 {
+			continue
+		}
+		eligible, code := run.evaluateCandidate(&run.candidates[index])
+		if !eligible || code != 0 {
+			t.Fatalf("evaluateCandidate(42) = %v/%d; stderr: %s", eligible, code, h.stderr.String())
+		}
+		return run.candidates[index].score
+	}
+	t.Fatal("candidate 42 was not discovered")
+	return sweepScore{}
+}
+
+func sweepComparePayload(lines int, patch string) map[string]any {
+	return map[string]any{
+		"files": []any{map[string]any{
+			"filename":  "internal/foo.go",
+			"status":    "modified",
+			"additions": lines,
+			"deletions": 0,
+			"patch":     patch,
+		}},
+	}
+}
+
+func TestRequestCoderabbitReviewPreferenceDiscoveryDepth(t *testing.T) {
+	h := newSweepHarness(t)
+	h.addPR(sweepPRFixture{number: 1, head: "h1", branch: "lower", base: "main", draft: true})
+	h.addPR(sweepPRFixture{number: 2, head: "h2", branch: "middle", base: "lower", draft: true})
+	h.addPR(sweepPRFixture{number: 3, head: "h3", branch: "upper", base: "middle"})
+	h.addPR(sweepPRFixture{number: 4, head: "h4", branch: "orphanHead", base: "missing", draft: true})
+	h.addPR(sweepPRFixture{number: 5, head: "h5", branch: "onOrphan", base: "orphanHead"})
+	h.addPR(sweepPRFixture{number: 6, head: "h6", branch: "loopA", base: "loopB", draft: true})
+	h.addPR(sweepPRFixture{number: 7, head: "h7", branch: "loopB", base: "loopA", draft: true})
+	h.addPR(sweepPRFixture{number: 8, head: "h8", branch: "onLoop", base: "loopA"})
+	run := h.directRun()
+	if code := run.discoverCandidates(); code != 0 {
+		t.Fatalf("discoverCandidates code = %d; stderr: %s", code, h.stderr.String())
+	}
+	want := map[int]int{3: 2, 5: 3, 8: 3}
+	for _, candidate := range run.candidates {
+		if depth, found := want[candidate.number]; found {
+			if candidate.depth != depth {
+				t.Errorf("candidate #%d depth = %d, want %d", candidate.number, candidate.depth, depth)
+			}
+			delete(want, candidate.number)
+		}
+	}
+	if len(want) != 0 {
+		t.Fatalf("discovered candidates missing expected numbers: %v", want)
+	}
+}
+
+func TestRequestCoderabbitReviewPreferenceFunctional(t *testing.T) {
+	classifier := func(_ context.Context, paths []string) (bool, error) {
+		for _, path := range paths {
+			if strings.HasSuffix(path, ".go") {
+				return true, nil
+			}
+		}
+		return false, nil
+	}
+	t.Run("tests plus docs are not functional", func(t *testing.T) {
+		h := newSweepHarness(t)
+		h.classifier = classifier
+		h.addPR(sweepPRFixture{
+			number: 42, head: "head42",
+			files: []string{"internal/foo_test.go", "docs/guide.md"},
+		})
+		score := evaluateCandidateScore(t, h)
+		if score.functional != 0 {
+			t.Fatalf("functional score = %d, want 0", score.functional)
+		}
+	})
+
+	t.Run("secondary classifier failure neutralizes functional", func(t *testing.T) {
+		h := newSweepHarness(t)
+		h.addPR(sweepPRFixture{
+			number: 42, head: "head42",
+			files: []string{"internal/foo_test.go", "internal/foo.go"},
+		})
+		calls := 0
+		h.classifier = func(context.Context, []string) (bool, error) {
+			calls++
+			if calls == 1 {
+				return true, nil
+			}
+			return false, errors.New("boom")
+		}
+		run := h.directRun()
+		if code := run.discoverCandidates(); code != 0 {
+			t.Fatalf("discoverCandidates code = %d; stderr: %s", code, h.stderr.String())
+		}
+		if len(run.candidates) != 1 {
+			t.Fatalf("candidates = %d, want 1", len(run.candidates))
+		}
+		eligible, code := run.evaluateCandidate(&run.candidates[0])
+		if !eligible || code != 0 {
+			t.Fatalf("evaluateCandidate = %v/%d, want true/0; stderr: %s", eligible, code, h.stderr.String())
+		}
+		if run.candidates[0].score.functional != 0 {
+			t.Fatalf("functional score = %d, want 0", run.candidates[0].score.functional)
+		}
+	})
+
+	t.Run("production code is functional", func(t *testing.T) {
+		h := newSweepHarness(t)
+		h.classifier = classifier
+		h.addPR(sweepPRFixture{
+			number: 42, head: "head42", files: []string{"internal/foo.go"},
+		})
+		score := evaluateCandidateScore(t, h)
+		if score.functional != 4 {
+			t.Fatalf("functional score = %d, want 4", score.functional)
+		}
+	})
+}
+
+func TestClassificationFunctionalEdgeCases(t *testing.T) {
+	runClassification := func(
+		t *testing.T,
+		files []string,
+		classifier func(context.Context, []string) (bool, error),
+	) (bool, bool, int) {
+		t.Helper()
+		h := newSweepHarness(t)
+		h.addPR(sweepPRFixture{number: 42, head: "head42", files: files})
+		h.classifier = classifier
+		run := h.directRun()
+		return run.classification(&sweepCandidate{
+			number:       42,
+			head:         "head42",
+			changedFiles: len(files),
+		})
+	}
+
+	t.Run("all test paths stay non-functional even when the classifier accepts everything", func(t *testing.T) {
+		hasCode, functional, code := runClassification(
+			t,
+			[]string{"internal/a_test.go"},
+			func(context.Context, []string) (bool, error) { return true, nil },
+		)
+		if !hasCode || functional || code != 0 {
+			t.Fatalf("classification = %v/%v/%d, want true/false/0", hasCode, functional, code)
+		}
+	})
+
+	t.Run("mixed paths classify non-test paths as functional", func(t *testing.T) {
+		hasCode, functional, code := runClassification(
+			t,
+			[]string{"internal/a_test.go", "internal/a.go"},
+			func(_ context.Context, paths []string) (bool, error) {
+				return strings.Contains(strings.Join(paths, ","), ".go"), nil
+			},
+		)
+		if !hasCode || !functional || code != 0 {
+			t.Fatalf("classification = %v/%v/%d, want true/true/0", hasCode, functional, code)
+		}
+	})
+
+	t.Run("secondary classification error neutralizes functional", func(t *testing.T) {
+		calls := 0
+		hasCode, functional, code := runClassification(
+			t,
+			[]string{"internal/a_test.go", "internal/a.go"},
+			func(context.Context, []string) (bool, error) {
+				calls++
+				if calls == 1 {
+					return true, nil
+				}
+				return true, errors.New("boom")
+			},
+		)
+		if !hasCode || functional || code != 0 {
+			t.Fatalf("classification = %v/%v/%d, want true/false/0", hasCode, functional, code)
+		}
+	})
+
+	t.Run("missing code skips secondary classification", func(t *testing.T) {
+		calls := 0
+		hasCode, functional, code := runClassification(
+			t,
+			[]string{"internal/a_test.go", "internal/a.go"},
+			func(context.Context, []string) (bool, error) {
+				calls++
+				return calls > 1, nil
+			},
+		)
+		if hasCode || functional || code != 0 {
+			t.Fatalf("classification = %v/%v/%d, want false/false/0", hasCode, functional, code)
+		}
+		if calls != 1 {
+			t.Fatalf("classifier calls = %d, want 1", calls)
+		}
+	})
+}
+
+func TestRequestCoderabbitReviewPreferenceSemanticAndDiff(t *testing.T) {
+	review := gh.Review{
+		User:        gh.User{Login: "coderabbitai[bot]"},
+		Body:        "findings",
+		State:       "COMMENTED",
+		CommitID:    "old",
+		SubmittedAt: sweepNow.Add(-time.Hour).Format(time.RFC3339),
+	}
+
+	t.Run("identical contribution is rebase-only", func(t *testing.T) {
+		h := newSweepHarness(t)
+		h.addPR(sweepPRFixture{number: 42, head: "new", files: []string{"internal/foo.go"}})
+		h.setReviews(42, review)
+		h.setCompare("main", "old", sweepComparePayload(10, "same"))
+		h.setCompare("main", "new", sweepComparePayload(10, "same"))
+
+		score := evaluateCandidateScore(t, h)
+
+		if score.semantic != -3 || score.diff != 0 {
+			t.Fatalf("semantic/diff = %d/%d, want -3/0", score.semantic, score.diff)
+		}
+	})
+
+	t.Run("changed contribution adds semantic and delta diff bucket", func(t *testing.T) {
+		h := newSweepHarness(t)
+		h.addPR(sweepPRFixture{number: 42, head: "new", files: []string{"internal/foo.go"}})
+		h.setReviews(42, review)
+		h.setCompare(
+			"main",
+			"old",
+			sweepComparePayload(10, "@@ -0,0 +1,10 @@\n"+strings.Repeat("+same\n", 10)),
+		)
+		h.setCompare(
+			"main",
+			"new",
+			sweepComparePayload(7, "@@ -0,0 +1,7 @@\n"+strings.Repeat("+same\n", 7)),
+		)
+
+		score := evaluateCandidateScore(t, h)
+
+		if score.semantic != 3 || score.diff != 1 {
+			t.Fatalf("semantic/diff = %d/%d, want 3/1", score.semantic, score.diff)
+		}
+	})
+
+	t.Run("unstacked base advanced still scores changes", func(t *testing.T) {
+		h := newSweepHarness(t)
+		h.addPR(sweepPRFixture{number: 42, head: "new", files: []string{"internal/foo.go"}})
+		h.setReviews(42, review)
+		h.setCompare(
+			"main",
+			"old",
+			sweepComparePayload(
+				10,
+				"@@ -0,0 +1,10 @@\n"+strings.Repeat("+same\n", 10),
+			),
+		)
+		h.setCompare(
+			"main",
+			"new",
+			sweepComparePayload(
+				7,
+				"@@ -0,0 +1,7 @@\n"+strings.Repeat("+same\n", 7),
+			),
+		)
+
+		score := evaluateCandidateScore(t, h)
+
+		want := sweepScore{stack: 0, functional: 4, semantic: 3, diff: 1}
+		if score != want {
+			t.Fatalf("score = %+v, want %+v", score, want)
+		}
+	})
+
+	t.Run("unstacked base changed since review leaves semantic and diff neutral", func(t *testing.T) {
+		h := newSweepHarness(t)
+		h.addPR(sweepPRFixture{number: 42, head: "new", files: []string{"internal/child.go"}})
+		h.setReviews(42, review)
+		h.setEvents(gh.IssueEvent{
+			Event:     "base_ref_changed",
+			CreatedAt: sweepNow.Add(-30 * time.Minute).Format(time.RFC3339),
+		})
+		// The child was reviewed while stacked on its parent. After the parent
+		// was merged and the child retargeted to main, the historical compare
+		// still carries the parent-only file while the current compare holds
+		// only the child's change.
+		h.setCompare("main", "old", map[string]any{
+			"files": []any{map[string]any{
+				"filename":  "internal/parent.go",
+				"status":    "modified",
+				"additions": 120,
+				"deletions": 0,
+				"patch":     "@@ -0,0 +1,120 @@\n+parent",
+			}},
+		})
+		h.setCompare("main", "new", map[string]any{
+			"files": []any{map[string]any{
+				"filename":  "internal/child.go",
+				"status":    "modified",
+				"additions": 7,
+				"deletions": 0,
+				"patch":     "@@ -0,0 +1,7 @@\n+child",
+			}},
+		})
+
+		score := evaluateCandidateScore(t, h)
+
+		want := sweepScore{stack: 0, functional: 4, semantic: 0, diff: 0}
+		if score != want {
+			t.Fatalf("score = %+v, want %+v", score, want)
+		}
+		for _, call := range h.fake.recordedCalls() {
+			if strings.Contains(call, "/compare/") {
+				t.Fatalf("unexpected compare call for base-changed candidate: %s", call)
+			}
+		}
+	})
+
+	t.Run("automatic retarget after review leaves semantic and diff neutral", func(t *testing.T) {
+		h := newSweepHarness(t)
+		h.addPR(sweepPRFixture{number: 42, head: "new", files: []string{"internal/child.go"}})
+		h.setReviews(42, review)
+		h.setTimeline(gh.IssueEvent{
+			Event:     "automatic_base_change_succeeded",
+			CreatedAt: sweepNow.Add(-30 * time.Minute).Format(time.RFC3339),
+		})
+		h.setCompare("main", "old", map[string]any{
+			"files": []any{map[string]any{
+				"filename":  "internal/parent.go",
+				"status":    "modified",
+				"additions": 120,
+				"deletions": 0,
+				"patch":     "@@ -0,0 +1,120 @@\n+parent",
+			}},
+		})
+		h.setCompare("main", "new", map[string]any{
+			"files": []any{map[string]any{
+				"filename":  "internal/child.go",
+				"status":    "modified",
+				"additions": 7,
+				"deletions": 0,
+				"patch":     "@@ -0,0 +1,7 @@\n+child",
+			}},
+		})
+
+		score := evaluateCandidateScore(t, h)
+
+		want := sweepScore{stack: 0, functional: 4, semantic: 0, diff: 0}
+		if score != want {
+			t.Fatalf("score = %+v, want %+v", score, want)
+		}
+		for _, call := range h.fake.recordedCalls() {
+			if strings.Contains(call, "/compare/") {
+				t.Fatalf("unexpected compare call for base-changed candidate: %s", call)
+			}
+		}
+	})
+
+	t.Run("review after base change still scores summary-covered changes", func(t *testing.T) {
+		h := newSweepHarness(t)
+		h.addPR(sweepPRFixture{number: 42, head: "new", files: []string{"internal/child.go"}})
+		oldCommit := strings.Repeat("b", 40)
+		reviewAt := sweepNow.Add(-30 * time.Minute)
+		h.setReviews(42, gh.Review{
+			User:        gh.User{Login: "coderabbitai[bot]"},
+			Body:        "findings",
+			State:       "COMMENTED",
+			CommitID:    oldCommit,
+			SubmittedAt: reviewAt.Format(time.RFC3339),
+		})
+		summary := sweepSummaryComment(
+			"coderabbitai[bot]",
+			sweepSummaryForCommit(oldCommit),
+			sweepNow.Add(-120*time.Minute),
+		)
+		summary.UpdatedAt = sweepNow.Add(-10 * time.Minute).Format(time.RFC3339)
+		h.setComments(summary)
+		h.setEvents(gh.IssueEvent{
+			Event:     "base_ref_changed",
+			CreatedAt: sweepNow.Add(-60 * time.Minute).Format(time.RFC3339),
+		})
+		h.setCompare(
+			"main",
+			oldCommit,
+			sweepComparePayload(10, "@@ -0,0 +1,10 @@\n"+strings.Repeat("+same\n", 10)),
+		)
+		h.setCompare(
+			"main",
+			"new",
+			sweepComparePayload(7, "@@ -0,0 +1,7 @@\n"+strings.Repeat("+same\n", 7)),
+		)
+
+		score := evaluateCandidateScore(t, h)
+
+		want := sweepScore{stack: 0, functional: 4, semantic: 3, diff: 1}
+		if score != want {
+			t.Fatalf("score = %+v, want %+v", score, want)
+		}
+	})
+
+	t.Run("summary edited after base change still neutralizes since-review scores", func(t *testing.T) {
+		h := newSweepHarness(t)
+		h.addPR(sweepPRFixture{number: 42, head: "new", files: []string{"internal/child.go"}})
+		oldCommit := strings.Repeat("a", 40)
+		summary := sweepSummaryComment(
+			"coderabbitai[bot]",
+			sweepSummaryForCommit(oldCommit),
+			sweepNow.Add(-90*time.Minute),
+		)
+		summary.UpdatedAt = sweepNow.Add(-10 * time.Minute).Format(time.RFC3339)
+		h.setComments(summary)
+		h.setEvents(gh.IssueEvent{
+			Event:     "base_ref_changed",
+			CreatedAt: sweepNow.Add(-45 * time.Minute).Format(time.RFC3339),
+		})
+		h.setCompare("main", oldCommit, map[string]any{
+			"files": []any{map[string]any{
+				"filename":  "internal/parent.go",
+				"status":    "modified",
+				"additions": 120,
+				"deletions": 0,
+				"patch":     "@@ -0,0 +1,120 @@\n+parent",
+			}},
+		})
+		h.setCompare("main", "new", map[string]any{
+			"files": []any{map[string]any{
+				"filename":  "internal/child.go",
+				"status":    "modified",
+				"additions": 7,
+				"deletions": 0,
+				"patch":     "@@ -0,0 +1,7 @@\n+child",
+			}},
+		})
+
+		score := evaluateCandidateScore(t, h)
+
+		want := sweepScore{stack: 0, functional: 4, semantic: 0, diff: 0}
+		if score != want {
+			t.Fatalf("score = %+v, want %+v", score, want)
+		}
+		for _, call := range h.fake.recordedCalls() {
+			if strings.Contains(call, "/compare/") {
+				t.Fatalf("unexpected compare call for base-changed candidate: %s", call)
+			}
+		}
+	})
+
+	t.Run("base change before review still scores changes", func(t *testing.T) {
+		h := newSweepHarness(t)
+		h.addPR(sweepPRFixture{number: 42, head: "new", files: []string{"internal/foo.go"}})
+		h.setReviews(42, review)
+		h.setEvents(gh.IssueEvent{
+			Event:     "base_ref_changed",
+			CreatedAt: sweepNow.Add(-2 * time.Hour).Format(time.RFC3339),
+		})
+		h.setCompare(
+			"main",
+			"old",
+			sweepComparePayload(10, "@@ -0,0 +1,10 @@\n"+strings.Repeat("+same\n", 10)),
+		)
+		h.setCompare(
+			"main",
+			"new",
+			sweepComparePayload(7, "@@ -0,0 +1,7 @@\n"+strings.Repeat("+same\n", 7)),
+		)
+
+		score := evaluateCandidateScore(t, h)
+
+		want := sweepScore{stack: 0, functional: 4, semantic: 3, diff: 1}
+		if score != want {
+			t.Fatalf("score = %+v, want %+v", score, want)
+		}
+	})
+
+	t.Run("never reviewed uses full contribution", func(t *testing.T) {
+		h := newSweepHarness(t)
+		h.addPR(sweepPRFixture{number: 42, head: "new", files: []string{"internal/foo.go"}})
+		h.setCompare("main", "new", sweepComparePayload(25, "full"))
+
+		score := evaluateCandidateScore(t, h)
+
+		if score.semantic != 3 || score.diff != 3 {
+			t.Fatalf("semantic/diff = %d/%d, want 3/3", score.semantic, score.diff)
+		}
+	})
+
+	t.Run("stacked rewritten parent leaves semantic and diff neutral", func(t *testing.T) {
+		h := newSweepHarness(t)
+		h.addPR(sweepPRFixture{number: 1, head: "parent", branch: "lower", draft: true})
+		h.addPR(sweepPRFixture{
+			number: 42, head: "new", branch: "upper", base: "lower",
+			files: []string{"internal/child.go"},
+		})
+		h.setReviews(42, review)
+		h.setCompare("lower", "old", map[string]any{
+			"files": []any{map[string]any{
+				"filename":  "internal/parent.go",
+				"status":    "modified",
+				"additions": 120,
+				"deletions": 0,
+				"patch":     "@@ -0,0 +1,120 @@\n+parent",
+			}},
+		})
+		h.setCompare(
+			"lower",
+			"new",
+			sweepComparePayload(7, "@@ -0,0 +1,7 @@\n+child"),
+		)
+
+		score := evaluateCandidateScore(t, h)
+
+		want := sweepScore{stack: -2, functional: 4, semantic: 0, diff: 0}
+		if score != want {
+			t.Fatalf("score = %+v, want %+v", score, want)
+		}
+	})
+
+	t.Run("stacked parent reset leaves semantic and diff neutral", func(t *testing.T) {
+		h := newSweepHarness(t)
+		h.addPR(sweepPRFixture{number: 1, head: "parent", branch: "lower", draft: true})
+		h.addPR(sweepPRFixture{
+			number: 42, head: "new", branch: "upper", base: "lower",
+			files: []string{"internal/child.go"},
+		})
+		h.setReviews(42, review)
+		// The parent reset from P to ancestor B and the child restacked onto B:
+		// base and merge base are both B, the historical compare still carries
+		// P's old parent-only change while the current compare holds only the
+		// child's change.
+		h.setCompare("lower", "old", map[string]any{
+			"base_commit":       map[string]any{"sha": "ancestor-b"},
+			"merge_base_commit": map[string]any{"sha": "ancestor-b"},
+			"files": []any{map[string]any{
+				"filename":  "internal/parent.go",
+				"status":    "modified",
+				"additions": 120,
+				"deletions": 0,
+				"patch":     "@@ -0,0 +1,120 @@\n+parent",
+			}},
+		})
+		h.setCompare("lower", "new", map[string]any{
+			"base_commit":       map[string]any{"sha": "ancestor-b"},
+			"merge_base_commit": map[string]any{"sha": "ancestor-b"},
+			"files": []any{map[string]any{
+				"filename":  "internal/child.go",
+				"status":    "modified",
+				"additions": 7,
+				"deletions": 0,
+				"patch":     "@@ -0,0 +1,7 @@\n+child",
+			}},
+		})
+
+		score := evaluateCandidateScore(t, h)
+
+		want := sweepScore{stack: -2, functional: 4, semantic: 0, diff: 0}
+		if score != want {
+			t.Fatalf("score = %+v, want %+v", score, want)
+		}
+	})
+}
+
+func TestRequestCoderabbitReviewPreferenceNeutralFallback(t *testing.T) {
+	review := gh.Review{
+		User:        gh.User{Login: "coderabbitai[bot]"},
+		Body:        "findings",
+		State:       "COMMENTED",
+		CommitID:    "old",
+		SubmittedAt: sweepNow.Add(-time.Hour).Format(time.RFC3339),
+	}
+
+	t.Run("compare failure leaves semantic and diff neutral", func(t *testing.T) {
+		h := newSweepHarness(t)
+		h.addPR(sweepPRFixture{number: 42, head: "new", files: []string{"internal/foo.go"}})
+		h.setReviews(42, review)
+		h.fake.readErrors = append(h.fake.readErrors, sweepFakeError{
+			pattern: "repos/{owner}/{repo}/compare/",
+			err:     errors.New("compare failed"),
+		})
+
+		score := evaluateCandidateScore(t, h)
+
+		want := sweepScore{stack: 0, functional: 4, semantic: 0, diff: 0}
+		if score != want {
+			t.Fatalf("score = %+v, want %+v", score, want)
+		}
+	})
+
+	t.Run("compare failure without review keeps the base score", func(t *testing.T) {
+		h := newSweepHarness(t)
+		h.addPR(sweepPRFixture{number: 42, head: "new", files: []string{"internal/foo.go"}})
+		h.fake.readErrors = append(h.fake.readErrors, sweepFakeError{
+			pattern: "repos/{owner}/{repo}/compare/",
+			err:     errors.New("compare failed"),
+		})
+
+		score := evaluateCandidateScore(t, h)
+
+		want := sweepScore{stack: 0, functional: 4, semantic: 0, diff: 0}
+		if score != want {
+			t.Fatalf("score = %+v, want %+v", score, want)
+		}
+	})
+
+	t.Run("historical compare failure leaves semantic and diff neutral", func(t *testing.T) {
+		h := newSweepHarness(t)
+		h.addPR(sweepPRFixture{number: 42, head: "new", files: []string{"internal/foo.go"}})
+		h.setReviews(42, review)
+		h.setCompare("main", "new", sweepComparePayload(7, "changed"))
+		h.fake.readErrors = append(h.fake.readErrors, sweepFakeError{
+			pattern: "compare/main...old",
+			err:     errors.New("compare failed"),
+		})
+
+		score := evaluateCandidateScore(t, h)
+
+		want := sweepScore{stack: 0, functional: 4, semantic: 0, diff: 0}
+		if score != want {
+			t.Fatalf("score = %+v, want %+v", score, want)
+		}
+	})
+
+	t.Run("timeline failure leaves reviewed candidate neutral and eligible", func(t *testing.T) {
+		h := newSweepHarness(t)
+		h.addPR(sweepPRFixture{number: 42, head: "new", files: []string{"internal/foo.go"}})
+		h.setReviews(42, review)
+		h.setCompare("main", "new", sweepComparePayload(7, "changed"))
+		h.fake.readErrors = append(h.fake.readErrors, sweepFakeError{
+			pattern: "/issues/42/timeline",
+			err:     errors.New("HTTP 502"),
+		})
+
+		score := evaluateCandidateScore(t, h)
+
+		want := sweepScore{stack: 0, functional: 4, semantic: 0, diff: 0}
+		if score != want {
+			t.Fatalf("score = %+v, want %+v", score, want)
+		}
+		for _, call := range h.fake.recordedCalls() {
+			if strings.Contains(call, "/compare/") {
+				t.Fatalf("unexpected compare call on timeline failure: %s", call)
+			}
+		}
+	})
+
+	t.Run("timeline failure without review keeps full contribution", func(t *testing.T) {
+		h := newSweepHarness(t)
+		h.addPR(sweepPRFixture{number: 42, head: "new", files: []string{"internal/foo.go"}})
+		h.setCompare("main", "new", sweepComparePayload(7, "full"))
+		h.fake.readErrors = append(h.fake.readErrors, sweepFakeError{
+			pattern: "/issues/42/timeline",
+			err:     errors.New("HTTP 502"),
+		})
+
+		score := evaluateCandidateScore(t, h)
+
+		want := sweepScore{stack: 0, functional: 4, semantic: 3, diff: 2}
+		if score != want {
+			t.Fatalf("score = %+v, want %+v", score, want)
+		}
+	})
+}
+
+func TestRequestCoderabbitReviewPreferenceLatestReviewedHead(t *testing.T) {
+	olderReview := gh.Review{
+		User:        gh.User{Login: "coderabbitai[bot]"},
+		Body:        "findings",
+		State:       "COMMENTED",
+		CommitID:    "reviewcommit",
+		SubmittedAt: sweepNow.Add(-30 * time.Minute).Format(time.RFC3339),
+	}
+	humanReview := gh.Review{
+		User:        gh.User{Login: "human"},
+		Body:        "later human review",
+		State:       "COMMENTED",
+		CommitID:    "humancommit",
+		SubmittedAt: sweepNow.Add(-time.Minute).Format(time.RFC3339),
+	}
+	reviewedCommit := strings.Repeat("a", 40)
+	summary := "<!-- This is an auto-generated comment: summarize by coderabbit.ai -->\n" +
+		"<!-- final_review_risk_start -->\n" +
+		`<!-- final_review_risk_coverage:{"kind":"reviewed","coveredCommitId":"` + reviewedCommit + `"} -->` + "\n" +
+		"<!-- final_review_risk_end -->\nNo actionable comments."
+	summaryComment := gh.IssueComment{
+		User:      gh.User{Login: "coderabbitai[bot]"},
+		Body:      summary,
+		CreatedAt: sweepNow.Add(-10 * time.Minute).Format(time.RFC3339),
+	}
+	got, epoch := latestReviewedHead(
+		[]gh.Review{olderReview, humanReview},
+		[]gh.IssueComment{summaryComment},
+		nil,
+	)
+	if got != reviewedCommit {
+		t.Fatalf("latestReviewedHead() = %q, want summary commit %q", got, reviewedCommit)
+	}
+	if epoch != -1 {
+		t.Fatalf("latestReviewedHead() epoch = %d, want -1", epoch)
+	}
+	if got, _ := latestReviewedHead([]gh.Review{olderReview, humanReview}, nil, nil); got != "reviewcommit" {
+		t.Fatalf("latestReviewedHead() without summary = %q, want reviewcommit", got)
+	}
+	if got, _ := latestReviewedHead([]gh.Review{humanReview}, nil, nil); got != "" {
+		t.Fatalf("latestReviewedHead() with only human review = %q, want empty", got)
+	}
+	unparseableSummary := gh.IssueComment{
+		User:      gh.User{Login: "coderabbitai[bot]"},
+		Body:      strings.Replace(summary, reviewedCommit, strings.Repeat("b", 40), 1),
+		CreatedAt: "not-a-timestamp",
+	}
+	if got, _ := latestReviewedHead(
+		[]gh.Review{humanReview},
+		[]gh.IssueComment{summaryComment, unparseableSummary},
+		nil,
+	); got != reviewedCommit {
+		t.Fatalf("latestReviewedHead() with unparseable summary = %q, want %q", got, reviewedCommit)
+	}
+}
+
+func sweepSummaryForCommit(commit string) string {
+	return "<!-- This is an auto-generated comment: summarize by coderabbit.ai -->\n" +
+		"<!-- final_review_risk_start -->\n" +
+		`<!-- final_review_risk_coverage:{"kind":"reviewed","coveredCommitId":"` + commit + `"} -->` + "\n" +
+		"<!-- final_review_risk_end -->\nNo actionable comments."
+}
+
+func TestSummaryReviewEpoch(t *testing.T) {
+	commitID := func(label string) string {
+		if label == "" {
+			return ""
+		}
+		encoded := fmt.Sprintf("%x", label)
+		return strings.Repeat(encoded, 40/len(encoded)+1)[:40]
+	}
+	review := func(login, body, state, commit string, at time.Time) gh.Review {
+		return gh.Review{
+			User:        gh.User{Login: login},
+			Body:        body,
+			State:       state,
+			CommitID:    commitID(commit),
+			SubmittedAt: at.UTC().Format(time.RFC3339),
+		}
+	}
+	validReview := func(commit string, at time.Time) gh.Review {
+		return review("coderabbitai[bot]", "findings", "COMMENTED", commit, at)
+	}
+	t.Run("edited summary matching a review uses the review submission epoch", func(t *testing.T) {
+		reviewAt := sweepNow.Add(-30 * time.Minute)
+		edited := gh.IssueComment{
+			User:      gh.User{Login: "coderabbitai[bot]"},
+			Body:      sweepSummaryForCommit(commitID("summarycommit")),
+			CreatedAt: sweepNow.Add(-2 * time.Hour).UTC().Format(time.RFC3339),
+			UpdatedAt: sweepNow.Add(-5 * time.Minute).UTC().Format(time.RFC3339),
+		}
+		got, epoch := latestReviewedHead(
+			[]gh.Review{validReview("summarycommit", reviewAt)},
+			[]gh.IssueComment{edited},
+			nil,
+		)
+		if got != commitID("summarycommit") {
+			t.Fatalf("latestReviewedHead() = %q, want summarycommit", got)
+		}
+		if wantEpoch := reviewAt.Unix(); epoch != wantEpoch {
+			t.Fatalf("latestReviewedHead() epoch = %d, want %d", epoch, wantEpoch)
+		}
+	})
+
+	t.Run("summary-only uses the committed timeline event epoch", func(t *testing.T) {
+		commit := commitID("summarycommit")
+		commitAt := sweepNow.Add(-40 * time.Minute)
+		committed := gh.IssueEvent{Event: "committed", SHA: commit}
+		committed.Committer.Date = commitAt.UTC().Format(time.RFC3339)
+		edited := gh.IssueComment{
+			User:      gh.User{Login: "coderabbitai[bot]"},
+			Body:      sweepSummaryForCommit(commit),
+			CreatedAt: sweepNow.Add(-2 * time.Hour).UTC().Format(time.RFC3339),
+			UpdatedAt: sweepNow.Add(-5 * time.Minute).UTC().Format(time.RFC3339),
+		}
+		got, epoch := latestReviewedHead(
+			nil,
+			[]gh.IssueComment{edited},
+			[]gh.IssueEvent{committed},
+		)
+		if got != commit {
+			t.Fatalf("latestReviewedHead() = %q, want summarycommit", got)
+		}
+		if wantEpoch := commitAt.Unix(); epoch != wantEpoch {
+			t.Fatalf("latestReviewedHead() epoch = %d, want %d", epoch, wantEpoch)
+		}
+	})
+
+	t.Run("summary-only without matching source returns conservative epoch", func(t *testing.T) {
+		commit := commitID("summarycommit")
+		otherCommit := gh.IssueEvent{Event: "committed", SHA: commitID("othercommit")}
+		otherCommit.Committer.Date = sweepNow.Add(-40 * time.Minute).UTC().Format(time.RFC3339)
+		edited := gh.IssueComment{
+			User:      gh.User{Login: "coderabbitai[bot]"},
+			Body:      sweepSummaryForCommit(commit),
+			CreatedAt: sweepNow.Add(-2 * time.Hour).UTC().Format(time.RFC3339),
+			UpdatedAt: sweepNow.Add(-5 * time.Minute).UTC().Format(time.RFC3339),
+		}
+		got, epoch := latestReviewedHead(
+			nil,
+			[]gh.IssueComment{edited},
+			[]gh.IssueEvent{otherCommit},
+		)
+		if got != commit {
+			t.Fatalf("latestReviewedHead() = %q, want summarycommit", got)
+		}
+		if epoch != -1 {
+			t.Fatalf("latestReviewedHead() epoch = %d, want -1", epoch)
+		}
+	})
+
+	t.Run("empty-bodied review does not date the summary", func(t *testing.T) {
+		commit := commitID("summarycommit")
+		emptyReview := review("coderabbitai[bot]", "", "COMMENTED", "summarycommit", sweepNow.Add(-30*time.Minute))
+		edited := gh.IssueComment{
+			User:      gh.User{Login: "coderabbitai[bot]"},
+			Body:      sweepSummaryForCommit(commit),
+			CreatedAt: sweepNow.Add(-2 * time.Hour).UTC().Format(time.RFC3339),
+			UpdatedAt: sweepNow.Add(-5 * time.Minute).UTC().Format(time.RFC3339),
+		}
+		got, epoch := latestReviewedHead(
+			[]gh.Review{emptyReview},
+			[]gh.IssueComment{edited},
+			nil,
+		)
+		if got != commit {
+			t.Fatalf("latestReviewedHead() = %q, want summarycommit", got)
+		}
+		if epoch != -1 {
+			t.Fatalf("latestReviewedHead() epoch = %d, want -1", epoch)
+		}
+	})
+
+	t.Run("unparseable review time falls back to the committed event", func(t *testing.T) {
+		commit := commitID("summarycommit")
+		commitAt := sweepNow.Add(-40 * time.Minute)
+		unparseableReview := gh.Review{
+			User:        gh.User{Login: "coderabbitai[bot]"},
+			Body:        "findings",
+			State:       "COMMENTED",
+			CommitID:    commit,
+			SubmittedAt: "not-a-time",
+		}
+		committed := gh.IssueEvent{Event: "committed", SHA: commit}
+		committed.Committer.Date = commitAt.UTC().Format(time.RFC3339)
+		edited := gh.IssueComment{
+			User:      gh.User{Login: "coderabbitai[bot]"},
+			Body:      sweepSummaryForCommit(commit),
+			CreatedAt: sweepNow.Add(-2 * time.Hour).UTC().Format(time.RFC3339),
+			UpdatedAt: sweepNow.Add(-5 * time.Minute).UTC().Format(time.RFC3339),
+		}
+		got, epoch := latestReviewedHead(
+			[]gh.Review{unparseableReview},
+			[]gh.IssueComment{edited},
+			[]gh.IssueEvent{committed},
+		)
+		if got != commit {
+			t.Fatalf("latestReviewedHead() = %q, want summarycommit", got)
+		}
+		if wantEpoch := commitAt.Unix(); epoch != wantEpoch {
+			t.Fatalf("latestReviewedHead() epoch = %d, want %d", epoch, wantEpoch)
+		}
+	})
+
+	t.Run("unparseable committed event time returns conservative epoch", func(t *testing.T) {
+		commit := commitID("summarycommit")
+		committed := gh.IssueEvent{Event: "committed", SHA: commit}
+		committed.Committer.Date = "not-a-time"
+		edited := gh.IssueComment{
+			User:      gh.User{Login: "coderabbitai[bot]"},
+			Body:      sweepSummaryForCommit(commit),
+			CreatedAt: sweepNow.Add(-2 * time.Hour).UTC().Format(time.RFC3339),
+			UpdatedAt: sweepNow.Add(-5 * time.Minute).UTC().Format(time.RFC3339),
+		}
+		got, epoch := latestReviewedHead(
+			nil,
+			[]gh.IssueComment{edited},
+			[]gh.IssueEvent{committed},
+		)
+		if got != commit {
+			t.Fatalf("latestReviewedHead() = %q, want summarycommit", got)
+		}
+		if epoch != -1 {
+			t.Fatalf("latestReviewedHead() epoch = %d, want -1", epoch)
+		}
+	})
+
+	t.Run("summary with unparseable creation timestamp returns conservative epoch", func(t *testing.T) {
+		edited := gh.IssueComment{
+			User:      gh.User{Login: "coderabbitai[bot]"},
+			Body:      sweepSummaryForCommit(commitID("summarycommit")),
+			CreatedAt: "not-a-time",
+			UpdatedAt: sweepNow.Add(-5 * time.Minute).UTC().Format(time.RFC3339),
+		}
+		got, epoch := latestReviewedHead(nil, []gh.IssueComment{edited}, nil)
+		if got != commitID("summarycommit") {
+			t.Fatalf("latestReviewedHead() = %q, want summarycommit", got)
+		}
+		if epoch != -1 {
+			t.Fatalf("latestReviewedHead() epoch = %d, want -1", epoch)
+		}
+	})
+
+	t.Run("summary with unparseable timestamps and no evidence is skipped", func(t *testing.T) {
+		summary := gh.IssueComment{
+			User:      gh.User{Login: "coderabbitai[bot]"},
+			Body:      sweepSummaryForCommit(commitID("summarycommit")),
+			CreatedAt: "not-a-time",
+			UpdatedAt: "not-a-time",
+		}
+		got, epoch := latestReviewedHead(nil, []gh.IssueComment{summary}, nil)
+		if got != "" || epoch != -1 {
+			t.Fatalf("latestReviewedHead() = %q/%d, want empty/-1", got, epoch)
+		}
+	})
+}
+
+func TestSummaryReviewEpochSelection(t *testing.T) {
+	commit := strings.Repeat("a", 40)
+	otherCommit := strings.Repeat("b", 40)
+	reviewAt := sweepNow.Add(-30 * time.Minute)
+	review := func(login, body, state, commit, at string) gh.Review {
+		return gh.Review{
+			User:        gh.User{Login: login},
+			Body:        body,
+			State:       state,
+			CommitID:    commit,
+			SubmittedAt: at,
+		}
+	}
+	valid := func(login, body, state, commit string, at time.Time) gh.Review {
+		return review(login, body, state, commit, at.UTC().Format(time.RFC3339))
+	}
+	cases := []struct {
+		name    string
+		reviews []gh.Review
+		want    int64
+	}{
+		{
+			name: "no matching reviews",
+			want: -1,
+		},
+		{
+			name:    "ignores non-CodeRabbit review with matching commit",
+			reviews: []gh.Review{valid("human", "findings", "COMMENTED", commit, reviewAt)},
+			want:    -1,
+		},
+		{
+			name: "skips non-matching first review and finds later matching",
+			reviews: []gh.Review{
+				valid("coderabbitai[bot]", "findings", "COMMENTED", otherCommit, reviewAt),
+				valid("coderabbitai[bot]", "findings", "COMMENTED", commit, reviewAt.Add(time.Minute)),
+			},
+			want: reviewAt.Add(time.Minute).Unix(),
+		},
+		{
+			name:    "empty-bodied COMMENTED review ignored",
+			reviews: []gh.Review{valid("coderabbitai[bot]", "", "COMMENTED", commit, reviewAt)},
+			want:    -1,
+		},
+		{
+			name:    "empty-bodied APPROVED review accepted",
+			reviews: []gh.Review{valid("coderabbitai[bot]", "", "APPROVED", commit, reviewAt)},
+			want:    reviewAt.Unix(),
+		},
+		{
+			name: "empty-bodied COMMENTED review skipped before later valid review",
+			reviews: []gh.Review{
+				valid("coderabbitai[bot]", "", "COMMENTED", commit, reviewAt.Add(-time.Minute)),
+				valid("coderabbitai[bot]", "findings", "COMMENTED", commit, reviewAt),
+			},
+			want: reviewAt.Unix(),
+		},
+		{
+			name: "unparseable first timestamp then valid matching review",
+			reviews: []gh.Review{
+				review("coderabbitai[bot]", "findings", "COMMENTED", commit, "not-a-time"),
+				valid("coderabbitai[bot]", "findings", "COMMENTED", commit, reviewAt),
+			},
+			want: reviewAt.Unix(),
+		},
+	}
+	for _, testCase := range cases {
+		t.Run(testCase.name, func(t *testing.T) {
+			if got := summaryReviewEpoch(testCase.reviews, commit); got != testCase.want {
+				t.Fatalf("summaryReviewEpoch() = %d, want %d", got, testCase.want)
+			}
+		})
+	}
+}
+
+func TestSummaryBaseChangeEpoch(t *testing.T) {
+	commit := strings.Repeat("a", 40)
+	commitAt := sweepNow.Add(-40 * time.Minute)
+	committed := func(sha, date string) gh.IssueEvent {
+		event := gh.IssueEvent{Event: committedEvent, SHA: sha}
+		event.Committer.Date = date
+		return event
+	}
+	other := func(event, sha, date string) gh.IssueEvent {
+		result := gh.IssueEvent{Event: event, SHA: sha}
+		result.Committer.Date = date
+		return result
+	}
+	cases := []struct {
+		name   string
+		events []gh.IssueEvent
+		want   int64
+	}{
+		{
+			name: "no events",
+			want: -1,
+		},
+		{
+			name:   "matching committed event returns committer date",
+			events: []gh.IssueEvent{committed(commit, commitAt.UTC().Format(time.RFC3339))},
+			want:   commitAt.Unix(),
+		},
+		{
+			name: "ignores non-committed event with matching SHA",
+			events: []gh.IssueEvent{
+				other("labeled", commit, commitAt.UTC().Format(time.RFC3339)),
+			},
+			want: -1,
+		},
+		{
+			name: "non-committed first then committed second",
+			events: []gh.IssueEvent{
+				other("labeled", commit, commitAt.Add(time.Minute).UTC().Format(time.RFC3339)),
+				committed(commit, commitAt.UTC().Format(time.RFC3339)),
+			},
+			want: commitAt.Unix(),
+		},
+		{
+			name: "unparseable date ignored and later valid matching found",
+			events: []gh.IssueEvent{
+				committed(commit, "not-a-time"),
+				committed(commit, commitAt.UTC().Format(time.RFC3339)),
+			},
+			want: commitAt.Unix(),
+		},
+	}
+	for _, testCase := range cases {
+		t.Run(testCase.name, func(t *testing.T) {
+			if got := summaryBaseChangeEpoch(testCase.events, commit); got != testCase.want {
+				t.Fatalf("summaryBaseChangeEpoch() = %d, want %d", got, testCase.want)
+			}
+		})
+	}
+}
+
+func TestSummaryOrder(t *testing.T) {
+	commentAt := sweepNow.Add(-15 * time.Minute)
+	cases := []struct {
+		name          string
+		comment       gh.IssueComment
+		evidenceEpoch int64
+		wantOrder     int64
+		wantOK        bool
+	}{
+		{
+			name:          "zero evidence epoch",
+			evidenceEpoch: 0,
+			wantOrder:     0,
+			wantOK:        true,
+		},
+		{
+			name:          "positive evidence epoch",
+			evidenceEpoch: 5,
+			wantOrder:     5,
+			wantOK:        true,
+		},
+		{
+			name: "negative evidence uses comment timestamp",
+			comment: gh.IssueComment{
+				CreatedAt: commentAt.UTC().Format(time.RFC3339),
+			},
+			evidenceEpoch: -1,
+			wantOrder:     commentAt.Unix(),
+			wantOK:        true,
+		},
+		{
+			name: "negative evidence with unparseable comment timestamp",
+			comment: gh.IssueComment{
+				CreatedAt: "not-a-time",
+			},
+			evidenceEpoch: -1,
+			wantOrder:     0,
+			wantOK:        false,
+		},
+	}
+	for _, testCase := range cases {
+		t.Run(testCase.name, func(t *testing.T) {
+			gotOrder, gotOK := summaryOrder(testCase.comment, testCase.evidenceEpoch)
+			if gotOrder != testCase.wantOrder || gotOK != testCase.wantOK {
+				t.Fatalf("summaryOrder() = %d/%v, want %d/%v", gotOrder, gotOK, testCase.wantOrder, testCase.wantOK)
+			}
+		})
+	}
+}
+
+func TestLatestReviewedHeadSelection(t *testing.T) {
+	commitID := func(label string) string {
+		if label == "" {
+			return ""
+		}
+		encoded := fmt.Sprintf("%x", label)
+		return strings.Repeat(encoded, 40/len(encoded)+1)[:40]
+	}
+	review := func(login, body, state, commit string, at time.Time) gh.Review {
+		return gh.Review{
+			User:        gh.User{Login: login},
+			Body:        body,
+			State:       state,
+			CommitID:    commitID(commit),
+			SubmittedAt: at.UTC().Format(time.RFC3339),
+		}
+	}
+	comment := func(login, commit string, created, updated time.Time) gh.IssueComment {
+		result := sweepSummaryComment(login, sweepSummaryForCommit(commitID(commit)), created)
+		if !updated.IsZero() {
+			result.UpdatedAt = updated.UTC().Format(time.RFC3339)
+		}
+		return result
+	}
+	validReview := func(commit string, at time.Time) gh.Review {
+		return review("coderabbitai[bot]", "findings", "COMMENTED", commit, at)
+	}
+
+	t.Run("edited older summary does not shadow a later reviewed commit", func(t *testing.T) {
+		reviewATime := sweepNow.Add(-40 * time.Minute)
+		reviewBTime := sweepNow.Add(-20 * time.Minute)
+		editedSummary := comment(
+			"coderabbitai[bot]",
+			"reviewa",
+			sweepNow.Add(-2*time.Hour),
+			sweepNow.Add(-5*time.Minute),
+		)
+		got, epoch := latestReviewedHead(
+			[]gh.Review{
+				validReview("reviewa", reviewATime),
+				validReview("reviewb", reviewBTime),
+			},
+			[]gh.IssueComment{editedSummary},
+			nil,
+		)
+		if got != commitID("reviewb") {
+			t.Fatalf("latestReviewedHead() = %q, want reviewb", got)
+		}
+		if epoch != reviewBTime.Unix() {
+			t.Fatalf("latestReviewedHead() epoch = %d, want %d", epoch, reviewBTime.Unix())
+		}
+	})
+
+	t.Run("summary-only orders by comment time and keeps conservative base-change epoch", func(t *testing.T) {
+		commitAt := sweepNow.Add(-40 * time.Minute)
+		committed := gh.IssueEvent{Event: "committed", SHA: commitID("summarycommit")}
+		committed.Committer.Date = commitAt.UTC().Format(time.RFC3339)
+		got, epoch := latestReviewedHead(
+			[]gh.Review{validReview("reviewa", sweepNow.Add(-30*time.Minute))},
+			[]gh.IssueComment{comment(
+				"coderabbitai[bot]",
+				"summarycommit",
+				sweepNow.Add(-10*time.Minute),
+				time.Time{},
+			)},
+			[]gh.IssueEvent{committed},
+		)
+		if got != commitID("summarycommit") {
+			t.Fatalf("latestReviewedHead() = %q, want summarycommit", got)
+		}
+		if epoch != commitAt.Unix() {
+			t.Fatalf("latestReviewedHead() epoch = %d, want %d", epoch, commitAt.Unix())
+		}
+	})
+
+	t.Run("rate-limited summary retains its reviewed commit", func(t *testing.T) {
+		body := strings.Replace(
+			sweepSummaryForCommit(commitID("noticecommit")),
+			"<!-- This is an auto-generated comment: summarize by coderabbit.ai -->\n",
+			"<!-- This is an auto-generated comment: summarize by coderabbit.ai -->\n"+
+				"<!-- This is an auto-generated comment: rate limited by coderabbit.ai -->\n"+
+				"> ## Review limit reached\n",
+			1,
+		)
+		notice := sweepSummaryComment(
+			"coderabbitai[bot]",
+			body,
+			sweepNow.Add(-10*time.Minute),
+		)
+		got, _ := latestReviewedHead(
+			[]gh.Review{validReview("older", sweepNow.Add(-30*time.Minute))},
+			[]gh.IssueComment{notice},
+			nil,
+		)
+		if got != commitID("noticecommit") {
+			t.Fatalf("latestReviewedHead() = %q, want noticecommit", got)
+		}
+	})
+
+	t.Run("epoch zero review is selected", func(t *testing.T) {
+		got, epoch := latestReviewedHead(
+			[]gh.Review{validReview("epochhead", time.Unix(0, 0))},
+			nil,
+			nil,
+		)
+		if got != commitID("epochhead") || epoch != 0 {
+			t.Fatalf("latestReviewedHead() = %q/%d, want epochhead/0", got, epoch)
+		}
+	})
+
+	t.Run("timestamp just before epoch is not selected", func(t *testing.T) {
+		got, epoch := latestReviewedHead(
+			[]gh.Review{validReview("beforeepoch", time.Unix(-1, 0))},
+			nil,
+			nil,
+		)
+		if got != "" || epoch != -1 {
+			t.Fatalf("latestReviewedHead() = %q/%d, want empty/-1", got, epoch)
+		}
+	})
+
+	t.Run("equal review timestamps keep the first", func(t *testing.T) {
+		at := sweepNow.Add(-10 * time.Minute)
+		got, _ := latestReviewedHead(
+			[]gh.Review{
+				validReview("first", at),
+				validReview("second", at),
+			},
+			nil,
+			nil,
+		)
+		if got != commitID("first") {
+			t.Fatalf("latestReviewedHead() = %q, want first", got)
+		}
+	})
+
+	t.Run("equal comment timestamps keep the first", func(t *testing.T) {
+		at := sweepNow.Add(-10 * time.Minute)
+		got, _ := latestReviewedHead(
+			nil,
+			[]gh.IssueComment{
+				comment("coderabbitai[bot]", "firstcomment", at, time.Time{}),
+				comment("coderabbitai[bot]", "secondcomment", at, time.Time{}),
+			},
+			nil,
+		)
+		if got != commitID("firstcomment") {
+			t.Fatalf("latestReviewedHead() = %q, want firstcomment", got)
+		}
+	})
+
+	t.Run("descending review timestamps keep the latest", func(t *testing.T) {
+		got, _ := latestReviewedHead(
+			[]gh.Review{
+				validReview("new", sweepNow.Add(-10*time.Minute)),
+				validReview("old", sweepNow.Add(-30*time.Minute)),
+			},
+			nil,
+			nil,
+		)
+		if got != commitID("new") {
+			t.Fatalf("latestReviewedHead() = %q, want new", got)
+		}
+	})
+
+	t.Run("descending comment timestamps keep the latest", func(t *testing.T) {
+		got, _ := latestReviewedHead(
+			nil,
+			[]gh.IssueComment{
+				comment("coderabbitai[bot]", "newcomment", sweepNow.Add(-10*time.Minute), time.Time{}),
+				comment("coderabbitai[bot]", "oldcomment", sweepNow.Add(-30*time.Minute), time.Time{}),
+			},
+			nil,
+		)
+		if got != commitID("newcomment") {
+			t.Fatalf("latestReviewedHead() = %q, want newcomment", got)
+		}
+	})
+
+	t.Run("skipped reviews before a valid one do not stop the scan", func(t *testing.T) {
+		kept := validReview("kept", sweepNow.Add(-30*time.Minute))
+		cases := []struct {
+			name  string
+			first gh.Review
+		}{
+			{
+				name:  "human review",
+				first: review("human", "findings", "COMMENTED", "human", sweepNow.Add(-5*time.Minute)),
+			},
+			{
+				name:  "empty commit",
+				first: review("coderabbitai[bot]", "findings", "COMMENTED", "", sweepNow.Add(-5*time.Minute)),
+			},
+			{
+				name:  "empty body unapproved",
+				first: review("coderabbitai[bot]", "", "COMMENTED", "skipped", sweepNow.Add(-5*time.Minute)),
+			},
+			{
+				name: "unparseable timestamp",
+				first: gh.Review{
+					User:        gh.User{Login: "coderabbitai[bot]"},
+					Body:        "findings",
+					State:       "COMMENTED",
+					CommitID:    "skipped",
+					SubmittedAt: "not-a-time",
+				},
+			},
+		}
+		for _, testCase := range cases {
+			t.Run(testCase.name, func(t *testing.T) {
+				got, _ := latestReviewedHead([]gh.Review{testCase.first, kept}, nil, nil)
+				if got != commitID("kept") {
+					t.Fatalf("latestReviewedHead() = %q, want kept", got)
+				}
+			})
+		}
+	})
+
+	t.Run("approved empty-body review is accepted", func(t *testing.T) {
+		got, _ := latestReviewedHead(
+			[]gh.Review{
+				review("coderabbitai[bot]", "", "APPROVED", "approved", sweepNow.Add(-10*time.Minute)),
+			},
+			nil,
+			nil,
+		)
+		if got != commitID("approved") {
+			t.Fatalf("latestReviewedHead() = %q, want approved", got)
+		}
+	})
+
+	t.Run("empty commit review does not clear an earlier head", func(t *testing.T) {
+		got, _ := latestReviewedHead(
+			[]gh.Review{
+				validReview("kept", sweepNow.Add(-30*time.Minute)),
+				review("coderabbitai[bot]", "findings", "COMMENTED", "", sweepNow.Add(-5*time.Minute)),
+			},
+			nil,
+			nil,
+		)
+		if got != commitID("kept") {
+			t.Fatalf("latestReviewedHead() = %q, want kept", got)
+		}
+	})
+
+	t.Run("skipped comments before a valid summary do not stop the scan", func(t *testing.T) {
+		kept := comment("coderabbitai[bot]", "kept", sweepNow.Add(-30*time.Minute), time.Time{})
+		cases := []struct {
+			name  string
+			first gh.IssueComment
+		}{
+			{
+				name:  "human comment",
+				first: comment("human", "human", sweepNow.Add(-5*time.Minute), time.Time{}),
+			},
+			{
+				name:  "non-summary comment",
+				first: sweepSummaryComment("coderabbitai[bot]", "no marker", sweepNow.Add(-5*time.Minute)),
+			},
+			{
+				name: "unparseable timestamp",
+				first: gh.IssueComment{
+					User:      gh.User{Login: "coderabbitai[bot]"},
+					Body:      sweepSummaryForCommit(commitID("skipped")),
+					CreatedAt: "not-a-time",
+				},
+			},
+		}
+		for _, testCase := range cases {
+			t.Run(testCase.name, func(t *testing.T) {
+				got, _ := latestReviewedHead(nil, []gh.IssueComment{testCase.first, kept}, nil)
+				if got != commitID("kept") {
+					t.Fatalf("latestReviewedHead() = %q, want kept", got)
+				}
+			})
+		}
+	})
+}
+
+func TestBaseChangedSince(t *testing.T) {
+	reviewEpoch := sweepNow.Add(-time.Hour).Unix()
+
+	cases := []struct {
+		name   string
+		events []gh.IssueEvent
+		want   bool
+	}{
+		{
+			name: "event after review",
+			events: []gh.IssueEvent{{
+				Event:     "base_ref_changed",
+				CreatedAt: sweepNow.Add(-time.Minute).Format(time.RFC3339),
+			}},
+			want: true,
+		},
+		{
+			name: "event before review",
+			events: []gh.IssueEvent{{
+				Event:     "base_ref_changed",
+				CreatedAt: sweepNow.Add(-2 * time.Hour).Format(time.RFC3339),
+			}},
+			want: false,
+		},
+		{
+			name: "automatic base change succeeded after review",
+			events: []gh.IssueEvent{{
+				Event:     "automatic_base_change_succeeded",
+				CreatedAt: sweepNow.Add(-time.Minute).Format(time.RFC3339),
+			}},
+			want: true,
+		},
+		{
+			name: "automatic base change failed after review",
+			events: []gh.IssueEvent{{
+				Event:     "automatic_base_change_failed",
+				CreatedAt: sweepNow.Add(-time.Minute).Format(time.RFC3339),
+			}},
+			want: true,
+		},
+		{
+			name: "base force pushed after review",
+			events: []gh.IssueEvent{{
+				Event:     "base_ref_force_pushed",
+				CreatedAt: sweepNow.Add(-time.Minute).Format(time.RFC3339),
+			}},
+			want: true,
+		},
+		{
+			name: "unparseable timestamp",
+			events: []gh.IssueEvent{{
+				Event:     "base_ref_changed",
+				CreatedAt: "not-a-time",
+			}},
+			want: true,
+		},
+		{
+			name: "unrelated event",
+			events: []gh.IssueEvent{{
+				Event:     "labeled",
+				CreatedAt: sweepNow.Add(-time.Minute).Format(time.RFC3339),
+			}},
+			want: false,
+		},
+		{
+			name: "unrelated event before base change after review",
+			events: []gh.IssueEvent{
+				{
+					Event:     "labeled",
+					CreatedAt: sweepNow.Add(-time.Minute).Format(time.RFC3339),
+				},
+				{
+					Event:     "base_ref_changed",
+					CreatedAt: sweepNow.Add(-time.Minute).Format(time.RFC3339),
+				},
+			},
+			want: true,
+		},
+		{
+			name: "event at review epoch counts as changed",
+			events: []gh.IssueEvent{{
+				Event:     "base_ref_changed",
+				CreatedAt: sweepNow.Add(-time.Hour).Format(time.RFC3339),
+			}},
+			want: true,
+		},
+	}
+	for _, testCase := range cases {
+		t.Run(testCase.name, func(t *testing.T) {
+			if got := baseChangedSince(testCase.events, reviewEpoch); got != testCase.want {
+				t.Fatalf("baseChangedSince() = %v, want %v", got, testCase.want)
+			}
+		})
+	}
+}
+
 func TestDiscoverCandidatesResetsCandidates(t *testing.T) {
 	fake := newSweepFake()
 	fake.prs = []sweepFakePR{{
@@ -2707,21 +4217,6 @@ func TestSweepHelpersErrorReturns(t *testing.T) {
 		}
 	})
 
-	t.Run("readReviewedAtHead reports false on failure", func(t *testing.T) {
-		h := newSweepHarness(t)
-		h.fake.readErrors = append(h.fake.readErrors, sweepFakeError{
-			pattern: "/pulls/42/reviews",
-			err:     errors.New("boom"),
-		})
-		run := h.directRun()
-
-		reviewed, code := run.readReviewedAtHead(sweepCandidate{number: 42, head: "head42"})
-
-		if reviewed || code != 1 {
-			t.Fatalf("readReviewedAtHead = %v/%d, want false/1", reviewed, code)
-		}
-	})
-
 	t.Run("readPendingCheck reports false on failure", func(t *testing.T) {
 		h := newSweepHarness(t)
 		h.fake.readErrors = append(h.fake.readErrors, sweepFakeError{
@@ -2737,7 +4232,7 @@ func TestSweepHelpersErrorReturns(t *testing.T) {
 		}
 	})
 
-	t.Run("classifyChangedFiles reports false on read failure", func(t *testing.T) {
+	t.Run("classification reports false on read failure", func(t *testing.T) {
 		h := newSweepHarness(t)
 		h.addPR(sweepPRFixture{number: 42, head: "head42"})
 		h.fake.readErrors = append(h.fake.readErrors, sweepFakeError{
@@ -2746,16 +4241,16 @@ func TestSweepHelpersErrorReturns(t *testing.T) {
 		})
 		run := h.directRun()
 
-		hasCode, code := run.classifyChangedFiles(
-			sweepCandidate{number: 42, head: "head42", changedFiles: 1},
+		hasCode, functional, code := run.classification(
+			&sweepCandidate{number: 42, head: "head42", changedFiles: 1},
 		)
 
-		if hasCode || code != 1 {
-			t.Fatalf("classifyChangedFiles = %v/%d, want false/1", hasCode, code)
+		if hasCode || functional || code != 1 {
+			t.Fatalf("classification = %v/%v/%d, want false/false/1", hasCode, functional, code)
 		}
 	})
 
-	t.Run("classifyChangedFiles reports false on incomplete list", func(t *testing.T) {
+	t.Run("classification reports false on incomplete list", func(t *testing.T) {
 		h := newSweepHarness(t)
 		claimed := 2
 		h.addPR(sweepPRFixture{
@@ -2763,16 +4258,16 @@ func TestSweepHelpersErrorReturns(t *testing.T) {
 		})
 		run := h.directRun()
 
-		hasCode, code := run.classifyChangedFiles(
-			sweepCandidate{number: 42, head: "head42", changedFiles: 2},
+		hasCode, functional, code := run.classification(
+			&sweepCandidate{number: 42, head: "head42", changedFiles: 2},
 		)
 
-		if hasCode || code != 1 {
-			t.Fatalf("classifyChangedFiles = %v/%d, want false/1", hasCode, code)
+		if hasCode || functional || code != 1 {
+			t.Fatalf("classification = %v/%v/%d, want false/false/1", hasCode, functional, code)
 		}
 	})
 
-	t.Run("classifyChangedFiles reports false on classifier failure", func(t *testing.T) {
+	t.Run("classification reports false on classifier failure", func(t *testing.T) {
 		h := newSweepHarness(t)
 		h.addPR(sweepPRFixture{number: 42, head: "head42"})
 		h.classifier = func(context.Context, []string) (bool, error) {
@@ -2780,12 +4275,12 @@ func TestSweepHelpersErrorReturns(t *testing.T) {
 		}
 		run := h.directRun()
 
-		hasCode, code := run.classifyChangedFiles(
-			sweepCandidate{number: 42, head: "head42", changedFiles: 1},
+		hasCode, functional, code := run.classification(
+			&sweepCandidate{number: 42, head: "head42", changedFiles: 1},
 		)
 
-		if hasCode || code != 1 {
-			t.Fatalf("classifyChangedFiles = %v/%d, want false/1", hasCode, code)
+		if hasCode || functional || code != 1 {
+			t.Fatalf("classification = %v/%v/%d, want false/false/1", hasCode, functional, code)
 		}
 	})
 }

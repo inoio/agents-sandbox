@@ -623,15 +623,19 @@ var piModelRows = func() []policyRow {
 	})
 	headers := named("headers")
 	return slices.Concat([]policyRow{
-		row(objectRow, providers).having(harmless),
-		row(pathRow(piProviderIDDecision), providers, id).having(harmless),
-		row(valueRow(piNameDecision), providers, id, named("name")).having(harmless),
-		row(pathRow(piBaseURLDecision), providers, id, named(piModelsEndpointKey)).havingEffect(piBaseURLEffect),
-		row(valueRow(piChatAPIRow), providers, id, named("api")).havingWordList(piChatApis, harmless),
-		row(pathRow(piAPIKeyDecision), providers, id, named(keyAPIKey)).having(harmless),
-		row(valueRow(boolOnly), providers, id, named("authHeader")).having(harmless),
-		row(valueRow(mcpHeadersDecision), providers, id, headers).having(harmless),
-		row(pathRow(piProviderHeaderDecision), providers, id, headers, headerKey).having(harmless),
+		row(objectRow, providers).saved().having(harmless),
+		row(pathRow(piProviderIDDecision), providers, id).
+			saved().consenting(piNewProviderConsent).having(harmless),
+		row(valueRow(piNameDecision), providers, id, named("name")).saved().having(harmless),
+		row(pathRow(piBaseURLDecision), providers, id, named(piModelsEndpointKey)).
+			comparingEndpoint().havingEffect(piBaseURLEffect),
+		row(valueRow(piChatAPIRow), providers, id, named("api")).saved().havingWordList(piChatApis, harmless),
+		row(pathRow(piAPIKeyDecision), providers, id, named(keyAPIKey)).
+			comparingExactly().consenting(piNewKeyConsent).having(harmless),
+		row(valueRow(boolOnly), providers, id, named("authHeader")).saved().having(harmless),
+		row(valueRow(mcpHeadersDecision), providers, id, headers).saved().having(harmless),
+		row(pathRow(piProviderHeaderDecision), providers, id, headers, headerKey).
+			comparingExactly().consenting(piHeaderConsent).having(harmless),
 		// The fields pi composes or routes around are not reviewed; the user
 		// configures them in the sandbox.
 		piFixedOutPath("compatibility overrides nobody reviewed; add them in the sandbox",
@@ -640,17 +644,17 @@ var piModelRows = func() []policyRow {
 			providers, id, named("oauth")),
 		piFixedOutPath(piOtherModelOverrides,
 			providers, id, named("imageModelOverrides", "classifierModelOverrides")),
-		row(pathRow(piModelEntryDecision), providers, id, models).having(harmless),
-		row(objectRow, providers, id, overrides).having(harmless),
-		row(objectRow, providers, id, overrides, overridden).having(harmless),
+		row(pathRow(piModelEntryDecision), providers, id, models).saved().having(harmless),
+		row(objectRow, providers, id, overrides).saved().having(harmless),
+		row(objectRow, providers, id, overrides, overridden).saved().having(harmless),
 		// As for a models entry, a baseUrl under one override is a route the
 		// rules never review.
 		piFixedOutPath(piModelBypass, providers, id, overrides, overridden, named(piModelsEndpointKey)),
 
 		// The chat model fields only a models entry has.
-		row(valueRow(piModelTypeRow), providers, id, models, named("type")).having(harmless),
-		row(valueRow(piModelIDDecision), providers, id, models, named("id")).having(harmless),
-		row(valueRow(piChatAPIRow), providers, id, models, named("api")).havingWordList(piChatApis, harmless),
+		row(valueRow(piModelTypeRow), providers, id, models, named("type")).saved().having(harmless),
+		row(valueRow(piModelIDDecision), providers, id, models, named("id")).saved().having(harmless),
+		row(valueRow(piChatAPIRow), providers, id, models, named("api")).saved().havingWordList(piChatApis, harmless),
 		piFixedOutPath(piModelBypass, providers, id, models, named(piModelsEndpointKey)),
 	},
 		piModelMetadataRows(providers, id, models),
@@ -659,6 +663,8 @@ var piModelRows = func() []policyRow {
 
 // piModelMetadataRows are the rows of the fields a chat model entry and a
 // modelOverrides entry share, of the schema pi validates its own file against.
+// A session change at a reviewed field is uncompared, so the write-back pulls
+// it out of the per-slug config by hand.
 func piModelMetadataRows(entry ...segment) []policyRow {
 	at := func(steps ...segment) []segment { return slices.Concat(entry, steps) }
 	providerNumbers := named("contextWindow", "maxTokens")
@@ -668,25 +674,25 @@ func piModelMetadataRows(entry ...segment) []policyRow {
 	cost, levels, cache := named("cost"), named("thinkingLevelMap"), named("promptCache")
 	limits, images, resize := named("inputLimits"), named("images"), named("resize")
 	return []policyRow{
-		row(valueRow(piNameDecision), at(named("name"))...).having(harmless),
-		row(pathRow(piModelInputsDecision), at(named("input"))...).having(harmless),
-		row(valueRow(boolOnly), at(named("reasoning"))...).having(harmless),
-		row(piNumberTypeRow, at(providerNumbers)...).having(harmless),
-		row(objectRow, at(cost)...).having(harmless),
-		row(piNumberTypeRow, at(cost, prices)...).having(harmless),
-		row(objectRow, at(levels)...).having(harmless),
-		row(valueRow(piLevelValueDecision), at(levels, matching(piModelThinkingLevel))...).having(harmless),
-		row(objectRow, at(cache)...).having(harmless),
-		row(piNumberTypeRow, at(cache, named("short", "long"))...).having(harmless),
-		row(objectRow, at(limits)...).having(harmless),
-		row(piNumberTypeRow, at(limits, named("maxRequestBytes"))...).having(harmless),
-		row(objectRow, at(limits, images)...).having(harmless),
-		row(piNumberTypeRow, at(limits, images, counts)...).having(harmless),
-		row(objectRow, at(limits, images, resize)...).having(harmless),
-		row(piNumberTypeRow, at(limits, images, resize, sizes)...).having(harmless),
-		row(piNumberTypeRow, at(limits, images, resize, named("jpegQuality"))...).having(harmless),
-		row(valueRow(mcpHeadersDecision), at(named("headers"))...).having(harmless),
-		row(pathRow(piModelHeaderDecision), at(named("headers"), headerKey)...).having(harmless),
+		row(valueRow(piNameDecision), at(named("name"))...).saved().having(harmless),
+		row(pathRow(piModelInputsDecision), at(named("input"))...).saved().having(harmless),
+		row(valueRow(boolOnly), at(named("reasoning"))...).saved().having(harmless),
+		row(piNumberTypeRow, at(providerNumbers)...).saved().having(harmless),
+		row(objectRow, at(cost)...).saved().having(harmless),
+		row(piNumberTypeRow, at(cost, prices)...).saved().having(harmless),
+		row(objectRow, at(levels)...).saved().having(harmless),
+		row(valueRow(piLevelValueDecision), at(levels, matching(piModelThinkingLevel))...).saved().having(harmless),
+		row(objectRow, at(cache)...).saved().having(harmless),
+		row(piNumberTypeRow, at(cache, named("short", "long"))...).saved().having(harmless),
+		row(objectRow, at(limits)...).saved().having(harmless),
+		row(piNumberTypeRow, at(limits, named("maxRequestBytes"))...).saved().having(harmless),
+		row(objectRow, at(limits, images)...).saved().having(harmless),
+		row(piNumberTypeRow, at(limits, images, counts)...).saved().having(harmless),
+		row(objectRow, at(limits, images, resize)...).saved().having(harmless),
+		row(piNumberTypeRow, at(limits, images, resize, sizes)...).saved().having(harmless),
+		row(piNumberTypeRow, at(limits, images, resize, named("jpegQuality"))...).saved().having(harmless),
+		row(valueRow(mcpHeadersDecision), at(named("headers"))...).saved().having(harmless),
+		row(pathRow(piModelHeaderDecision), at(named("headers"), headerKey)...).uncompared().having(harmless),
 
 		// Anything pi composes or routes around stays out of the copy.
 		piFixedOutPath("compatibility overrides nobody reviewed; add them in the sandbox", at(named("compat"))...),
@@ -696,12 +702,18 @@ func piModelMetadataRows(entry ...segment) []policyRow {
 	}
 }
 
-// piFixedOutPath is a fixed row at a provider path: refused with its reason
-// whatever the value holds, so the import lists it as left out.
+// piFixedOutPath is a fixed row at a provider path that pi composes or routes
+// around: on a seed it is refused with its reason, so the import lists the
+// field; on a write-back it is the user tier's value the save leaves out and
+// names.
 func piFixedOutPath(meaning string, path ...segment) policyRow {
-	return row(func(_ opencode2Policy, _ []string, _ *configdecode.TransferValue, _ *PolicyContext) Decision {
+	return row(func(_ opencode2Policy, _ []string, _ *configdecode.TransferValue, ctx *PolicyContext) Decision {
+		if ctx != nil && ctx.Direction == TransferWriteBack {
+			// gomutants:disable-next-line RETURN_ZERO reason="rowTable.decide rewrites an Allow at this saveLeftOut row into the same unreviewed left-out decision"
+			return unreviewed()
+		}
 		return refuseOutsideDomain(meaning)
-	}, path...)
+	}, path...).leftOut()
 }
 
 // piCredentialEndpoint is the endpoint and its host a provider's credential is
