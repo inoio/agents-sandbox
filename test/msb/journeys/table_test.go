@@ -283,3 +283,25 @@ func TestEveryJourneyStepIsNamedAndRunnable(t *testing.T) {
 		}
 	}
 }
+
+// TestJourneysExpectingTheFirstRunMenuConfigureNoLauncherLayer pins that no
+// journey writes a managed layer before it awaits the first-run menu: the
+// launcher env file and agent snippets the configure steps seed count as a
+// configured home, so the menu is never offered and the wait only times out.
+func TestJourneysExpectingTheFirstRunMenuConfigureNoLauncherLayer(t *testing.T) {
+	t.Parallel()
+	configuring := []string{StepConfigureLauncher().Name, StepConfigureLauncherEnv().Name}
+	offered := StepAssertFirstRunOffered("").Name
+	for _, journey := range Journeys {
+		configured := ""
+		for _, step := range journey.Steps {
+			if slices.Contains(configuring, step.Name) {
+				configured = step.Name
+			}
+			if configured != "" && strings.HasPrefix(step.Name, offered) {
+				t.Errorf("journey %q awaits the first-run menu after %q", journey.Name, configured)
+				break
+			}
+		}
+	}
+}
