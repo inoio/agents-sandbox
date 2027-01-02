@@ -91,6 +91,11 @@ type sweepFakeError struct {
 	err     error
 }
 
+type sweepFakeStackMember struct {
+	number   int
+	position int
+}
+
 type sweepFake struct {
 	mu                sync.Mutex
 	login             string
@@ -108,6 +113,10 @@ type sweepFake struct {
 	commitRaw         map[string]string
 	queued            map[int]bool
 	autoMerge         map[int]bool
+	stackAutoMerge    map[int]bool
+	stackOf           map[int]int
+	stackPositions    map[int]int
+	stacks            map[int][]sweepFakeStackMember
 	states            map[int]string
 	compareRaw        map[string]string
 	allowanceComments []gh.IssueComment
@@ -138,6 +147,10 @@ func newSweepFake() *sweepFake {
 		commitRaw:         map[string]string{},
 		queued:            map[int]bool{},
 		autoMerge:         map[int]bool{},
+		stackAutoMerge:    map[int]bool{},
+		stackOf:           map[int]int{},
+		stackPositions:    map[int]int{},
+		stacks:            map[int][]sweepFakeStackMember{},
 		states:            map[int]string{},
 		compareRaw:        map[string]string{},
 		allowanceComments: nil,
@@ -270,7 +283,9 @@ func (f *sweepFake) handleGraphQL(args []string) (string, error) {
 	joined := strings.Join(args, " ")
 	if !strings.Contains(joined, "{state ") ||
 		!strings.Contains(joined, "isInMergeQueue") ||
-		!strings.Contains(joined, "autoMergeRequest{enabledAt}") ||
+		!strings.Contains(joined, "autoMergeRequest(includeStack:true){enabledAt}") ||
+		!strings.Contains(joined, "stackEntry{position}") ||
+		!strings.Contains(joined, "stack{entries(first:100){nodes{position pullRequest{isInMergeQueue}}}}") ||
 		!strings.Contains(joined, "n=") {
 		return "", fmt.Errorf("unexpected graphql query: %s", joined)
 	}
@@ -297,8 +312,23 @@ func (f *sweepFake) handleGraphQL(args []string) (string, error) {
 		"isInMergeQueue":   f.queued[number],
 		"autoMergeRequest": nil,
 	}
-	if f.autoMerge[number] {
+	if f.autoMerge[number] || f.stackAutoMerge[number] {
 		pull["autoMergeRequest"] = map[string]any{"enabledAt": "2026-12-20T11:00:00Z"}
+	}
+	if stackNumber, inStack := f.stackOf[number]; inStack {
+		pull["stackEntry"] = map[string]any{"position": f.stackPositions[number]}
+		nodes := make([]any, 0, len(f.stacks[stackNumber]))
+		for _, member := range f.stacks[stackNumber] {
+			nodes = append(nodes, map[string]any{
+				"position": member.position,
+				"pullRequest": map[string]any{
+					"isInMergeQueue": f.queued[member.number],
+				},
+			})
+		}
+		pull["stack"] = map[string]any{
+			"entries": map[string]any{"nodes": nodes},
+		}
 	}
 	data, err := json.Marshal(map[string]any{
 		"data": map[string]any{
@@ -557,6 +587,20 @@ func (h *sweepHarness) setQueued(number int) {
 func (h *sweepHarness) setAutoMerge(number int) {
 	h.t.Helper()
 	h.fake.autoMerge[number] = true
+}
+
+func (h *sweepHarness) setStackAutoMerge(number int) {
+	h.t.Helper()
+	h.fake.stackAutoMerge[number] = true
+}
+
+func (h *sweepHarness) setStack(stackNumber int, members ...sweepFakeStackMember) {
+	h.t.Helper()
+	h.fake.stacks[stackNumber] = members
+	for _, member := range members {
+		h.fake.stackOf[member.number] = stackNumber
+		h.fake.stackPositions[member.number] = member.position
+	}
 }
 
 func (h *sweepHarness) setAllowanceSpent(older, newer time.Time) {
@@ -902,6 +946,64 @@ func TestRequestCoderabbitReviewAllowance(t *testing.T) {
 	})
 }
 
+func TestRequestCoderabbitReviewLandingSkip(t *testing.T) {
+	t.Run("skips a pull request with auto-merge set", func(t *testing.T) {
+		h := newSweepHarness(t)
+		h.addPR(sweepPRFixture{number: 42, head: "head42"})
+		h.setAutoMerge(42)
+
+		status := h.run(RequestReviewOptions{SettleWindow: 900 * time.Second})
+
+		if status != 0 || h.stdout.String() != sweepNothingTimestamped {
+			t.Fatalf("status = %d stdout = %q, want 0 and the nothing line", status, h.stdout.String())
+		}
+		h.assertNoWrites()
+	})
+
+	t.Run("skips a pull request covered by a stack auto-merge request", func(t *testing.T) {
+		h := newSweepHarness(t)
+		h.addPR(sweepPRFixture{number: 42, head: "head42"})
+		h.setStackAutoMerge(42)
+
+		status := h.run(RequestReviewOptions{SettleWindow: 900 * time.Second})
+
+		if status != 0 || h.stdout.String() != sweepNothingTimestamped {
+			t.Fatalf("status = %d stdout = %q, want 0 and the nothing line", status, h.stdout.String())
+		}
+		h.assertNoWrites()
+	})
+
+	t.Run("skips a pull request below a queued stack member", func(t *testing.T) {
+		h := newSweepHarness(t)
+		h.addPR(sweepPRFixture{number: 1, head: "head1", branch: "lower", base: "main"})
+		h.addPR(sweepPRFixture{number: 2, head: "head2", branch: "upper", base: "lower"})
+		h.setQueued(2)
+		h.setStack(1, sweepFakeStackMember{number: 1, position: 1}, sweepFakeStackMember{number: 2, position: 2})
+
+		status := h.run(RequestReviewOptions{SettleWindow: 900 * time.Second})
+
+		if status != 0 || h.stdout.String() != sweepNothingTimestamped {
+			t.Fatalf("status = %d stdout = %q, want 0 and the nothing line", status, h.stdout.String())
+		}
+		h.assertNoWrites()
+	})
+
+	t.Run("labels a pull request above a queued stack member", func(t *testing.T) {
+		h := newSweepHarness(t)
+		h.addPR(sweepPRFixture{number: 1, head: "head1", branch: "lower", base: "main"})
+		h.addPR(sweepPRFixture{number: 2, head: "head2", branch: "upper", base: "lower"})
+		h.setQueued(1)
+		h.setStack(1, sweepFakeStackMember{number: 1, position: 1}, sweepFakeStackMember{number: 2, position: 2})
+
+		status := h.run(RequestReviewOptions{SettleWindow: 900 * time.Second})
+
+		if status != 0 {
+			t.Fatalf("status = %d, want 0; stderr: %s", status, h.stderr.String())
+		}
+		h.assertWrites("pr edit 2 --add-label review-ready")
+	})
+}
+
 func TestRequestCoderabbitReviewSelection(t *testing.T) {
 	t.Run("keeps scanning after an excluded pull request", func(t *testing.T) {
 		h := newSweepHarness(t)
@@ -1003,19 +1105,6 @@ func TestRequestCoderabbitReviewSelection(t *testing.T) {
 			t.Fatalf("status = %d, want 0; stderr: %s", status, h.stderr.String())
 		}
 		h.assertWrites("pr edit 2 --add-label review-ready")
-	})
-
-	t.Run("skips a pull request with auto-merge set", func(t *testing.T) {
-		h := newSweepHarness(t)
-		h.addPR(sweepPRFixture{number: 42, head: "head42"})
-		h.setAutoMerge(42)
-
-		status := h.run(RequestReviewOptions{SettleWindow: 900 * time.Second})
-
-		if status != 0 || h.stdout.String() != sweepNothingTimestamped {
-			t.Fatalf("status = %d stdout = %q, want 0 and the nothing line", status, h.stdout.String())
-		}
-		h.assertNoWrites()
 	})
 
 	t.Run(

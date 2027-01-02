@@ -18,7 +18,7 @@ import (
 	"github.com/inoio/agents-sandbox/internal/devtool/prreview"
 )
 
-const sweepLandingQuery = `query($owner:String!,$name:String!,$n:Int!){repository(owner:$owner,name:$name){pullRequest(number:$n){state isInMergeQueue autoMergeRequest{enabledAt}}}}`
+const sweepLandingQuery = `query($owner:String!,$name:String!,$n:Int!){repository(owner:$owner,name:$name){pullRequest(number:$n){state isInMergeQueue autoMergeRequest(includeStack:true){enabledAt} stackEntry{position} stack{entries(first:100){nodes{position pullRequest{isInMergeQueue}}}}}}}`
 
 const (
 	sweepOpenLimit          = 1000
@@ -428,6 +428,37 @@ func (r *sweepRun) evaluateCandidate(candidate *sweepCandidate) (bool, int) {
 	return true, 0
 }
 
+type sweepLandingPullRequest struct {
+	State            string                 `json:"state"`
+	IsInMergeQueue   bool                   `json:"isInMergeQueue"`
+	AutoMergeRequest *sweepAutoMergeRequest `json:"autoMergeRequest"`
+	StackEntry       *sweepStackEntry       `json:"stackEntry"`
+	Stack            *sweepPullRequestStack `json:"stack"`
+}
+
+type sweepAutoMergeRequest struct {
+	EnabledAt string `json:"enabledAt"`
+}
+
+type sweepStackEntry struct {
+	Position int `json:"position"`
+}
+
+type sweepPullRequestStack struct {
+	Entries struct {
+		Nodes []sweepStackEntryNode `json:"nodes"`
+	} `json:"entries"`
+}
+
+type sweepStackEntryNode struct {
+	Position    int                    `json:"position"`
+	PullRequest *sweepStackPullRequest `json:"pullRequest"`
+}
+
+type sweepStackPullRequest struct {
+	IsInMergeQueue bool `json:"isInMergeQueue"`
+}
+
 func (r *sweepRun) readLandingState(candidate sweepCandidate) (bool, int) {
 	var response struct {
 		Errors []struct {
@@ -435,13 +466,7 @@ func (r *sweepRun) readLandingState(candidate sweepCandidate) (bool, int) {
 		} `json:"errors"`
 		Data struct {
 			Repository struct {
-				PullRequest *struct {
-					State            string `json:"state"`
-					IsInMergeQueue   bool   `json:"isInMergeQueue"`
-					AutoMergeRequest *struct {
-						EnabledAt string `json:"enabledAt"`
-					} `json:"autoMergeRequest"`
-				} `json:"pullRequest"`
+				PullRequest *sweepLandingPullRequest `json:"pullRequest"`
 			} `json:"repository"`
 		} `json:"data"`
 	}
@@ -474,7 +499,31 @@ func (r *sweepRun) readLandingState(candidate sweepCandidate) (bool, int) {
 			candidate.number,
 		))
 	}
-	return pull.State != "OPEN" || pull.IsInMergeQueue || pull.AutoMergeRequest != nil, 0
+	return pull.landing(), 0
+}
+
+func (pull sweepLandingPullRequest) landing() bool {
+	if pull.State != "OPEN" || pull.IsInMergeQueue || pull.AutoMergeRequest != nil {
+		return true
+	}
+	return pull.stackQueuedCovering()
+}
+
+// stackQueuedCovering reports whether a queued member at or above this pull
+// request in its native stack will land it. Merging a stacked pull request
+// includes it and every open pull request below it.
+func (pull sweepLandingPullRequest) stackQueuedCovering() bool {
+	if pull.StackEntry == nil || pull.StackEntry.Position <= 0 || pull.Stack == nil {
+		return false
+	}
+	for _, member := range pull.Stack.Entries.Nodes {
+		if member.PullRequest != nil &&
+			member.PullRequest.IsInMergeQueue &&
+			member.Position >= pull.StackEntry.Position {
+			return true
+		}
+	}
+	return false
 }
 
 func (r *sweepRun) readHeadCommitTime(candidate sweepCandidate) (int64, int) {

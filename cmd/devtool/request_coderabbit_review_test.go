@@ -66,6 +66,7 @@ func TestRunRequestCoderabbitReviewHelp(t *testing.T) {
 			"--list",
 			"REQUEST_CODERABBIT_REVIEW_SETTLE_SECONDS",
 			"stack",
+			"including a queued stack member at or above the PR or a stack auto-merge covering the PR",
 			"HH:MM:SS",
 			"Exit status:",
 		} {

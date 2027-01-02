@@ -32,7 +32,9 @@ Candidates are filtered: drafts, pull requests not
 authored by the gh account, dependabot and github-actions authors (app/ or
 [bot] login), bases outside main or release/* unless the base is another open
 pull request's head branch (a stack member), PRs in the merge queue or with
-auto-merge set, review-churn PRs, more than 100 changed files, trivial changes
+auto-merge set
+(including a queued stack member at or above the PR or a stack auto-merge covering the PR),
+review-churn PRs, more than 100 changed files, trivial changes
 (in-process classifier code=false), heads
 quieter than the settle window (REQUEST_CODERABBIT_REVIEW_SETTLE_SECONDS,
 default 900), a pending CodeRabbit check, and a trigger from any account newer
