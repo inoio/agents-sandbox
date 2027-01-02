@@ -17,6 +17,7 @@ import (
 	config "github.com/inoio/agents-sandbox/internal/configmerge"
 	cp "github.com/inoio/agents-sandbox/internal/configpaths"
 	"github.com/inoio/agents-sandbox/internal/homeconfig"
+	"github.com/inoio/agents-sandbox/internal/projectguard"
 	"github.com/inoio/agents-sandbox/internal/sandbox/mounts"
 	"github.com/inoio/agents-sandbox/internal/sandbox/msb"
 	"github.com/inoio/agents-sandbox/internal/termio"
@@ -448,6 +449,12 @@ func LoadConfigFilesForHost(
 			a.Profile.ConfigDirName(),
 			describeConfigScopes(src.PrimaryUserDirs, src.PrimaryUserDirKinds, src.PrimaryProjectDir, false),
 		)
+	}
+	// A reader that tolerates a failed guarded read (the merge records a
+	// skipped snippet) cannot return partial config as success: callers such as
+	// `config provision --target` materialize it.
+	if violation := projectguard.Violation(); violation != nil {
+		return nil, violation
 	}
 	return &ConfigFiles{
 		HasSnippets:         merged.hasSnippets,

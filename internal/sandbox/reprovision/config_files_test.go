@@ -22,6 +22,8 @@ import (
 	"github.com/inoio/agents-sandbox/internal/configpaths"
 	"github.com/inoio/agents-sandbox/internal/configpaths/configpathstest"
 	"github.com/inoio/agents-sandbox/internal/homeconfig"
+	"github.com/inoio/agents-sandbox/internal/projectguard"
+	"github.com/inoio/agents-sandbox/internal/projecttrust"
 	"github.com/inoio/agents-sandbox/internal/sandbox/msb/msbtest"
 	"github.com/inoio/agents-sandbox/internal/termio/termiotest"
 	"github.com/inoio/agents-sandbox/internal/testutil"
@@ -274,6 +276,203 @@ func TestDescribeConfigScopes(t *testing.T) {
 		"project:",
 	) {
 		t.Errorf("an empty project dir must not be described, got %q", got)
+	}
+}
+
+// TestResolveConfigSourceIncludesGroupScopesInOrder pins that every non-project
+// scope is a user scope in precedence order and carries its kind parallel to
+// the dir it produced.
+func TestResolveConfigSourceIncludesGroupScopesInOrder(t *testing.T) {
+	outerConfigDir, innerConfigDir, projectRoot := withNestedGroupAgentConfigs(t)
+	cp := configpaths.Get()
+	a, _ := agent.Lookup("opencode2")
+	generic := cp.UserConfigDir()
+	perSlug := cp.UserSlugConfigDir("widget-bbb")
+	projectConfigDir := filepath.Join(projectRoot, configpaths.ProjectConfigDir)
+	for _, scopeDir := range []string{generic, outerConfigDir, innerConfigDir, perSlug, projectConfigDir} {
+		if err := os.MkdirAll(filepath.Join(scopeDir, a.ConfigDirName()), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	src, err := ResolveConfigSource(a, configpaths.ConfigScopesWithGroups(cp, "widget-bbb"))
+	if err != nil {
+		t.Fatalf("ResolveConfigSource: %v", err)
+	}
+	wantUserDirs := []string{
+		filepath.Join(generic, a.ConfigDirName()),
+		filepath.Join(outerConfigDir, a.ConfigDirName()),
+		filepath.Join(innerConfigDir, a.ConfigDirName()),
+		filepath.Join(perSlug, a.ConfigDirName()),
+	}
+	wantKinds := []configpaths.ScopeKind{
+		configpaths.ScopeGenericUser,
+		configpaths.ScopeGroup,
+		configpaths.ScopeGroup,
+		configpaths.ScopePerSlugUser,
+	}
+	if !slices.Equal(src.UserDirs, wantUserDirs) {
+		t.Errorf("UserDirs = %v, want %v", src.UserDirs, wantUserDirs)
+	}
+	if !slices.Equal(src.UserDirKinds, wantKinds) {
+		t.Errorf("UserDirKinds = %v, want %v", src.UserDirKinds, wantKinds)
+	}
+	if !slices.Equal(src.PrimaryUserDirs, wantUserDirs) {
+		t.Errorf("PrimaryUserDirs = %v, want %v", src.PrimaryUserDirs, wantUserDirs)
+	}
+	if !slices.Equal(src.PrimaryUserDirKinds, wantKinds) {
+		t.Errorf("PrimaryUserDirKinds = %v, want %v", src.PrimaryUserDirKinds, wantKinds)
+	}
+	wantProject := filepath.Join(projectConfigDir, a.ConfigDirName())
+	if src.ProjectDir != wantProject || src.PrimaryProjectDir != wantProject {
+		t.Errorf(
+			"ProjectDir/PrimaryProjectDir = (%q, %q), want %q",
+			src.ProjectDir,
+			src.PrimaryProjectDir,
+			wantProject,
+		)
+	}
+	if src.Fallback != "" {
+		t.Errorf("Fallback = %q, want empty", src.Fallback)
+	}
+}
+
+// TestResolveConfigSourceGroupNamespaceChoice pins that group scopes take part
+// in the single global primary-then-alias namespace decision, with the chosen
+// dirs and their kinds aligned under fallback.
+func TestResolveConfigSourceGroupNamespaceChoice(t *testing.T) {
+	t.Run("group primary wins over generic legacy", func(t *testing.T) {
+		outerConfigDir, innerConfigDir, projectRoot := withNestedGroupAgentConfigs(t)
+		cp := configpaths.Get()
+		a, _ := agent.Lookup("opencode2")
+		generic := cp.UserConfigDir()
+		projectConfigDir := filepath.Join(projectRoot, configpaths.ProjectConfigDir)
+		for _, dir := range []string{
+			filepath.Join(generic, "opencode"),
+			filepath.Join(outerConfigDir, "opencode2"),
+		} {
+			if err := os.MkdirAll(dir, 0o755); err != nil {
+				t.Fatal(err)
+			}
+		}
+
+		src, err := ResolveConfigSource(a, configpaths.ConfigScopesWithGroups(cp, ""))
+		if err != nil {
+			t.Fatalf("ResolveConfigSource: %v", err)
+		}
+		wantUserDirs := []string{
+			filepath.Join(generic, "opencode2"),
+			filepath.Join(outerConfigDir, "opencode2"),
+			filepath.Join(innerConfigDir, "opencode2"),
+		}
+		wantKinds := []configpaths.ScopeKind{
+			configpaths.ScopeGenericUser,
+			configpaths.ScopeGroup,
+			configpaths.ScopeGroup,
+		}
+		if src.Fallback != "" {
+			t.Errorf("Fallback = %q, want empty (the group primary wins globally)", src.Fallback)
+		}
+		if !slices.Equal(src.UserDirs, wantUserDirs) {
+			t.Errorf("UserDirs = %v, want %v", src.UserDirs, wantUserDirs)
+		}
+		if !slices.Equal(src.UserDirKinds, wantKinds) {
+			t.Errorf("UserDirKinds = %v, want %v", src.UserDirKinds, wantKinds)
+		}
+		if !slices.Equal(src.PrimaryUserDirs, wantUserDirs) {
+			t.Errorf("PrimaryUserDirs = %v, want %v", src.PrimaryUserDirs, wantUserDirs)
+		}
+		if !slices.Equal(src.PrimaryUserDirKinds, wantKinds) {
+			t.Errorf("PrimaryUserDirKinds = %v, want %v", src.PrimaryUserDirKinds, wantKinds)
+		}
+		if want := filepath.Join(
+			projectConfigDir,
+			"opencode2",
+		); src.ProjectDir != want ||
+			src.PrimaryProjectDir != want {
+			t.Errorf("ProjectDir/PrimaryProjectDir = (%q, %q), want %q", src.ProjectDir, src.PrimaryProjectDir, want)
+		}
+	})
+
+	t.Run("group alias selected when no primary exists", func(t *testing.T) {
+		outerConfigDir, innerConfigDir, projectRoot := withNestedGroupAgentConfigs(t)
+		cp := configpaths.Get()
+		a, _ := agent.Lookup("opencode2")
+		generic := cp.UserConfigDir()
+		projectConfigDir := filepath.Join(projectRoot, configpaths.ProjectConfigDir)
+		for _, dir := range []string{
+			filepath.Join(generic, "opencode"),
+			filepath.Join(outerConfigDir, "opencode"),
+		} {
+			if err := os.MkdirAll(dir, 0o755); err != nil {
+				t.Fatal(err)
+			}
+		}
+
+		src, err := ResolveConfigSource(a, configpaths.ConfigScopesWithGroups(cp, ""))
+		if err != nil {
+			t.Fatalf("ResolveConfigSource: %v", err)
+		}
+		wantUserDirs := []string{
+			filepath.Join(generic, "opencode"),
+			filepath.Join(outerConfigDir, "opencode"),
+			filepath.Join(innerConfigDir, "opencode"),
+		}
+		wantPrimaryUserDirs := []string{
+			filepath.Join(generic, "opencode2"),
+			filepath.Join(outerConfigDir, "opencode2"),
+			filepath.Join(innerConfigDir, "opencode2"),
+		}
+		wantKinds := []configpaths.ScopeKind{
+			configpaths.ScopeGenericUser,
+			configpaths.ScopeGroup,
+			configpaths.ScopeGroup,
+		}
+		if src.Fallback != "opencode" {
+			t.Errorf("Fallback = %q, want opencode", src.Fallback)
+		}
+		if !slices.Equal(src.UserDirs, wantUserDirs) {
+			t.Errorf("UserDirs = %v, want %v", src.UserDirs, wantUserDirs)
+		}
+		if !slices.Equal(src.UserDirKinds, wantKinds) {
+			t.Errorf("UserDirKinds = %v, want %v", src.UserDirKinds, wantKinds)
+		}
+		if !slices.Equal(src.PrimaryUserDirs, wantPrimaryUserDirs) {
+			t.Errorf("PrimaryUserDirs = %v, want %v", src.PrimaryUserDirs, wantPrimaryUserDirs)
+		}
+		if !slices.Equal(src.PrimaryUserDirKinds, wantKinds) {
+			t.Errorf("PrimaryUserDirKinds = %v, want %v", src.PrimaryUserDirKinds, wantKinds)
+		}
+		if want := filepath.Join(projectConfigDir, "opencode"); src.ProjectDir != want {
+			t.Errorf("ProjectDir = %q, want %q", src.ProjectDir, want)
+		}
+		if want := filepath.Join(projectConfigDir, "opencode2"); src.PrimaryProjectDir != want {
+			t.Errorf("PrimaryProjectDir = %q, want %q", src.PrimaryProjectDir, want)
+		}
+	})
+}
+
+// TestDescribeConfigScopesLabelsGroupsAndUsers pins that the rendered labels
+// come from the carried scope kinds: group scopes as "group", other user scopes
+// as "user", and the project scope as "project".
+func TestDescribeConfigScopesLabelsGroupsAndUsers(t *testing.T) {
+	generic := t.TempDir()
+	group := t.TempDir()
+	perSlug := t.TempDir()
+	project := t.TempDir()
+	got := describeConfigScopes(
+		[]string{generic, group, perSlug},
+		[]configpaths.ScopeKind{
+			configpaths.ScopeGenericUser,
+			configpaths.ScopeGroup,
+			configpaths.ScopePerSlugUser,
+		},
+		project,
+		true,
+	)
+	want := fmt.Sprintf("user: %q, group: %q, user: %q, project: %q", generic, group, perSlug, project)
+	if got != want {
+		t.Errorf("describeConfigScopes = %q, want %q", got, want)
 	}
 }
 
@@ -2536,6 +2735,99 @@ func TestLoadConfigFilesForHostRecordsSkippedSnippet(t *testing.T) {
 	if len(ui.WarnCalls) != 0 || len(ui.ErrorCalls) != 0 {
 		t.Errorf("WarnCalls = %v, ErrorCalls = %v, want the load to emit no diagnostic", ui.WarnCalls, ui.ErrorCalls)
 	}
+}
+
+// TestLoadConfigFilesGroupSymlinksMatchTheProjectionGuard pins that a group
+// agent config symlink supported by the readers (a root directory link) and a
+// nested directory link skipped by the projection load through the guard
+// without recording a violation.
+func TestLoadConfigFilesGroupSymlinksMatchTheProjectionGuard(t *testing.T) {
+	for name, prepare := range map[string]func(t *testing.T, groupConfigDir string){
+		"nested directory symlink": func(t *testing.T, groupConfigDir string) {
+			t.Helper()
+			agentDir := filepath.Join(groupConfigDir, "opencode2")
+			if err := os.MkdirAll(agentDir, 0o750); err != nil {
+				t.Fatal(err)
+			}
+			testutil.WriteFile(t, agentDir, "opencode-model.json", `{"model":"group"}`)
+			testutil.WriteFile(t, agentDir, "tui.json", `{"theme":"dark"}`)
+			shared := filepath.Join(t.TempDir(), "shared-skills")
+			if err := os.MkdirAll(shared, 0o750); err != nil {
+				t.Fatal(err)
+			}
+			testutil.WriteFile(t, shared, "SKILL.md", "shared skill\n")
+			if err := os.Symlink(shared, filepath.Join(agentDir, "skills")); err != nil {
+				t.Fatal(err)
+			}
+		},
+		"root directory symlink": func(t *testing.T, groupConfigDir string) {
+			t.Helper()
+			shared := filepath.Join(t.TempDir(), "shared-opencode2")
+			if err := os.MkdirAll(shared, 0o750); err != nil {
+				t.Fatal(err)
+			}
+			testutil.WriteFile(t, shared, "opencode-model.json", `{"model":"group"}`)
+			testutil.WriteFile(t, shared, "tui.json", `{"theme":"dark"}`)
+			if err := os.MkdirAll(groupConfigDir, 0o750); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Symlink(shared, filepath.Join(groupConfigDir, "opencode2")); err != nil {
+				t.Fatal(err)
+			}
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			profile, ok := agent.Lookup("opencode2")
+			require.True(t, ok)
+			outerConfigDir, _, _ := withNestedGroupAgentConfigs(t)
+			prepare(t, outerConfigDir)
+			projection, err := projecttrust.ComputeGroup(outerConfigDir)
+			require.NoError(t, err)
+			t.Cleanup(projectguard.Install(nil, nil))
+			projecttrust.GuardLayers(projecttrust.GroupGuardLayer(outerConfigDir, projection))
+
+			ui := termiotest.NewTestMock(t)
+			vmHome := t.TempDir()
+			cf, err := LoadConfigFilesForHost(
+				agent.Resolve(profile), "", t.TempDir(), vmHome, &ui, true,
+			)
+			require.NoError(t, err)
+			require.NoError(t, projectguard.Violation())
+			require.Contains(t, string(cf.Merged), `"model": "group"`)
+			mirrorTarget := filepath.Join(vmHome, ".config", "opencode", "tui.json")
+			require.JSONEq(t, `{"theme":"dark"}`, string(cf.Mirror[mirrorTarget]))
+			for path := range cf.Mirror {
+				require.NotContains(t, path, "SKILL.md")
+			}
+		})
+	}
+}
+
+// TestLoadConfigFilesForHostReturnsARecordedGuardViolation pins that partial
+// config from a guarded read that failed after approval is not returned as
+// success for a caller that materializes it.
+func TestLoadConfigFilesForHostReturnsARecordedGuardViolation(t *testing.T) {
+	profile, ok := agent.Lookup("opencode2")
+	require.True(t, ok)
+	outerConfigDir, _, _ := withNestedGroupAgentConfigs(t)
+	agentDir := filepath.Join(outerConfigDir, "opencode2")
+	if err := os.MkdirAll(agentDir, 0o750); err != nil {
+		t.Fatal(err)
+	}
+	testutil.WriteFile(t, agentDir, "opencode-model.json", `{"model":"group"}`)
+	projection, err := projecttrust.ComputeGroup(outerConfigDir)
+	require.NoError(t, err)
+	t.Cleanup(projectguard.Install(nil, nil))
+	projecttrust.GuardLayers(projecttrust.GroupGuardLayer(outerConfigDir, projection))
+	testutil.WriteFile(t, agentDir, "opencode-model.json", `{"model":"changed"}`)
+
+	ui := termiotest.NewTestMock(t)
+	cf, err := LoadConfigFilesForHost(
+		agent.Resolve(profile), "", t.TempDir(), t.TempDir(), &ui, true,
+	)
+	require.Nil(t, cf)
+	require.ErrorIs(t, err, projectguard.ErrNotApproved)
+	require.ErrorIs(t, projectguard.Violation(), projectguard.ErrNotApproved)
 }
 
 // TestLoadConfigFilesWarnsAboutSkippedSnippet pins that the run path warns once,

@@ -338,22 +338,52 @@ func (c inputCollector) addRead(input Input) error {
 
 // addTree adds every file under root. A missing root or an entry the walk
 // cannot read adds nothing, as provisioning, which walks the same way, does not
-// copy it either.
+// copy it either. A root that is a symlink to a directory is followed, like the
+// readers follow it, while a nested directory symlink is skipped; a
+// regular-file link stays projected by its target's content.
 func (c inputCollector) addTree(root string) error {
-	return filepath.WalkDir(root, func(path string, entry fs.DirEntry, walkErr error) error {
+	walkRoot := resolvedTreeRoot(root)
+	return filepath.WalkDir(walkRoot, func(path string, entry fs.DirEntry, walkErr error) error {
 		if walkErr != nil || entry.IsDir() {
 			return nil //nolint:nilerr // an entry the walk cannot read is not provisioned, so it is skipped
 		}
-		if entry.Type() == fs.ModeSymlink {
+		if entry.Type()&fs.ModeSymlink != 0 {
 			info, err := os.Stat(path)
-			// Readers skip directory symlinks; a regular-file link stays
-			// projected by its target's content.
 			if err == nil && info.IsDir() {
 				return nil
 			}
 		}
-		return c.addFile(path)
+		return c.addFile(spelledTreePath(root, walkRoot, path))
 	})
+}
+
+// resolvedTreeRoot resolves root when root itself is a symlink to a directory,
+// so the walk traverses the same tree the readers list. A missing root or a
+// non-directory link stays as spelled.
+func resolvedTreeRoot(root string) string {
+	info, err := os.Lstat(root)
+	if err != nil || info.Mode()&fs.ModeSymlink == 0 {
+		return root
+	}
+	resolved, err := filepath.EvalSymlinks(root)
+	if err != nil {
+		return root
+	}
+	info, err = os.Stat(resolved)
+	if err != nil || !info.IsDir() {
+		return root
+	}
+	return resolved
+}
+
+// spelledTreePath maps a path visited under walkRoot back under the spelled
+// root, so inputs keep the path the readers name while following a root link.
+func spelledTreePath(root, walkRoot, path string) string {
+	if root == walkRoot {
+		return path
+	}
+	rel, _ := filepath.Rel(walkRoot, path)
+	return filepath.Join(root, rel)
 }
 
 // addHomeSource adds a guest-writable home: source by content, or by digest
