@@ -1149,6 +1149,34 @@ func TestStrictWriteBackLeavesOutASettingTheProjectSets(t *testing.T) {
 	require.Contains(t, ui.WarnCalls[0], "the project config overrides")
 }
 
+// TestStrictWriteBackNamesTheChangesAnotherRefusalDrops pins the dropped
+// changes of a refused unit: a member the write-back refuses saves none of the
+// config unit, so the piece its own refusal message names is one the other
+// changed members' is not left unmentioned by. Setting nothing of a member that
+// changed beside it adds the note, and a refusal with nothing changed beside it
+// names only the refused member.
+func TestStrictWriteBackNamesTheChangesAnotherRefusalDrops(t *testing.T) {
+	t.Run("a changed member whose changes the refusal drops", func(t *testing.T) {
+		facts, ui := strictFacts(t, `{"shell":"bash"}`, `{"shell":"zsh"}`)
+		writeManagedConfig(t, facts.Home, ".config/opencode/opencode.json", `{"compaction":{"auto":true}}`)
+		facts.ReadBack.Changed = append(facts.ReadBack.Changed, ".config/opencode/opencode.json")
+
+		require.Empty(t, managedConfigFindings(t, facts))
+		require.Len(t, ui.WarnCalls, 2)
+		require.Contains(t, ui.WarnCalls[0], "Did not update the managed")
+		require.Contains(t, ui.WarnCalls[1], "Did not save the session's changes to "+
+			"`.config/opencode/opencode.json`: the write-back refused "+
+			"`.config/opencode/opencode.jsonc`, which saves none of the config unit")
+	})
+	t.Run("a refusal beside nothing the session changed", func(t *testing.T) {
+		facts, ui := strictFacts(t, `{"shell":"bash"}`, `{"shell":"zsh"}`)
+
+		require.Empty(t, managedConfigFindings(t, facts))
+		require.Len(t, ui.WarnCalls, 1, ui.WarnCalls)
+		require.NotContains(t, ui.WarnCalls[0], "saves none of the config unit")
+	})
+}
+
 func TestStrictWriteBackRefusesAPerSlugConfigItCannotUpdate(t *testing.T) {
 	facts, ui := strictFacts(t, `{}`, `{"compaction":{"buffer":"2%"}}`)
 	writePerSlugConfig(t, facts.Paths, `{"lsp":`)

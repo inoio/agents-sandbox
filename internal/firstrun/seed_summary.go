@@ -124,6 +124,7 @@ func (run seedRun) offerSettings(
 		collected.unitRefusals = review.Refusals
 		return
 	}
+	collected.walkRefusals = walkRefusalTexts(review)
 	offer.Hidden = coveredSettings(review, *collected)
 	if len(offer.Hidden) == len(review.Settings) {
 		return
@@ -210,9 +211,10 @@ func (collected *declarations) record(offer SummaryOffer, review transfer.Import
 			if reason == "" && setting.Refusal != nil {
 				reason = setting.Refusal.Explanation()
 			}
-			// Only a setting left out after the answer has none: node was declined.
+			// A setting recomputed beside what remains has lost the refusal its own
+			// pass had. One that had none was held out because node was declined.
 			collected.leftOutSettings = append(collected.leftOutSettings, NotImported{
-				Item: setting.Name, Reason: cmp.Or(reason, needsNodeReason),
+				Item: setting.Name, Reason: cmp.Or(reason, collected.walkRefusals[index], needsNodeReason),
 				File: setting.File,
 			})
 			continue
@@ -223,6 +225,24 @@ func (collected *declarations) record(offer SummaryOffer, review transfer.Import
 			collected.authorize(consentPattern(consent))
 		}
 	}
+}
+
+// walkRefusalTexts says per setting what the review's own pass refused and
+// what it left invalid beside the forced left-out set: the refusal that held it
+// out, else the invalidity of what remained, else empty. The summary
+// recomputes a left-out setting beside what remains, which drops both, so the
+// record keeps this pass's reason for the left-out line.
+func walkRefusalTexts(review transfer.ImportReview) []string {
+	texts := make([]string, len(review.Settings))
+	for index, setting := range review.Settings {
+		switch {
+		case setting.Refusal != nil:
+			texts[index] = setting.Refusal.Explanation()
+		case setting.Invalid != nil:
+			texts[index] = setting.Invalid.Explanation()
+		}
+	}
+	return texts
 }
 
 // leaveOutNotRead leaves out, without asking, the entries the harness does not

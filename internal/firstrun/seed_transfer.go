@@ -101,6 +101,11 @@ type declarations struct {
 	leftOutCommands    []NotImported
 	leftOutHookParts   []NotImported
 	leftOutPluginParts []NotImported
+	// walkRefusals says per summary index what the review's own pass refused
+	// and what it left unfound beside the left-out set: a setting left out on
+	// the answer's words is recomputed beside what remains, which drops its
+	// own refusal, so the record keeps the walk's reason from the pass with it.
+	walkRefusals []string
 	// seen fingerprints the unit's files as the questions read them, nil when the
 	// import stopped before the settings.
 	seen map[string][sha256.Size]byte

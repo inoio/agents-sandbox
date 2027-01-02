@@ -39,7 +39,7 @@ const (
 // @earendil-works/pi-ai@1.12.0: the keys of MODELS in its dist/models.generated.js.
 // A settings row that names any other id asks about the import, never refuses.
 var piBuiltinProviders = []string{
-	"amazon-bedrock", "ant-ling", "anthropic", "azure", "baseten", "cerebras",
+	"amazon-bedrock", "ant-ling", "anthropic", azureProvider, "baseten", "cerebras",
 	"cloudflare-ai-gateway", "cloudflare-workers-ai", "deepseek", "fireworks",
 	"github-copilot", "google", "google-ai-ultra", "google-vertex", "groq",
 	"huggingface", "kimi-coding", "meta", "minimax", "minimax-cn", "mistral",
