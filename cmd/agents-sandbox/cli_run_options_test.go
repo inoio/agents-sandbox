@@ -2116,6 +2116,12 @@ func TestRunFirstRunSeedOffersToCreateTheSecretAnEnvReferenceLacks(t *testing.T)
 			if accept != strings.Contains(infos, "created the secret P_API_KEY") {
 				t.Errorf("info lines = %q, want the created-secret line only on acceptance", infos)
 			}
+			if accept != strings.Contains(infos, "seeded secrets from your host") {
+				t.Errorf(
+					"info lines = %q, want the secret count to include the created secret only on acceptance",
+					infos,
+				)
+			}
 			warned := containsSubstring(ui.WarnCalls, "mentions P_API_KEY")
 			if warned != accept {
 				t.Errorf("warnings = %q, want the project mention warning only for a created secret", ui.WarnCalls)
@@ -2171,7 +2177,7 @@ func TestCreateReferencedSecretsSplitsItsExplanationIntoLines(t *testing.T) {
 		"Create them from the environment variables of the same name?",
 		"They are stored as secrets for this repository and sent only to the named host; the value is never " +
 			"copied into the VM.",
-		"A variable of that name exists there holding a placeholder, so other tools reading it see the placeholder.",
+		"In the VM, a variable of that name holds a placeholder, so other tools reading it see the placeholder.",
 		"Declining stores nothing; a setting that needs one of them is then left out, or the import is refused.",
 	}, strings.Split(ui.ConfirmCalls[0], "\n")); diff != "" {
 		t.Errorf("lines (-want +got):\n%s", diff)
@@ -2246,7 +2252,7 @@ func TestCreateReferencedSecretsListsEverySecretItWouldCreate(t *testing.T) {
 			}
 		}
 	}
-	for _, want := range []string{"holding a placeholder", "Declining stores nothing; a setting that needs one of them is then left out, or the import is refused."} {
+	for _, want := range []string{"holds a placeholder", "Declining stores nothing; a setting that needs one of them is then left out, or the import is refused."} {
 		if !strings.Contains(prompt, want) {
 			t.Errorf("prompt = %q, want it to contain %q", prompt, want)
 		}

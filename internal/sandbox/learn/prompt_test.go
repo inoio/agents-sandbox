@@ -575,7 +575,7 @@ func TestPrintSummaryReportsDeniedDestinations(t *testing.T) {
 	if len(ui.InfoCalls) != 3 {
 		t.Fatalf("InfoCalls = %v, want the summary, the settings line, and the denied note", ui.InfoCalls)
 	}
-	if !strings.Contains(ui.InfoCalls[0], "2 services reached, 1 keys used") {
+	if !strings.Contains(ui.InfoCalls[0], "2 services reached, 1 key used") {
 		t.Errorf("summary line = %q, want the counts", ui.InfoCalls[0])
 	}
 	if ui.InfoCalls[1] != "Settings are stored in "+settingsDir {
@@ -584,6 +584,17 @@ func TestPrintSummaryReportsDeniedDestinations(t *testing.T) {
 	if !strings.Contains(ui.InfoCalls[2], "Denied destinations") ||
 		!strings.Contains(ui.InfoCalls[2], "blocked.example, denied.example") {
 		t.Errorf("denied note = %q, want the comma-joined denied hosts", ui.InfoCalls[2])
+	}
+}
+
+// TestPrintSummaryUsesSingularCountsForOne pins the summary's nouns: a count
+// of one names the singular noun.
+func TestPrintSummaryUsesSingularCountsForOne(t *testing.T) {
+	ui := &termiotest.Mock{}
+	printSummary(ui, Summary{ServicesReached: 1, KeysUsed: 1}, t.TempDir())
+
+	if !strings.Contains(ui.InfoCalls[0], "1 service reached, 1 key used") {
+		t.Errorf("summary line = %q, want the singular counts", ui.InfoCalls[0])
 	}
 }
 

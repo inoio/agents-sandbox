@@ -359,9 +359,9 @@ func ApplyFailed(results []learnapply.ApplyResult) bool {
 // determine (PrintUndetermined).
 func printSummary(ui termio.Logger, summary Summary, settingsDir string) {
 	ui.Infof(
-		"agents-sandbox learned: %d services reached, %d keys used.",
-		summary.ServicesReached,
-		summary.KeysUsed,
+		"agents-sandbox learned: %s reached, %s used.",
+		countPhrase(summary.ServicesReached, "service"),
+		countPhrase(summary.KeysUsed, "key"),
 	)
 	if _, err := os.Stat(settingsDir); err == nil {
 		ui.Infof("Settings are stored in %s", settingsDir)
@@ -371,6 +371,15 @@ func printSummary(ui termio.Logger, summary Summary, settingsDir string) {
 	}
 	PrintReported(ui, summary.Results)
 	PrintUndetermined(ui, summary.Undetermined)
+}
+
+// countPhrase renders a count with its noun in the plural it needs: "1
+// service", "2 services".
+func countPhrase(count int, noun string) string {
+	if count == 1 {
+		return fmt.Sprintf("%d %s", count, noun)
+	}
+	return fmt.Sprintf("%d %ss", count, noun)
 }
 
 // PrintUndetermined warns once with the read-back sources the session could not

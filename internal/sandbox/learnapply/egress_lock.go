@@ -34,7 +34,7 @@ func askEgressLock(
 ) (bool, []string, error) {
 	numbered, lines := numberedDestinations(finding.Evidence, allow)
 	choices := []termio.Choice{
-		{Key: applyFindingKey, Label: "Apply (accept all, default)", Description: "write the proposed change"},
+		{Key: applyFindingKey, Label: "Apply (accept all)", Description: "write the proposed change"},
 		{Key: modifyFindingKey, Label: "Modify (accept with exceptions, by number)", Description: "leave hosts out"},
 		{Key: skipFindingKey, Label: "Skip", Description: "leave it unchanged"},
 	}

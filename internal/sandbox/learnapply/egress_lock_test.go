@@ -288,7 +288,7 @@ func TestAskEgressLockOffersApplyModifyAndSkip(t *testing.T) {
 			for _, choice := range choices {
 				switch choice.Key {
 				case applyFindingKey:
-					require.Equal(t, "Apply (accept all, default)", choice.Label)
+					require.Equal(t, "Apply (accept all)", choice.Label)
 					require.Equal(t, "write the proposed change", choice.Description)
 				case modifyFindingKey:
 					require.Equal(t, "Modify (accept with exceptions, by number)", choice.Label)

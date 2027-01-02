@@ -5,6 +5,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"unicode/utf8"
 
 	"github.com/inoio/agents-sandbox/internal/firstrun"
 	"github.com/inoio/agents-sandbox/internal/termio"
@@ -76,16 +77,30 @@ func notImportedReport(agentName string, seeded firstrun.SeedResult) string {
 	return strings.Join(append(lines, notImportedAdvice(agentName)...), "\n")
 }
 
-// reportLine indents one part and cuts it off at maxReportedLineRunes.
+// reportLine indents one part and cuts it off at maxReportedLineRunes. The
+// reason is cut within the runes the indent and item leave, so the cut lands
+// in the reason's words, never in the line's prefix.
 func reportLine(item, reason string) string {
-	return cutOff("    "+item+": "+reason, maxReportedLineRunes)
+	prefix := "    " + item + ": "
+	return prefix + cutOff(reason, max(maxReportedLineRunes-utf8.RuneCountInString(prefix), len(truncationMark)))
 }
 
-// cutOff is text within limit runes, marked where it was shortened.
+// cutOff is text within limit runes, marked where it was shortened. It cuts at
+// the last space within the limit, so text with a space there does not end
+// mid-word.
 func cutOff(text string, limit int) string {
 	runes := []rune(text)
 	if len(runes) <= limit {
 		return text
 	}
-	return string(runes[:limit-len(truncationMark)]) + truncationMark
+	cut := limit - len(truncationMark)
+	for cut > 1 && runes[cut-1] != ' ' {
+		cut--
+	}
+	if cut > 1 {
+		cut-- // the space itself does not belong to the kept text
+	} else {
+		cut = limit - len(truncationMark)
+	}
+	return string(runes[:cut]) + truncationMark
 }

@@ -312,8 +312,7 @@ finding.
   not-admitted login host) still follows the list, and the title is capitalized. A standing note follows the plan
   notes: only these destinations will be reachable, several providers can be learned by using them in one learn
   session, and a learn session with `--network public` learns another provider later, the flag replacing the lock's
-  profile for that run. It offers **Apply (accept all,
-  default)**, **Modify (accept with exceptions, by number)** and **Skip**; typed-ahead input is discarded first,
+  profile for that run. It offers **Apply (accept all)** (the default), **Modify (accept with exceptions, by number)** and **Skip**; typed-ahead input is discarded first,
   because the default applies. Only the entries the write adds are numbered, an entry already allowed is listed as
   such. Modify reads the numbers of the hosts to
   leave out, re-reading an invalid answer (with the problem named) until a valid one or five — the carve removes them from the write's entry list, and the exclusions come off the reviewed plans under the

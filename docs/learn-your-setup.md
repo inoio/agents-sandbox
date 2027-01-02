@@ -487,9 +487,9 @@ then follows a policy reviewed against codex 0.180.0, and the file is copied who
   a few display switches, and `model_providers` entries. `keyring` and `ephemeral` are yours to decide: the sandbox
   probably has no keyring, and an ephemeral login is lost. Comments are not copied.
 - `sandbox_mode` imports `read-only` and `danger-full-access`. A host `workspace-write` value is left out, and the
-  [import summary](#choosing-what-to-import) names it with its reason: codex's own sandbox is redundant, the VM is
-  the boundary for codex's commands. Without it, codex keeps the launcher's default (`danger-full-access`), and
-  codex with no sandbox of its own turns `web_search = "cached"` into live search.
+  [import summary](#choosing-what-to-import) names it with its reason: the VM is the boundary for codex's commands.
+  Without it, codex keeps the launcher's default (`danger-full-access`), and codex with no sandbox of its own turns
+  `web_search = "cached"` into live search.
 - Of `features`, only these switches are copied: `shell_tool`, `view_image`, `sleep_tool`, `unified_exec`,
   `shell_snapshot`, `multi_agent`, `goals`, `fast_mode`, `ultrafast_mode`, `image_generation`, `mentions_v2`,
   `prevent_idle_sleep`, `enable_request_compression`, `unbounded_connection_retries` and
@@ -957,8 +957,8 @@ so every clone of it shares the same settings. It proposes:
   repository's other agents keep their policy and are not locked to hosts only this agent needs. A
   tunnel whose every TLS handshake failed stays in the set as a conservative fallback, but does not count as verified
   service use. A tunnel still known only by IP is not added. The review numbers every entry the lock would add — the
-  destinations the session used and the login hosts kept for the agent — and offers **Apply (accept all, default)**,
-  **Modify (accept with exceptions, by number)** and **Skip**: Modify reads the numbers of the hosts to leave out, such
+  destinations the session used and the login hosts kept for the agent — and offers **Apply (accept all)** (the
+  default), **Modify (accept with exceptions, by number)** and **Skip**: Modify reads the numbers of the hosts to leave out, such
   as a telemetry host, so they stay out of the written list without editing the config afterwards. The entries you
   already allow and the denied destinations are listed apart. A short note under the list says only these destinations
   will be reachable, and that several providers can be learned by using them in one learn session. To learn another

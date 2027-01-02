@@ -186,8 +186,8 @@ func seedSetupFromHost(
 		} else if facts.StrictTransfer {
 			ui.Warnf("To try the host import again, run: agents-sandbox run --agent %s --setup", facts.Agent)
 		}
-	case seeded.Secrets > 0:
-		ui.Infof("first-run setup: seeded %d secret(s) from your host config", seeded.Secrets)
+	case seeded.Secrets > 0 || len(seeded.CreatedSecrets) > 0:
+		ui.Infof("first-run setup: seeded secrets from your host")
 	}
 	addNode(ui, node, seeded)
 	for _, secret := range seeded.HeaderSecrets {
@@ -796,7 +796,7 @@ func createReferencedSecrets(ui termio.Confirmer, offer firstrun.SecretOffer) bo
 		"Create them from the environment variables of the same name?",
 		"They are stored as secrets for this repository and sent only to the named host; the value is never "+
 			"copied into the VM.",
-		"A variable of that name exists there holding a placeholder, so other tools reading it see the placeholder.",
+		"In the VM, a variable of that name holds a placeholder, so other tools reading it see the placeholder.",
 		"Declining stores nothing; a setting that needs one of them is then left out, or the import is refused.")
 	accepted, err := ui.Confirm(strings.Join(lines, "\n"), true)
 	return err == nil && accepted

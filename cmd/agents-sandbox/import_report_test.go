@@ -248,6 +248,24 @@ func TestNotImportedReportCutsEachLineAtTheBound(t *testing.T) {
 	}
 }
 
+func TestNotImportedReportCutsEachLineAtAWordBoundary(t *testing.T) {
+	t.Parallel()
+	// The reason is one word repeated; a line over the bound is cut at the
+	// last whole word within it, not mid-word.
+	part := firstrun.NotImported{Item: "x", Reason: strings.Repeat("word ", 50), File: "/c/f"}
+
+	line := reportLineOf(t, part)
+
+	require.LessOrEqual(t, utf8.RuneCountInString(line), maxReportedLineRunes)
+	require.True(t, strings.HasSuffix(line, truncationMark), "line = %q, want the cut marked", line)
+	require.True(
+		t,
+		strings.HasSuffix(strings.TrimSuffix(line, truncationMark), "word"),
+		"line = %q, want the cut at a word boundary, not mid-word",
+		line,
+	)
+}
+
 func TestNotImportedReportCutsEachItemAtTheBound(t *testing.T) {
 	t.Parallel()
 	for name, test := range map[string]struct {
@@ -268,4 +286,12 @@ func TestNotImportedReportCutsEachItemAtTheBound(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestReportLineCountsAMultiByteItemInRunes(t *testing.T) {
+	t.Parallel()
+	item := strings.Repeat("🙂", 80)
+	line := reportLine(item, strings.Repeat("word ", 60))
+	require.Contains(t, line, item+": word word")
+	require.LessOrEqual(t, utf8.RuneCountInString(line), maxReportedLineRunes)
 }
