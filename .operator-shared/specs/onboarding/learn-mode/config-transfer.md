@@ -520,6 +520,13 @@ them like the v2.2.5 actions, in `permissions` and the v1 `permission` map alike
 `policies`-only actions (`websearch.use`, `experimental.tool.auto`, `experimental.permission.save`,
 `experimental.server.pair`) stay outside.
 
+Two points of these rows do not match v2.7.0, and the reviewed version stays v2.2.5 until they do.
+`provider.use`, `tool.use` and `skill.use` are admitted, but they are `policies` actions
+(`packages/schema/src/config/policy.ts`) that no permission check asks for, so a `permissions` rule naming one does
+nothing whatever the import summary says. `artifact_publish` and `handoff` are granted only by an `allow` rule naming
+them (`explicitActions` in `packages/core/src/permission/policy.ts`), so the summary's default "opencode2 allows it"
+is wrong for them.
+
 v2.7.0's top-level `automations` boolean defaults to true and runs prompts, shell commands or code
 on timers or MCP events (`packages/schema/src/config.ts`, `packages/core/src/automation.ts`). The
 reviewed row admits a boolean and holds it fixed on write-back: `false` restricts ("switches
@@ -1450,7 +1457,8 @@ at run time):
 5. A refresh that adds a provider without an API URL fails `TestEveryHostlessProviderIsClassified` until
    `internal/modelsdev/default_hosts.go` classifies it: into `sdkDefaultHosts` only after reading the default base URL
    from its SDK package (record the version), else into `providersWithoutDefaultHost`. A harness bump re-reads the
-   default base URL of every `sdkDefaultHosts` provider from the SDK version the harness bundles.
+   default base URL of every `sdkDefaultHosts` provider from what the harness calls: v2.7.0 maps the `@ai-sdk/*`
+   packages to its own `packages/ai` providers, and installs an unmapped one (perplexity) from npm at run time.
 
 ## Adjacent surfaces
 
