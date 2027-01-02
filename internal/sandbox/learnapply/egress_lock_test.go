@@ -229,8 +229,7 @@ func TestEgressLockPromptCarriesTheReachabilityNote(t *testing.T) {
 
 	prompt := egressLockPrompt(finding.Evidence, entryLines, []string{planNote})
 
-	note := "Only these destinations will be reachable. Several providers can be learned by using them in one learn session; " +
-		"to learn another provider later, run a learn session with `--network public`."
+	note := "Only these destinations stay reachable. For more providers, use them in one learn session, or learn again with `--network public`."
 	require.Contains(t, prompt, note)
 	promptLines := strings.Split(prompt, "\n")
 	wantTail := []string{planNote, note, "", "Apply this change?"}
