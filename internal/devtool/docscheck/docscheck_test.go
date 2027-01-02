@@ -23,6 +23,19 @@ func TestCheckValidFixture(t *testing.T) {
 	}
 }
 
+func TestCheckAutoLinkHeadingFragment(t *testing.T) {
+	root := checkFixture(t)
+	appendFixtureFile(t, fixturePath(root, "docs/introduction.md"), "\n## <https://example.com>\n")
+	appendFixtureFile(t, fixturePath(root, "docs/introduction.md"), "\n[Example](#httpsexamplecom)\n")
+	violations, err := Check(root)
+	if err != nil {
+		t.Fatalf("Check() error = %v", err)
+	}
+	if len(violations) != 0 {
+		t.Fatalf("violations = %+v, want none", violations)
+	}
+}
+
 func TestCheckViolations(t *testing.T) {
 	cases := []struct {
 		name   string
@@ -163,6 +176,17 @@ func TestCheckViolations(t *testing.T) {
 					t,
 					fixturePath(root, "docs/introduction.md"),
 					"\n[Missing][ref]\n\n[ref]: {% link nope.md %}\n",
+				)
+			},
+			want: "{% link %} target 'nope.md' does not exist",
+		},
+		{
+			name: "docs CRLF reference jekyll link",
+			mutate: func(t *testing.T, root string) {
+				writeFixtureFile(
+					t,
+					fixturePath(root, "docs/introduction.md"),
+					"# Introduction\r\n\r\n[Missing][ref]\r\n\r\n[ref]: {% link nope.md %}\r\n",
 				)
 			},
 			want: "{% link %} target 'nope.md' does not exist",
