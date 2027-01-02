@@ -3582,6 +3582,14 @@ func TestSummaryReviewEpochSelection(t *testing.T) {
 			want:    reviewAt.Unix(),
 		},
 		{
+			name: "empty-bodied COMMENTED review skipped before later valid review",
+			reviews: []gh.Review{
+				valid("coderabbitai[bot]", "", "COMMENTED", commit, reviewAt.Add(-time.Minute)),
+				valid("coderabbitai[bot]", "findings", "COMMENTED", commit, reviewAt),
+			},
+			want: reviewAt.Unix(),
+		},
+		{
 			name: "unparseable first timestamp then valid matching review",
 			reviews: []gh.Review{
 				review("coderabbitai[bot]", "findings", "COMMENTED", commit, "not-a-time"),
