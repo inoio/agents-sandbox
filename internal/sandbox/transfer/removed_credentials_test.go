@@ -216,7 +216,7 @@ func credentialsAt(document *configdecode.TransferDocument, paths [][]string) []
 // every other `true` or `false` in the unit.
 func TestABooleanUnderASecretKeyIsNoCredential(t *testing.T) {
 	require.Empty(t, NamedCredentials(".pi/agent/models.json",
-		[]byte(`{"authHeader":true,"apiKeys":{"token":false},"secrets":["true"]}`)))
+		[]byte(`{"authHeader":true,"apiKeys":{"token":false},"secrets":["true","false"]}`)))
 	document, refusal := parseUnitDocument(UnitFile{Path: unitJSON, Content: []byte(
 		`{"authHeader":true,"apiKeys":{"token":false}}`)})
 	require.Nil(t, refusal)

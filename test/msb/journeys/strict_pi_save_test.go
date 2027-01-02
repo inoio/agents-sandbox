@@ -1,6 +1,7 @@
 package journeys
 
 import (
+	"errors"
 	"os/exec"
 	"strings"
 	"testing"
@@ -111,5 +112,29 @@ func TestPiSaveSettingsProblemNamesTheSettingsItMustNotHold(t *testing.T) {
 	}
 	if err := piSaveSettingsProblem(`{"theme":"` + piSaveTheme + `"}`); err != nil {
 		t.Errorf("piSaveSettingsProblem reported %v on pi's own settings only", err)
+	}
+}
+
+func TestPiSaveSettingsProblemReportsAnUnreadableOrUnthemedFile(t *testing.T) {
+	t.Parallel()
+	for name, managed := range map[string]string{
+		"unreadable":    `{`,
+		"another theme": `{"theme":"other"}`,
+	} {
+		if piSaveSettingsProblem(managed) == nil {
+			t.Errorf("%s: no problem reported for %q", name, managed)
+		}
+	}
+}
+
+func TestKeepingManagedModelsReturnsTheStepsError(t *testing.T) {
+	t.Parallel()
+	failure := errors.New("step failed")
+	step := keepingManagedModels(Step{Run: func(*Context) error { return failure }})
+
+	err := step.Run(&Context{})
+
+	if !errors.Is(err, failure) {
+		t.Errorf("err = %v, want %v", err, failure)
 	}
 }
