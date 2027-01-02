@@ -504,8 +504,7 @@ const codexSandboxLeftOutMeaning = "codex's own sandbox is redundant: the VM is 
 // seed, where its commands run inside the VM that already is their boundary,
 // and adopts a session's value in the write-back like any reviewed setting.
 func codexSandboxModeDecision(_ []string, node *configdecode.TransferValue, ctx *PolicyContext) Decision {
-	if node.Kind == configdecode.TransferString && node.Scalar == codexWorkspaceWrite &&
-		(ctx == nil || ctx.Direction != TransferWriteBack) {
+	if node.Scalar == codexWorkspaceWrite && ctx.Direction != TransferWriteBack {
 		decision := refuse(ReasonValueOutsideDomain)
 		decision.Meaning = codexSandboxLeftOutMeaning
 		return decision
