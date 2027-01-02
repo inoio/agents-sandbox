@@ -556,7 +556,9 @@ func TestRunStream(t *testing.T) {
 			t.Fatalf("RunStream: %v", err)
 		}
 	})
+}
 
+func TestRunStreamSetupErrors(t *testing.T) {
 	t.Run("empty command fails", func(t *testing.T) {
 		err := RunStream(context.Background(), nil, Options{}, nil, nil)
 		var commandErr *Error
