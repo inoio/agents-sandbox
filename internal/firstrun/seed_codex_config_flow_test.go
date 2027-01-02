@@ -300,13 +300,19 @@ func TestCodexSeedLeavesWorkspaceWriteSandboxOutAndNamesIt(t *testing.T) {
 	require.Len(t, offers, 1)
 	sandbox := namedSummarySetting(t, offers[0], "sandbox_mode")
 	require.NotNil(t, sandbox.Refusal, "the summary offers the workspace-write sandbox")
-	require.Equal(t, "codex's own sandbox is redundant: the VM is the boundary", sandbox.Refusal.Explanation())
+	require.Equal(
+		t,
+		"codex's own sandbox is redundant: the VM is the boundary, and codex then searches the web live unless `web_search` is `disabled` or `indexed`",
+		sandbox.Refusal.Explanation(),
+	)
 	require.Equal(t, []string{"sandbox_mode"}, result.LeftOutSettings)
-	require.Equal(t, []NotImported{{
-		Item:   "sandbox_mode",
-		Reason: "codex's own sandbox is redundant: the VM is the boundary",
-		File:   host.managed("config.toml"),
-	}}, result.NotImported)
+	require.Equal(t, []NotImported{
+		{
+			Item:   "sandbox_mode",
+			Reason: "codex's own sandbox is redundant: the VM is the boundary, and codex then searches the web live unless `web_search` is `disabled` or `indexed`",
+			File:   host.managed("config.toml"),
+		},
+	}, result.NotImported)
 	managed := host.read(t, "config.toml")
 	require.NotContains(t, managed, "workspace-write")
 	settings, err := configdecode.Decode(configdecode.FormatTOML, []byte(managed))
@@ -326,11 +332,13 @@ func TestCodexSeedWithoutATerminalLeavesWorkspaceWriteSandboxOut(t *testing.T) {
 
 	require.NoError(t, err)
 	require.Equal(t, []string{"sandbox_mode"}, result.LeftOutSettings)
-	require.Equal(t, []NotImported{{
-		Item:   "sandbox_mode",
-		Reason: "codex's own sandbox is redundant: the VM is the boundary",
-		File:   host.managed("config.toml"),
-	}}, result.NotImported)
+	require.Equal(t, []NotImported{
+		{
+			Item:   "sandbox_mode",
+			Reason: "codex's own sandbox is redundant: the VM is the boundary, and codex then searches the web live unless `web_search` is `disabled` or `indexed`",
+			File:   host.managed("config.toml"),
+		},
+	}, result.NotImported)
 	managed := host.read(t, "config.toml")
 	require.NotContains(t, managed, "workspace-write")
 	require.Contains(t, managed, "gpt-5")

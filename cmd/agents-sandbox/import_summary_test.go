@@ -546,7 +546,7 @@ func TestImportSummaryNamesACodexWorkspaceWriteSandboxAndSaysWhy(t *testing.T) {
 
 	answer := chooseImportSettings(ui, offer)
 
-	const reason = "cannot be taken over: codex's own sandbox is redundant: the VM is the boundary; " +
+	const reason = "cannot be taken over: codex's own sandbox is redundant: the VM is the boundary, and codex then searches the web live unless `web_search` is `disabled` or `indexed`; " +
 		"without it: `danger-full-access`, set by agents-sandbox: the VM is the boundary"
 	if diff := cmp.Diff(map[string]string{"sandbox_mode": reason}, reasonsByName(offer, answer)); diff != "" {
 		t.Errorf("reasons (-want +got):\n%s", diff)

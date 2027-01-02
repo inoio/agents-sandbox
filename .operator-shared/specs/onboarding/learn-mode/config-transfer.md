@@ -1120,7 +1120,8 @@ rust-v0.180.0. Profile files (`<name>.config.toml`) are not copied.
   `keyring` (both stores) and `ephemeral` (the login store) are left to the user tier: the VM probably has no keyring,
   and an ephemeral login is lost. The shape rules know every value codex 0.172.0 accepts as no credential.
 - **Workspace-write sandbox refused.** The seed refuses `sandbox_mode = "workspace-write"` and the summary names it
-  with its reason, `codex's own sandbox is redundant: the VM is the boundary`: the commands would run inside a VM that
+  with its reason, `codex's own sandbox is redundant: the VM is the boundary`, followed by the search consequence (it
+  holds also when the host config has no `web_search` line to name it): the commands would run inside a VM that
   already is their boundary, and codex's own sandbox adds nothing on top. `NotRead()` counts the refusal among the
   ones an import may leave out without asking, so without a terminal the import leaves the value out and names it in
   the not-imported list instead of refusing the unit. The left-out mode leaves codex with the launcher's

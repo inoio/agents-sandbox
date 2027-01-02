@@ -498,7 +498,7 @@ const (
 // sandbox out: its commands already run inside a VM that is the boundary the
 // setting would add a second sandbox for. NotRead() counts it among the
 // refusals an import may leave out without asking.
-const codexSandboxLeftOutMeaning = "codex's own sandbox is redundant: the VM is the boundary"
+const codexSandboxLeftOutMeaning = "codex's own sandbox is redundant: the VM is the boundary, and codex then searches the web live unless `web_search` is `disabled` or `indexed`"
 
 // codexSandboxModeDecision refuses the workspace-write sandbox on the host
 // seed, where its commands run inside the VM that already is their boundary,
