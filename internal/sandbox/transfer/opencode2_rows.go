@@ -104,20 +104,17 @@ func opencode2RulesDefault(rules []*configdecode.TransferValue) string {
 		if action == nil || action.Kind != configdecode.TransferString {
 			continue
 		}
-		if action.Scalar == "*" {
+		switch {
+		case action.Scalar == "*":
 			granted = true
 			for _, covered := range opencode2ExplicitActions {
 				if !slices.Contains(explicit, covered) {
 					explicit = append(explicit, covered)
 				}
 			}
-			continue
-		}
-		if !slices.Contains(opencode2ExplicitActions, action.Scalar) {
+		case !slices.Contains(opencode2ExplicitActions, action.Scalar):
 			granted = true
-			continue
-		}
-		if !slices.Contains(explicit, action.Scalar) {
+		case !slices.Contains(explicit, action.Scalar):
 			explicit = append(explicit, action.Scalar)
 		}
 	}

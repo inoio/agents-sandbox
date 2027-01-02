@@ -7,6 +7,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/google/go-cmp/cmp"
 	"github.com/stretchr/testify/require"
 
 	"github.com/inoio/agents-sandbox/internal/agent"
@@ -313,6 +314,71 @@ func TestOpencode2PermissionRules(t *testing.T) {
 	}
 	for _, refused := range []string{`{"todowrite":"allow"}`, `{"read":"maybe"}`, `{"read":{"${X}":"deny"}}`, `"allow"`} {
 		require.NotEmpty(t, opencode2Seed(t, `{"permission":`+refused+`}`).Refusals, refused)
+	}
+}
+
+// The rules summary says what opencode2 does without the ruleset: the blanket
+// default, plus the grant that only an allow rule naming an explicit action
+// stands up.
+func TestOpencode2RulesDefault(t *testing.T) {
+	t.Parallel()
+	rulesDefault := func(rules string) string {
+		document := parsedEffect(t, `{"permissions":`+rules+`}`)
+		return opencode2RulesDefault(lookupMember(document, "permissions").Elements)
+	}
+
+	for name, test := range map[string]struct {
+		rules string
+		want  string
+	}{
+		"no rules":                 {rules: `[]`, want: ""},
+		"a rule without an action": {rules: `[{"effect":"deny"}]`, want: ""},
+		"a named explicit action": {
+			rules: `[{"action":"handoff"}]`,
+			want:  "opencode2 grants it only when an allow rule names it",
+		},
+		"an actionless rule before a named explicit action": {
+			rules: `[{"effect":"deny"},{"action":"handoff"}]`,
+			want:  "opencode2 grants it only when an allow rule names it",
+		},
+		"a non-string action after a named explicit action": {
+			rules: `[{"action":"handoff"},{"action":5}]`,
+			want:  "opencode2 grants it only when an allow rule names it",
+		},
+		"a wildcard rule": {
+			rules: `[{"action":"*"}]`,
+			want: "opencode2 allows it, and asks before it reads a .env file; it grants " +
+				"`artifact_publish` and `handoff` only when an allow rule names them",
+		},
+		"an ordinary action beside a named explicit action": {
+			rules: `[{"action":"edit"},{"action":"handoff"}]`,
+			want: "opencode2 allows it, and asks before it reads a .env file; it grants " +
+				"`handoff` only when an allow rule names it",
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			if diff := cmp.Diff(test.want, rulesDefault(test.rules)); diff != "" {
+				t.Errorf("opencode2RulesDefault(%s) mismatch (-want +got):\n%s", test.rules, diff)
+			}
+		})
+	}
+}
+
+// A rule value that is no known effect word: a reference falls back to the
+// otherwise effect the caller names, whatever it is.
+func TestOpencode2RuleValueEffectFallsBackToOtherwise(t *testing.T) {
+	t.Parallel()
+	for name, node := range map[string]*configdecode.TransferValue{
+		"a string reference": {Kind: configdecode.TransferString, Scalar: "{env:FOO}"},
+		"a number":           {Kind: configdecode.TransferNumber},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			if diff := cmp.Diff(EffectHarmless, opencode2RuleValueEffect("edit", node, harmless).kind); diff != "" {
+				t.Errorf("opencode2RuleValueEffect mismatch (-want +got):\n%s", diff)
+			}
+		})
 	}
 }
 
