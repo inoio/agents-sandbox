@@ -481,6 +481,15 @@ redundant code either: dropping it would ignore an error, so record it as equiva
   note), an unreadable policy (error → `OutcomeFailed`), asserting `ok == false` and no planned writes left. Parent
   guidance: check whether a subsequent step already throws the mutant's effect away before spending on a flow test.
 
+- **A stdlib argument's mutants can be deleted by hiding the constant in the stdlib's own wrapper.**
+  `strconv.ParseFloat(s, 64)` parses any bitSize but 32 as 64 (probed on Go 1.27), so the 63/65 integer mutants are
+  equivalent; a same-line `disable-next-line` would also suppress the killable `value <= 0` sibling beside it, so
+  swap the call to `json.Number(s).Float64()` — documented as `ParseFloat(s, 64)` — and the family is gone at once.
+- **A field production never locates is pinnable by the writer's own unit test, not recorded.** A synthetic
+  `providers` member whose `KeyOffset: -1` marks "written, never located" keeps no surface or copy assertion that can
+  see it; a direct in-package call compared with `cmp.Diff` against the exact appended member kills the sign flip and
+  its ±1 integer mutants instead of recording three equivalents.
+
 ### Operational
 
 - A cold `FULL=1` run of one package (`internal/agent`, ~320 mutants) exceeds 15 minutes in a fresh worktree; reruns

@@ -389,7 +389,7 @@ func providerOption(document *configdecode.TransferDocument, provider, name stri
 func canonicalProviderID(id string) string {
 	switch id {
 	case "azure-cognitive-services":
-		return "azure"
+		return azureProvider
 	case "google-vertex-anthropic":
 		return "google-vertex"
 	}

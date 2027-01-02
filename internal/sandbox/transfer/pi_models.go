@@ -4,8 +4,10 @@ package transfer
 // gomutants:disable-regexp ^\s*return\s(nil,\spiEndpointRemote,\sfalse|piEndpointRemote)$ RETURN_ZERO reason="piEndpointRemote is the zero piEndpointKind, so RETURN_ZERO compiles to the identical value"
 
 import (
+	"encoding/json"
 	"net"
 	"net/url"
+	"path"
 	"regexp"
 	"slices"
 	"strings"
@@ -262,7 +264,8 @@ const (
 )
 
 // piProviderIDDecision judges a provider entry's id: the reviewed grammar, one
-// derived secret name per id, and an entry container. A wrong kind refuses.
+// derived secret name per id, and an entry container. A wrong kind or grammar
+// refuses; how pi composes the entry is the file's own decision.
 func piProviderIDDecision(keyPath []string, node *configdecode.TransferValue, ctx *PolicyContext) Decision {
 	if !piProviderIDPattern.MatchString(keyPath[1]) || holdsOpaqueRun(keyPath[1]) {
 		return refuse(ReasonValueOutsideDomain)
@@ -271,6 +274,92 @@ func piProviderIDDecision(keyPath []string, node *configdecode.TransferValue, ct
 		return refuse(ReasonCredentialConflict)
 	}
 	return objectOnly(node)
+}
+
+// azureProvider is the provider id pi and the other policies spell for the
+// Azure provider, for the ids whose rows name it.
+const azureProvider = "azure"
+
+// piEntryNothingToCompose, piEntryUncomposeableModels, and piEntryUnsizedModel
+// are what an entry pi cannot load looks like. Each names the sandbox's own
+// provider configuration as the fix.
+const (
+	piEntryNothingToCompose = "pi composes a provider entry only beside its baseUrl, headers, compat, " +
+		"model overrides, or models, and none of it stands; pi warns about the file. Declare the provider in the sandbox"
+	piEntryUncomposeableModels = "pi composes the entry's chat models from an api and an endpoint neither " +
+		"the copy nor pi's own catalog carries; pi warns about the file. Declare the provider in the sandbox"
+	piEntryUnsizedModel = "pi cannot compose a chat model whose contextWindow or maxTokens is not a " +
+		"positive size; pi warns about the file. Declare the provider in the sandbox"
+)
+
+// piEntryCannotLoad reports why pi cannot load the entry id declares from what
+// the copy keeps: an entry pi composes nothing from, and one whose chat models
+// pi composes beside nothing.
+func piEntryCannotLoad(id string, node *configdecode.TransferValue) (Decision, bool) {
+	if !piComposesEntry(node) {
+		return refuseOutsideDomain(piEntryNothingToCompose), true
+	}
+	if models := lookupChild(node, "models"); models != nil && len(models.Elements) > 0 {
+		if meaning := piModelsCompose(id, node, models); meaning != "" {
+			return refuseOutsideDomain(meaning), true
+		}
+	}
+	return Decision{}, false
+}
+
+// piComposesEntry reports whether pi composes the provider entry at all, by the
+// members the copy can hold in their own truthiness: a baseUrl or apiKey as a
+// non-empty value, the others as members at all, and models and the override
+// map beside one member. pi warns about the file it cannot register anything
+// beside.
+func piComposesEntry(node *configdecode.TransferValue) bool {
+	if piHoldsStringValue(node, piModelsEndpointKey) || piHoldsStringValue(node, keyAPIKey) ||
+		lookupChild(node, "headers") != nil || lookupChild(node, "authHeader") != nil {
+		return true
+	}
+	overrides := lookupChild(node, "modelOverrides")
+	models := lookupChild(node, "models")
+	return (overrides != nil && len(overrides.Members) > 0) || (models != nil && len(models.Elements) > 0)
+}
+
+// piModelsCompose returns what pi composes the copied chat models beside and
+// cannot carry, of a positive contextWindow and maxTokens and an api with an
+// endpoint. Its own catalog supplies both on a built-in id, but not on azure,
+// whose catalog models spell a baseUrl of no value, nor typesafe, whose catalog
+// holds no chat models (pi-ai 1.12.0 dist/providers/data/*.json); the other
+// ids resolve neither, so the copy has to spell both.
+func piModelsCompose(id string, node *configdecode.TransferValue, models *configdecode.TransferValue) string {
+	for _, model := range models.Elements {
+		for _, name := range []string{"contextWindow", "maxTokens"} {
+			if size := lookupChild(model, name); size != nil {
+				// A size too large to represent parses as ±Inf, judged by its
+				// sign; anything else that does not parse reads as zero.
+				if value, _ := json.Number(size.Scalar).Float64(); value <= 0 {
+					return piEntryUnsizedModel
+				}
+			}
+		}
+	}
+	if id == azureProvider || id == "typesafe" {
+		return piEntryUncomposeableModels
+	}
+	if slices.Contains(piBuiltinProviders, id) {
+		return ""
+	}
+	if piHoldsStringValue(node, piModelsEndpointKey) && (piHoldsStringValue(node, "api") ||
+		!slices.ContainsFunc(models.Elements, func(model *configdecode.TransferValue) bool {
+			return !piHoldsStringValue(model, "api")
+		})) {
+		return ""
+	}
+	return piEntryUncomposeableModels
+}
+
+// piHoldsStringValue reports whether node's member named name is a non-empty
+// string: what pi composes a value truth.
+func piHoldsStringValue(node *configdecode.TransferValue, name string) bool {
+	member := lookupChild(node, name)
+	return member != nil && member.Kind == configdecode.TransferString && member.Scalar != ""
 }
 
 // piNameDecision judges a provider's display name: a printable name of at most
@@ -855,6 +944,39 @@ func piKeyBinding(provider string, endpoint piCredentialEndpoint) CredentialBind
 		Hosts: []string{strings.ToLower(endpoint.url.Hostname())},
 		Host:  strings.ToLower(endpoint.url.Hostname()),
 	}
+}
+
+// fileDecide decides pi's models file at the file's own terms, past its
+// members' rows: a provider entry pi cannot load refuses with its reason, the
+// walk rendering its location beside the walked member's names, and the copy
+// keeps the `providers` table pi's schema requires beside a file that holds
+// nothing else of it.
+func (piPolicy) fileDecide(filePath string, document *configdecode.TransferDocument) []TransferRefusal {
+	if path.Base(filePath) != "models.json" {
+		return nil
+	}
+	var refusals []TransferRefusal
+	providers := lookupMember(document, piUnitProviderKey)
+	if providers != nil {
+		for _, entry := range providers.Members {
+			decision, refused := piEntryCannotLoad(entry.Key, entry.Value)
+			if refused {
+				// The offset is the entry's own one, so the location names or hides
+				// the id the way the members' refusals do.
+				refusals = append(refusals, TransferRefusal{
+					Reason: decision.Reason, Location: nil, Offset: entry.Value.Offset, Meaning: decision.Meaning,
+					Collision: nil, Lacks: nil, path: []string{piUnitProviderKey, entry.Key}, keys: nil,
+				})
+			}
+		}
+	}
+	if providers == nil {
+		document.Root.Members = append(document.Root.Members, configdecode.TransferMember{
+			// The member is written, never located, so its key offset is unused.
+			Key: piUnitProviderKey, KeyOffset: -1, Value: objectValue(),
+		})
+	}
+	return refusals
 }
 
 // joinPiLiterals composes the literal pi resolves a template to.
