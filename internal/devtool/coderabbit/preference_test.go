@@ -573,7 +573,7 @@ func TestCompareContributionChangedSinceLineCounts(t *testing.T) {
 		}
 	})
 
-	t.Run("line difference over the cell cap falls back to neutral", func(t *testing.T) {
+	t.Run("line difference over the cell cap contributes zero for that file", func(t *testing.T) {
 		previous := contribution(map[string]sweepFileContribution{
 			"a.go": file("fp1", 1001, numberedLines("+old", 1001)...),
 		})
@@ -583,6 +583,21 @@ func TestCompareContributionChangedSinceLineCounts(t *testing.T) {
 		lines, semantic := current.changedSince(previous)
 		if lines != 0 || !semantic {
 			t.Fatalf("changedSince() = %d/%v, want 0/true", lines, semantic)
+		}
+	})
+
+	t.Run("over-cap file contributes zero while other files still count", func(t *testing.T) {
+		previous := contribution(map[string]sweepFileContribution{
+			"a.go": file("fp1", 1001, numberedLines("+old", 1001)...),
+			"b.go": file("fpB1", 1, "+old"),
+		})
+		current := contribution(map[string]sweepFileContribution{
+			"a.go": file("fp2", 1001, numberedLines("+new", 1001)...),
+			"b.go": file("fpB2", 1, "+new"),
+		})
+		lines, semantic := current.changedSince(previous)
+		if lines != 2 || !semantic {
+			t.Fatalf("changedSince() = %d/%v, want 2/true", lines, semantic)
 		}
 	})
 
