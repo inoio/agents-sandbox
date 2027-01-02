@@ -224,9 +224,6 @@ const (
 	// ConsentMCPCommand adds an opencode2 local MCP server command: Integration
 	// carries the command.
 	ConsentMCPCommand
-	// ConsentProfileMove switches codex's active profile: Provider is the new
-	// and Integration the old profile, empty when none was active.
-	ConsentProfileMove
 )
 
 // Consent is one individual consent a write-back change needs.

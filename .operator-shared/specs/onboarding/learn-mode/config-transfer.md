@@ -27,7 +27,7 @@ transfer, so the "no heuristic fallback" target holds only for an opted-in agent
 seed and the after-run write-back, `config learn` included. Codex write-back saves changed plain settings, the
 reviewed security settings named in its [config contract](#codex-configtoml), and a new provider with its key and
 model, leaves changed size limits and reviewed features other than `shell_tool` out, asks about a switched
-`model_provider` or `profile`, and keeps every other reviewed setting fixed. The heuristic retires,
+`model_provider`, and keeps every other reviewed setting fixed. The heuristic retires,
 and the switch is deprecated, in the release that turns the strict boundary on by default. This contract
 states what must stay true of the strict boundary wherever it applies.
 
@@ -238,8 +238,7 @@ structural and secrecy checks.
   `model` or `small_model` moved to another provider than the launch config's model names needs individual consent
   even when that provider is in the baseline; its consent names both the old and the new provider and says that
   prompts and code then go to the new one. A model change within the same provider keeps the rule above. A codex
-  `model_provider` or `profile` switch is such a consent, too: it names the old and the new target, the profile one
-  also when no profile was active before. A model or
+  `model_provider` switch is such a consent, too: it names the old and the new target. A model or
   small-model consent names the provider without claiming a host, since another snippet may supply its endpoint in the
   final merge. Web-search consent also omits a host, since its provider endpoint may come from another snippet.
   Provider-entry consent names the host it will use when known, including an explicit `baseURL`'s host; API-key consent
@@ -1192,16 +1191,18 @@ rust-v0.180.0. Profile files (`<name>.config.toml`) are not copied.
   `approval_policy = "never"` says that codex then runs commands without asking. `approval_policy = "untrusted"` and non-string `approval_policy` values, including a
   `granular` table, refuse. Removing `sandbox_mode`, `approval_policy` or `web_search` refuses the whole save. Size
   limits and other reviewed `features` are named and left out. A setting's removal is not written. Every other
-  reviewed setting is fixed: changing or removing a `model_providers` entry or another fixed row
-  refuses the whole save, as does a changed endpoint or key of an existing provider. A `model_provider` the session
-  switched to a provider the launcher config serves, and the active `profile` it switched, each ask on their own
+  reviewed setting is fixed: a changed or added `profile`, a changed or removed `model_providers` entry, or another
+  fixed row refuses the whole save, as does a changed endpoint or key of an existing provider. A `model_provider` the
+  session switched to a provider the launcher config serves asks on its own
   line, off by default and never answered by `Save all`. The consent names the old and the new target: the old name
-  is the launcher config's value while the baseline still records it, an absent `model_provider` is `openai`, and the
-  profile one says when none was active; a target the launcher config no longer serves, a target whose entry the
-  session changed, and a profile a line cannot show refuse like any other change. A model changed in the same
+  is the launcher config's value while the baseline still records it, and an absent `model_provider` is `openai`; a
+  target the launcher config no longer serves, and a target whose entry the session changed, refuse like any other
+  change. A model changed in the same
   session joins the switch's part, so neither saves alone. The complete `profiles` table is an exact fixed group, so
   any session change under it refuses the whole save, and removing a `model_provider`, `profile`, a `profiles` entry,
-  or the table refuses too. A reviewed MCP
+  or the table refuses too. The `profile` selector stays fixed rather than asked: codex 0.180.0 refuses to load any
+  config with a top-level `profile` (verified in `core/src/config/mod.rs`, reported in PR #1848's review), so a save
+  carrying one could not start a session. A reviewed MCP
   server's `url` and `bearer_token_env_var` are fixed rows. An admitted
   `model_providers.<id>.query_params` is part of its entry's fixed group: the
   session takes it over unchanged, a member that is not `api-version` refuses the unit, and a table the session changed

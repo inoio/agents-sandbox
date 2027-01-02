@@ -1279,12 +1279,6 @@ func describeConsents(consents []transfer.Consent) string {
 		case transfer.ConsentModelMove:
 			what = "moving the model from " + consent.Integration + " to " + consent.Provider +
 				"; prompts and code then go to " + consent.Provider
-		case transfer.ConsentProfileMove:
-			if consent.Integration == "" {
-				what = "selecting " + consent.Provider + " as the active profile (none was active before)"
-			} else {
-				what = "switching the active profile from " + consent.Integration + " to " + consent.Provider
-			}
 		case transfer.ConsentAPIKey:
 			what = "an API key for " + consent.Provider
 			if consent.EnvVar != "" {

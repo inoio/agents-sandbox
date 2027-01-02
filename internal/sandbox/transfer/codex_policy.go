@@ -27,7 +27,6 @@ const (
 	keyCodexMCP            = "mcp_servers"
 	keyCodexBaseURL        = "base_url"
 	keyCodexModelProvider  = "model_provider"
-	keyCodexProfile        = "profile"
 	keyCodexEnvKey         = "env_key"
 	keyCodexBearerEnvVar   = "bearer_token_env_var" //nolint:gosec // a config key, not a credential
 	keyCodexEnvHTTPHeaders = "env_http_headers"
@@ -306,27 +305,6 @@ func codexModelProviderConsent(
 	}, true
 }
 
-// codexProfileSwitchConsent is the consent a changed active profile needs: it
-// names the old and the new profile. No profile was active when the launch
-// config and the baseline hold none. ok is false when the new profile should
-// not print or the old one cannot be named, in which case the change refuses as
-// any other one does.
-func codexProfileSwitchConsent(
-	_ opencode2Policy, keyPath []string, node *configdecode.TransferValue, ctx *PolicyContext,
-) (Consent, bool) {
-	if len(keyPath) != 1 || keyPath[0] != keyCodexProfile || node == nil ||
-		node.Kind != configdecode.TransferString || !PrintableName(node.Scalar) {
-		return Consent{}, false
-	}
-	previous, ok := codexPreviousTarget(ctx, []string{keyCodexProfile}, "")
-	if !ok || previous == node.Scalar {
-		return Consent{}, false
-	}
-	return Consent{
-		Kind: ConsentProfileMove, Provider: node.Scalar, Host: "", EnvVar: "", Integration: previous,
-	}, true
-}
-
 // codexProviderIsNew reports whether provider is absent from both the baseline
 // and the current launch config.
 func codexProviderIsNew(
@@ -389,7 +367,7 @@ var codexRows = func() []policyRow {
 		),
 		row(valueRow(modelNameDecision), named(keyModel, "review_model")).saved().
 			dependingOn(
-				[]string{keyCodexProfile}, []string{"profiles"},
+				[]string{"profile"}, []string{"profiles"},
 				[]string{keyCodexModelProvider}, []string{codexConfigUnit().ProviderKey},
 			).
 			consenting(codexModelProviderConsent).having(harmless),
@@ -401,8 +379,7 @@ var codexRows = func() []policyRow {
 			},
 			harmless,
 		),
-		row(valueRow(codexProfileSelectionDecision), named(keyCodexProfile)).comparingExactly().
-			consenting(codexProfileSwitchConsent),
+		row(valueRow(codexProfileSelectionDecision), named("profile")).comparingExactly(),
 		row(matchingRow(codexEffort), named("model_reasoning_effort", "plan_mode_reasoning_effort")).saved().
 			having(harmless),
 		row(

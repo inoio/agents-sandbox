@@ -199,9 +199,10 @@ func codexConsentContext(t *testing.T, baseline, candidate, current string) *Pol
 
 // TestCodexModelProviderConsentAsksAboutASwitch pins that the model_provider
 // row asks about a switch the launch config still serves, that the old target
-// is the launch config's value while the baseline records it, that a target
-// the launch config dropped or whose old target the launch config lost asks
-// nothing, and that the model row asks only about a new provider.
+// is the launch config's value while the baseline records it and `openai` when
+// neither holds one, that a target the launch config dropped or whose old
+// target the launch config lost asks nothing, and that the model row asks only
+// about a new provider.
 func TestCodexModelProviderConsentAsksAboutASwitch(t *testing.T) {
 	t.Parallel()
 	for name, test := range map[string]struct {
@@ -233,6 +234,17 @@ func TestCodexModelProviderConsentAsksAboutASwitch(t *testing.T) {
 			want:    Consent{Kind: ConsentProvider, Provider: "fresh"},
 			wantOK:  true,
 		},
+		"first provider": {
+			candidate: codexProviderSwitchCandidate("dove"),
+			context: func(t *testing.T, _ string) *PolicyContext {
+				withoutProvider := strings.Replace(
+					codexProviderSwitchBaseline, "model_provider = \"corp\"\n", "", 1)
+				return codexConsentContext(t, withoutProvider,
+					codexProviderSwitchCandidate("dove"), withoutProvider)
+			},
+			want:   Consent{Kind: ConsentModelMove, Provider: "dove", Integration: "openai"},
+			wantOK: true,
+		},
 		"no switch": {
 			candidate: codexProviderSwitchBaseline, current: codexProviderSwitchBaseline,
 		},
@@ -244,6 +256,11 @@ func TestCodexModelProviderConsentAsksAboutASwitch(t *testing.T) {
 		"switch whose target the launch config dropped": {
 			candidate: codexProviderSwitchCandidate("dove"),
 			current:   "model = \"gpt-5\"\nmodel_provider = \"corp\"\n" + corpProvider(),
+		},
+		"switch whose launch config dropped the setting": {
+			candidate: codexProviderSwitchCandidate("dove"),
+			current: strings.Replace(
+				codexProviderSwitchBaseline, "model_provider = \"corp\"\n", "", 1),
 		},
 		"switch whose launch provider is unshowable": {
 			candidate: codexProviderSwitchCandidate("dove"),
@@ -293,109 +310,6 @@ func TestCodexModelProviderConsentAsksAboutASwitch(t *testing.T) {
 			require.Equal(t, test.want, consent)
 		})
 	}
-}
-
-// TestCodexProfileSwitchConsentNamesBothProfiles pins the profile switch
-// consent: it names the old and the new profile, that none was active before,
-// and that a launch config that moved, an unshowable profile, and a path with
-// segments ask nothing.
-func TestCodexProfileSwitchConsentNamesBothProfiles(t *testing.T) {
-	t.Parallel()
-	const baseline = "model = \"gpt-5\"\nprofile = \"work\"\n[profiles.work]\nmodel = \"gpt-5\"\n"
-	const profileless = "model = \"gpt-5\"\n[profiles.work]\nmodel = \"gpt-5\"\n"
-	candidateOf := func(source, profile string) string {
-		return strings.Replace(source, `profile = "work"`, "profile = \""+profile+"\"", 1)
-	}
-	for name, test := range map[string]struct {
-		baseline, candidate, current string
-		node                         *configdecode.TransferValue
-		path                         []string
-		want                         Consent
-		wantOK                       bool
-	}{
-		"switch": {
-			baseline:  baseline,
-			candidate: candidateOf(baseline, "home"),
-			current:   baseline,
-			want:      Consent{Kind: ConsentProfileMove, Provider: "home", Integration: "work"},
-			wantOK:    true,
-		},
-		"first profile": {
-			baseline: profileless,
-			candidate: strings.Replace(profileless,
-				`model = "gpt-5"`, "model = \"gpt-5\"\nprofile = \"home\"", 1),
-			current: profileless,
-			want:    Consent{Kind: ConsentProfileMove, Provider: "home", Integration: "", EnvVar: ""},
-			wantOK:  true,
-		},
-		"no switch": {
-			baseline:  baseline,
-			candidate: baseline, current: baseline,
-		},
-		"launch profile moved on": {
-			baseline:  baseline,
-			candidate: candidateOf(baseline, "home"),
-			current:   strings.Replace(baseline, `profile = "work"`, `profile = "other"`, 1),
-		},
-		"the launch config dropped the profile": {
-			baseline:  baseline,
-			candidate: candidateOf(baseline, "home"),
-			current:   profileless,
-		},
-		"the launch config spells the profile as a table": {
-			baseline:  baseline,
-			candidate: candidateOf(baseline, "home"),
-			current:   strings.Replace(baseline, `profile = "work"`, "[profile]\nname = \"work\"", 1),
-		},
-		"unshowable target": {
-			baseline:  baseline,
-			candidate: candidateOf(baseline, "corp-abcdef0123456789"),
-			current:   baseline,
-		},
-		"unshowable previous profile": {
-			baseline:  candidateOf(baseline, "corp-abcdef0123456789"),
-			candidate: candidateOf(baseline, "home"),
-			current:   candidateOf(baseline, "corp-abcdef0123456789"),
-		},
-		"non-string target": {
-			baseline:  baseline,
-			candidate: strings.Replace(baseline, `profile = "work"`, "[profile]\nname = \"home\"", 1),
-			current:   baseline,
-			node:      objectNode(t),
-		},
-		"nested path": {
-			baseline:  baseline,
-			candidate: baseline,
-			current:   baseline,
-			path:      []string{"profile", "x"},
-		},
-	} {
-		t.Run(name, func(t *testing.T) {
-			t.Parallel()
-			path := test.path
-			if path == nil {
-				path = []string{keyCodexProfile}
-			}
-			node := test.node
-			if node == nil {
-				node = lookupMember(codexConsentDocument(t, test.candidate), path...)
-			}
-			ctx := codexConsentContext(t, test.baseline, test.candidate, test.current)
-
-			consent, ok := codexProfileSwitchConsent(opencode2Policy{}, path, node, ctx)
-
-			require.Equal(t, test.wantOK, ok, "consent: %+v", consent)
-			require.Equal(t, test.want, consent)
-		})
-	}
-}
-
-// objectNode is a table value for a consent row that is no scalar.
-func objectNode(t *testing.T) *configdecode.TransferValue {
-	t.Helper()
-	node := lookupMember(codexConsentDocument(t, "[profile]\nname = \"home\"\n"), keyCodexProfile)
-	require.NotNil(t, node)
-	return node
 }
 
 func TestCodexPolicyDecidesWithoutContextAndPreservesRefusals(t *testing.T) {
@@ -929,6 +843,10 @@ func TestCodexWriteBackRefusesSecuritySettingsChangedToTables(t *testing.T) {
 func TestCodexWriteBackRefusesChangedProfileSecuritySettings(t *testing.T) {
 	t.Parallel()
 	for name, test := range map[string]struct{ baseline, candidate string }{
+		"active profile": {
+			baseline:  `profile = "work"`,
+			candidate: `profile = "personal"`,
+		},
 		"profile model provider": {
 			baseline:  "profile = \"work\"\n[profiles.work]\nmodel_provider = \"corp\"",
 			candidate: "profile = \"work\"\n[profiles.work]\nmodel_provider = \"openai\"",
@@ -1091,59 +1009,20 @@ func TestCodexWriteBackRefusesAModelProviderSwitchWithoutItsTargets(t *testing.T
 	}
 }
 
-// TestCodexWriteBackAsksAboutAnActiveProfileSwitch pins the ask of a changed
-// active profile: one line naming the old and the new profile, an added profile
-// naming that none was active before.
-func TestCodexWriteBackAsksAboutAnActiveProfileSwitch(t *testing.T) {
+// TestCodexWriteBackRefusesAChangedOrAddedProfile pins that a top-level
+// profile the session changed or added refuses the whole save: codex refuses
+// to load any config with a top-level `profile` (verified in codex 0.180.0,
+// core/src/config/mod.rs), so the save cannot ask about a switch.
+func TestCodexWriteBackRefusesAChangedOrAddedProfile(t *testing.T) {
 	t.Parallel()
-	const baseline = "model = \"gpt-5\"\nprofile = \"work\"\n[profiles.work]\nmodel = \"gpt-5\"\n"
-	const profileless = "model = \"gpt-5\"\n[profiles.work]\nmodel = \"gpt-5\"\n"
-	for name, test := range map[string]struct {
-		baseline, candidate string
-		want                []Consent
-	}{
-		"switch": {
-			baseline:  baseline,
-			candidate: strings.Replace(baseline, `profile = "work"`, `profile = "home"`, 1),
-			want:      []Consent{{Kind: ConsentProfileMove, Provider: "home", Integration: "work"}},
-		},
-		"first profile": {
-			baseline:  profileless,
-			candidate: "model = \"gpt-5\"\nprofile = \"home\"\n[profiles.work]\nmodel = \"gpt-5\"\n",
-			want:      []Consent{{Kind: ConsentProfileMove, Provider: "home", Integration: "", EnvVar: ""}},
-		},
+	const withProfile = "model = \"gpt-5\"\nprofile = \"work\"\n[profiles.work]\nmodel = \"gpt-5\"\n"
+	for name, candidate := range map[string]string{
+		"changed": strings.Replace(withProfile, `profile = "work"`, `profile = "personal"`, 1),
+		"added":   "model = \"gpt-5\"\nprofile = \"home\"\n[profiles.work]\nmodel = \"gpt-5\"\n",
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
-			result := codexWriteBack(t, test.baseline, test.candidate)
-
-			require.Empty(t, result.Refusals)
-			require.ElementsMatch(t, test.want, result.Consents)
-			require.Equal(t, [][]string{{"profile"}}, result.Changes)
-		})
-	}
-}
-
-// TestCodexWriteBackRefusesAnActiveProfileSwitchWithoutItsBaseline pins that a
-// switch whose old profile the launch config no longer holds as the baseline
-// recorded, or whose new profile a line cannot name, refuses the save.
-func TestCodexWriteBackRefusesAnActiveProfileSwitchWithoutItsBaseline(t *testing.T) {
-	t.Parallel()
-	const baseline = `model = "gpt-5"
-profile = "work"
-[profiles.work]
-model = "gpt-5"
-`
-	for name, test := range map[string]struct {
-		current, target string
-	}{
-		"launch profile moved on": {strings.Replace(baseline, `profile = "work"`, `profile = "other"`, 1), "home"},
-		"unshowable target":       {baseline, "corp-abcdef0123456789"},
-	} {
-		t.Run(name, func(t *testing.T) {
-			t.Parallel()
-			result := codexWriteBackWithCurrent(t, baseline,
-				strings.Replace(baseline, `profile = "work"`, `profile = "`+test.target+`"`, 1), test.current)
+			result := codexWriteBack(t, withProfile, candidate)
 
 			require.Equal(t, []TransferReason{ReasonWriteBackChanged}, refusalReasons(result))
 			require.Equal(t, []string{"profile"}, result.Refusals[0].Refusal.Location)
@@ -1202,11 +1081,10 @@ func TestCodexWriteBackRefusesRemovingARouterSetting(t *testing.T) {
 	}
 }
 
-// TestCodexWriteBackRefusesAProfilesTableChangeBesideAProfileSwitch pins that a
-// switched active profile cannot save a changed or added profiles entry in the
-// same session: the profiles change refuses the whole save, so the switch asks
-// nothing and saves nothing.
-func TestCodexWriteBackRefusesAProfilesTableChangeBesideAProfileSwitch(t *testing.T) {
+// TestCodexWriteBackRefusesAChangedProfilesEntry pins that a changed or added
+// profiles entry refuses the whole save: the profiles table is an exact fixed
+// group.
+func TestCodexWriteBackRefusesAChangedProfilesEntry(t *testing.T) {
 	t.Parallel()
 	const baseline = `model = "gpt-5"
 profile = "work"
@@ -1215,7 +1093,7 @@ model = "gpt-5"
 `
 	for name, candidate := range map[string]string{
 		"changed profile entry": strings.Join([]string{
-			`model = "gpt-5"`, `profile = "home"`, `[profiles.work]`, `model = "gpt-5.6"`, "",
+			`model = "gpt-5"`, `profile = "work"`, `[profiles.work]`, `model = "gpt-5.6"`, "",
 		}, "\n"),
 		"added profile entry": baseline + "\n[profiles.home]\nmodel = \"gpt-4\"\n",
 	} {

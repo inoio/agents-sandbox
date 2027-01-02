@@ -547,13 +547,15 @@ removed setting is not removed from your managed config.
 A new provider — a `model_providers` entry whose id is absent from the start config and the current config snippets —
 is asked as one choice with its `model_provider` and model; a literal token becomes the secret its `env_key` names,
 limited to `authorization`, and requires port 443 as on import.
-Every other reviewed setting is fixed. A `model_provider` switch and an active-`profile` switch ask instead of
-refusing: the question names the old and the new target, the old one being what the launcher config holds while
-agents-sandbox still recognizes it as the value the session started with, and `openai` when it holds none, because
-codex uses the OpenAI provider without `model_provider`. A switch to a provider id the launcher config no longer
-serves, or to a provider whose entry the session changed, refuses the save; a profile name a line cannot show
-refuses too, as does a switch whose old target the line cannot show. The full `profiles` table is fixed: any session change under it refuses the whole save, as does
-removing `profile`, the table or one of its entries. If the session removes an existing `model_provider`, or
+Every other reviewed setting is fixed. A `model_provider` switch asks instead of refusing: the question names the old
+and the new target, the old one being what the launcher config holds while agents-sandbox still recognizes it as the
+value the session started with, and `openai` when it holds none, because codex uses the OpenAI provider without
+`model_provider`. A switch to a provider id the launcher config no longer serves, or to a provider whose entry the
+session changed, refuses the save, as does a switch whose old target the line cannot show. The `profile` selector and
+the full `profiles` table are fixed too, so a changed, added or removed `profile` and any session change under the
+table refuse the whole save. A `profile` switch is not asked about: codex (verified in codex 0.180.0's
+`core/src/config/mod.rs`, PR #1848 review) refuses to load any config with a top-level `profile`, so a saved switch's
+config would not load. If the session removes an existing `model_provider`, or
 changes or removes an existing `model_providers` entry, or another fixed setting, agents-sandbox
 saves nothing from that session. Removing `sandbox_mode`, `approval_policy` or
 `web_search` refuses the whole save too, and so does `approval_policy = "untrusted"` or a non-string `approval_policy`,

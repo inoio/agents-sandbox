@@ -1822,15 +1822,6 @@ func TestDescribeConsentsNamesEachConsent(t *testing.T) {
 			{Kind: transfer.ConsentModelMove, Provider: "anthropic", Integration: "openai"},
 		}),
 	)
-	require.Equal(
-		t,
-		"switching the active profile from work to home, "+
-			"selecting home as the active profile (none was active before)",
-		describeConsents([]transfer.Consent{
-			{Kind: transfer.ConsentProfileMove, Provider: "home", Integration: "work"},
-			{Kind: transfer.ConsentProfileMove, Provider: "home", Integration: ""},
-		}),
-	)
 }
 
 // TestStrictCodexWriteBackAsksAboutAModelProviderSwitch pins the asked line of
@@ -1865,33 +1856,6 @@ base_url = "https://llm.corp.example/v1"
 [model_providers.dove]
 base_url = "https://dove.example/v1"
 `
-
-// TestStrictCodexWriteBackAsksAboutAnActiveProfileSwitch pins the asked line of
-// a codex profile switch, naming old and new target.
-func TestStrictCodexWriteBackAsksAboutAnActiveProfileSwitch(t *testing.T) {
-	const baseline = `model = "gpt-5"
-profile = "work"
-[profiles.work]
-model = "gpt-5"
-`
-	candidate := strings.Replace(baseline, `profile = "work"`, `profile = "home"`, 1)
-	facts, ui := codexStrictFacts(t, baseline, candidate)
-	writeCodexManagedSnippet(t, facts.Paths, baseline)
-
-	findings := managedConfigFindings(t, facts)
-
-	require.Len(t, findings, 1)
-	require.True(t, findings[0].AlwaysAsk)
-	managed := findings[0].Writes[len(findings[0].Writes)-1].ManagedConfig()
-	require.NotNil(t, managed)
-	require.Len(t, managed.SelectionSettings, 1)
-	setting := managed.SelectionSettings[0]
-	require.True(t, setting.Asked)
-	require.Equal(t, "profile", setting.Name)
-	require.Equal(t, "switching the active profile from work to home", setting.ConsentDescription)
-	require.Contains(t, findings[0].Evidence.Summary, setting.ConsentDescription)
-	require.Empty(t, ui.WarnCalls)
-}
 
 func TestStrictWriteBackAsksBeforeMovingAModelToAnExistingProvider(t *testing.T) {
 	const baseline = `{"provider":{"openai":{},"anthropic":{}},"model":"openai/gpt-4o"}`
