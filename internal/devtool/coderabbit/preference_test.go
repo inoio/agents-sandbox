@@ -122,6 +122,23 @@ func TestFunctionalPaths(t *testing.T) {
 	}
 }
 
+func TestOrderedLineDifference(t *testing.T) {
+	numberedLines := func(prefix string, count int) []string {
+		result := make([]string, count)
+		for index := range result {
+			result[index] = prefix + strconv.Itoa(index)
+		}
+		return result
+	}
+
+	if got := orderedLineDifference(numberedLines("+old", 1001), numberedLines("+new", 1000)); got != 0 {
+		t.Fatalf("orderedLineDifference() = %d, want 0 above the cell cap", got)
+	}
+	if got := orderedLineDifference(numberedLines("+same", 1000), numberedLines("+same", 1000)); got != 0 {
+		t.Fatalf("orderedLineDifference() = %d, want 0 for identical lines at the cell cap", got)
+	}
+}
+
 func TestCompareContributionChangedSince(t *testing.T) {
 	file := func(fingerprint string, lines int, changed ...string) sweepFileContribution {
 		return sweepFileContribution{fingerprint: fingerprint, lines: lines, changed: changed}
@@ -496,6 +513,13 @@ func TestCompareContributionChangedSinceLineCounts(t *testing.T) {
 	contribution := func(files map[string]sweepFileContribution) sweepContribution {
 		return sweepContribution{files: files}
 	}
+	numberedLines := func(prefix string, count int) []string {
+		result := make([]string, count)
+		for index := range result {
+			result[index] = prefix + strconv.Itoa(index)
+		}
+		return result
+	}
 
 	t.Run("current duplicate beyond the previous count only matches once", func(t *testing.T) {
 		previous := contribution(map[string]sweepFileContribution{
@@ -546,6 +570,40 @@ func TestCompareContributionChangedSinceLineCounts(t *testing.T) {
 		lines, semantic := current.changedSince(previous)
 		if lines != 120 || !semantic {
 			t.Fatalf("changedSince() = %d/%v, want 120/true", lines, semantic)
+		}
+	})
+
+	t.Run("line difference over the cell cap falls back to neutral", func(t *testing.T) {
+		previous := contribution(map[string]sweepFileContribution{
+			"a.go": file("fp1", 1001, numberedLines("+old", 1001)...),
+		})
+		current := contribution(map[string]sweepFileContribution{
+			"a.go": file("fp2", 1001, numberedLines("+new", 1001)...),
+		})
+		lines, semantic := current.changedSince(previous)
+		if lines != 0 || !semantic {
+			t.Fatalf("changedSince() = %d/%v, want 0/true", lines, semantic)
+		}
+	})
+
+	t.Run("line difference at the cell cap computes exact LCS", func(t *testing.T) {
+		shared := numberedLines("+line", 1000)
+		previous := make([]string, len(shared))
+		copy(previous, shared)
+		current := make([]string, len(shared))
+		for index := range current {
+			current[index] = "+changed" + strconv.Itoa(index)
+		}
+		copy(current[:900], previous[:900])
+		previousContribution := contribution(map[string]sweepFileContribution{
+			"a.go": file("fp1", 1000, previous...),
+		})
+		currentContribution := contribution(map[string]sweepFileContribution{
+			"a.go": file("fp2", 1000, current...),
+		})
+		lines, semantic := currentContribution.changedSince(previousContribution)
+		if lines != 200 || !semantic {
+			t.Fatalf("changedSince() = %d/%v, want 200/true", lines, semantic)
 		}
 	})
 }

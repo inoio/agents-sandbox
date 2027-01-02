@@ -12,10 +12,11 @@ import (
 )
 
 const (
-	sweepStackDepthCap  = 3
-	sweepStackPoints    = 2
-	sweepFunctionalPts  = 4
-	sweepSemanticPoints = 3
+	sweepStackDepthCap     = 3
+	sweepStackPoints       = 2
+	sweepFunctionalPts     = 4
+	sweepSemanticPoints    = 3
+	maxLineDifferenceCells = 1_000_000
 )
 
 type sweepScore struct {
@@ -194,11 +195,15 @@ func patchChangedLines(patch string) []string {
 }
 
 func orderedLineDifference(previous, current []string) int {
+	if len(previous)*len(current) > maxLineDifferenceCells {
+		return 0
+	}
 	// gomutants:disable-next-line INTEGER_INCREMENT reason="the extra trailing slot is never read; DP indices cover 0..len(current)"
 	previousLCS := make([]int, len(current)+1)
+	// gomutants:disable-next-line INTEGER_INCREMENT reason="the extra trailing slot is never read; DP indices cover 0..len(current)"
+	currentLCS := make([]int, len(current)+1)
 	for _, previousLine := range previous {
-		// gomutants:disable-next-line INTEGER_INCREMENT reason="the extra trailing slot is never read; DP indices cover 0..len(current)"
-		currentLCS := make([]int, len(current)+1)
+		clear(currentLCS)
 		for index, currentLine := range current {
 			if previousLine == currentLine {
 				currentLCS[index+1] = previousLCS[index] + 1
@@ -206,7 +211,7 @@ func orderedLineDifference(previous, current []string) int {
 				currentLCS[index+1] = max(previousLCS[index+1], currentLCS[index])
 			}
 		}
-		previousLCS = currentLCS
+		previousLCS, currentLCS = currentLCS, previousLCS
 	}
 	return len(previous) + len(current) - 2*previousLCS[len(current)]
 }
