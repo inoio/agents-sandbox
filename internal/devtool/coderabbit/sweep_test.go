@@ -9,6 +9,7 @@ import (
 	"regexp"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -374,6 +375,7 @@ type sweepHarness struct {
 	stdout          bytes.Buffer
 	stderr          bytes.Buffer
 	classifier      func(ctx context.Context, paths []string) (bool, error)
+	classifierMu    sync.Mutex
 	classifierPaths [][]string
 }
 
@@ -395,7 +397,9 @@ func newSweepHarness(t *testing.T) *sweepHarness {
 func (h *sweepHarness) run(options RequestReviewOptions) int {
 	h.t.Helper()
 	classifier := func(ctx context.Context, paths []string) (bool, error) {
+		h.classifierMu.Lock()
 		h.classifierPaths = append(h.classifierPaths, append([]string(nil), paths...))
+		h.classifierMu.Unlock()
 		if h.classifier != nil {
 			return h.classifier(ctx, paths)
 		}
@@ -2248,6 +2252,85 @@ func TestRequestCoderabbitReviewDecodeFailures(t *testing.T) {
 			}
 			h.assertNoWrites()
 		})
+	}
+}
+
+func TestRequestCoderabbitReviewEvaluatesCandidatesConcurrently(t *testing.T) {
+	h := newSweepHarness(t)
+	h.addPR(sweepPRFixture{number: 1, head: "head1"})
+	h.addPR(sweepPRFixture{number: 2, head: "head2"})
+	var arrived atomic.Int32
+	both := make(chan struct{})
+	var timedOut atomic.Bool
+	h.fake.onCall = func(args []string) {
+		if len(args) < 2 || args[0] != "api" || args[1] != "graphql" {
+			return
+		}
+		number := 0
+		for _, arg := range args {
+			if value, found := strings.CutPrefix(arg, "n="); found {
+				if _, err := fmt.Sscanf(value, "%d", &number); err != nil {
+					return
+				}
+			}
+		}
+		if number != 1 && number != 2 {
+			return
+		}
+		if arrived.Add(1) == 2 {
+			close(both)
+		}
+		select {
+		case <-both:
+		case <-time.After(3 * time.Second):
+			timedOut.Store(true)
+		}
+	}
+
+	status := h.run(RequestReviewOptions{SettleWindow: 900 * time.Second})
+
+	if status != 0 {
+		t.Fatalf("status = %d, want 0; stderr: %s", status, h.stderr.String())
+	}
+	if timedOut.Load() {
+		t.Fatal("candidate evaluations did not overlap")
+	}
+}
+
+func TestRequestCoderabbitReviewBoundsConcurrentEvaluations(t *testing.T) {
+	h := newSweepHarness(t)
+	for number := 1; number <= 8; number++ {
+		h.addPR(sweepPRFixture{
+			number: number,
+			head:   fmt.Sprintf("head%d", number),
+		})
+	}
+	var active, peak atomic.Int32
+	h.fake.onCall = func(args []string) {
+		if len(args) < 2 || args[0] != "api" || args[1] != "graphql" {
+			return
+		}
+		current := active.Add(1)
+		for {
+			observed := peak.Load()
+			if current <= observed || peak.CompareAndSwap(observed, current) {
+				break
+			}
+		}
+		time.Sleep(25 * time.Millisecond)
+		active.Add(-1)
+	}
+
+	status := h.run(RequestReviewOptions{SettleWindow: 900 * time.Second})
+
+	if status != 0 {
+		t.Fatalf("status = %d, want 0; stderr: %s", status, h.stderr.String())
+	}
+	if peak.Load() < 2 {
+		t.Fatalf("peak concurrent evaluations = %d, want overlap", peak.Load())
+	}
+	if peak.Load() > 4 {
+		t.Fatalf("peak concurrent evaluations = %d, want at most 4", peak.Load())
 	}
 }
 
