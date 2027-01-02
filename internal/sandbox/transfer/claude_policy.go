@@ -407,15 +407,10 @@ var claudeDefaultModeEffects = func() map[string]settingEffect {
 	}
 }()
 
-// importOnlySettings names the permission modes that only the choice of an
-// import brings in.
-func (claudeCodePolicy) importOnlySettings(document *configdecode.TransferDocument) [][]string {
-	keyPath := []string{keyPermissions, keyDefaultMode}
-	mode := lookupMember(document, keyPath...)
-	if mode == nil || mode.Scalar != claudeAutoMode && mode.Scalar != claudeBypassMode {
-		return nil
-	}
-	return [][]string{keyPath}
+// ClaudeDefaultModeMeaning says in a few words what a default permission mode
+// does, in the wording the import summary shows.
+func ClaudeDefaultModeMeaning(mode string) string {
+	return claudeDefaultModeEffects[mode].reason
 }
 
 func rootBasePath(urlPath string) bool { return urlPath == "" }
