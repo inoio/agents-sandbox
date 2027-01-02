@@ -204,13 +204,6 @@ const (
 	docsLinkcheckTest        = "docs-linkcheck-test"
 	withRunLockTest          = "with-run-lock-test"
 	ciGuardsCheck            = "ci-guards-check"
-	prReviewGateTest         = "pr-review-gate-test"
-	prReviewStateTest        = "pr-review-state-test"
-	requestCoderabbitTest    = "request-coderabbit-test"
-	waitForReviewTest        = "wait-for-review-test"
-	waitForGreptileTest      = "wait-for-greptile-test"
-	waitForChecksTest        = "wait-for-checks-test"
-	enqueuePRTest            = "enqueue-pr-test"
 	coveragePatchTest        = "coverage-patch-test"
 	journeysSummaryTest      = "journeys-summary-test"
 	rebaseStatusTest         = "rebase-status-test"
@@ -219,65 +212,23 @@ const (
 )
 
 var exactTargetGroups = map[string][]string{
-	"ci/check-docs.sh":                              {docsLinkcheck, docsLinkcheckTest},
-	"test/scripts/check_docs_test.go":               {docsLinkcheck, docsLinkcheckTest},
-	"test/scripts/docs_examples_test.go":            {docsLinkcheck, docsLinkcheckTest},
-	"ci/check-changelog.sh":                         {"changelog-check", "changelog-check-test", ciGuardsCheck},
-	"test/scripts/changelog_test.go":                {"changelog-check", "changelog-check-test", ciGuardsCheck},
-	"ci/check-ci-guards.sh":                         {ciGuardsCheck, "ci-guards-check-test"},
-	"test/scripts/ci_guards_test.go":                {ciGuardsCheck, "ci-guards-check-test"},
-	"ci/check-shell-portability.sh":                 {"shell-portability", "shell-portability-test"},
-	"test/scripts/check_shell_portability_test.go":  {"shell-portability", "shell-portability-test"},
-	"ci/event-base.sh":                              {"event-base-test", ciGuardsCheck},
-	"test/scripts/event_base_test.go":               {"event-base-test", ciGuardsCheck},
-	"test/scripts/classify_changes_test.go":         {"classify-changes-test", ciGuardsCheck},
-	"ci/report-scheduled-failure.sh":                {"scheduled-failure-test"},
-	"test/scripts/scheduled_failure_test.go":        {"scheduled-failure-test"},
-	"ci/check-deadcode.sh":                          {"deadcode-test"},
-	"test/scripts/deadcode_test.go":                 {"deadcode-test"},
-	"test/scripts/changed_files_test.go":            {"changed-files-test"},
-	"test/scripts/changed_packages_test.go":         {"changed-packages-test"},
-	"test/scripts/changed_targets_test.go":          {"changed-targets-test"},
-	"scripts/check.sh":                              {"check-test"},
-	"test/scripts/check_test.go":                    {"check-test"},
-	"scripts/quiet-run.sh":                          {"quiet-run-test"},
-	"test/scripts/quiet_run_test.go":                {"quiet-run-test"},
-	"test/scripts/cleanup_merged_branches_test.go":  {"cleanup-branches-test"},
-	"scripts/surface-sweep.sh":                      {"surface-sweep-test"},
-	"test/scripts/surface_sweep_test.go":            {"surface-sweep-test"},
-	"test/scripts/journeys_summary_test.go":         {"journeys-summary-test"},
-	"scripts/hermetic-envelope.sh":                  {"envelope-test"},
-	"test/scripts/envelope_test.go":                 {"envelope-test"},
-	"test/scripts/upstream_drift_test.go":           {"upstream-drift-test"},
-	"test/scripts/rebase_status_test.go":            {"rebase-status-test"},
-	"test/scripts/enqueue_pr_test.go":               {enqueuePRTest},
-	"test/scripts/pr_review_gate_test.go":           {"pr-review-gate-test"},
-	"test/scripts/pr_review_state_test.go":          {prReviewStateTest},
-	"test/scripts/pr_review_state_flow_test.go":     {prReviewStateTest},
-	"test/scripts/pr_review_state_fixtures_test.go": {prReviewStateTest},
-	"test/scripts/pr_review_resolve_test.go":        {prReviewStateTest},
-	"test/scripts/pr_review_record_test.go":         {prReviewStateTest},
-	"test/scripts/coderabbit_allowance_test.go":     {prReviewStateTest},
-	"test/scripts/request_coderabbit_test.go":       {requestCoderabbitTest},
-	"test/scripts/wait_for_review_test.go":          {waitForReviewTest},
-	"test/scripts/wait_for_greptile_test.go":        {waitForGreptileTest},
-	"test/scripts/wait_for_checks_test.go":          {waitForChecksTest},
-	"scripts/coverage-patch.sh":                     {coveragePatchTest},
-	"test/scripts/coverage_patch_test.go":           {coveragePatchTest},
-	".codecov.yml":                                  {coveragePatchTest},
-	"scripts/check-base-merge.sh":                   {"check-base-merge-test"},
-	"test/scripts/check_base_merge_test.go":         {"check-base-merge-test"},
-	"scripts/fetch-base.sh":                         {"fetch-base-test"},
-	"test/scripts/fetch_base_test.go":               {"fetch-base-test"},
-	"test/scripts/brain_check_test.go":              {"brain-check", "brain-check-test"},
-	"scripts/devtool.sh":                            {"devtool-test"},
-	"test/scripts/devtool_test.go":                  {"devtool-test"},
-	"scripts/with-run-lock.sh":                      {withRunLockTest},
-	"test/scripts/with_run_lock_test.go":            {withRunLockTest},
-	"test/scripts/run_lock_targets_test.go":         {withRunLockTest},
-	"test/scripts/backport_audit_test.go":           {"backport-audit-test"},
-	"test/scripts/open_backport_pr_test.go":         {"open-backport-pr-test"},
-	"test/scripts/new_changelog_fragment_test.go":   {"new-changelog-fragment-test"},
+	"ci/check-docs.sh":               {docsLinkcheck, docsLinkcheckTest},
+	"ci/check-changelog.sh":          {"changelog-check", "changelog-check-test", ciGuardsCheck},
+	"ci/check-ci-guards.sh":          {ciGuardsCheck, "ci-guards-check-test"},
+	"ci/check-shell-portability.sh":  {"shell-portability", "shell-portability-test"},
+	"ci/event-base.sh":               {"event-base-test", ciGuardsCheck},
+	"ci/report-scheduled-failure.sh": {"scheduled-failure-test"},
+	"ci/check-deadcode.sh":           {"deadcode-test"},
+	"scripts/check.sh":               {"check-test"},
+	"scripts/quiet-run.sh":           {"quiet-run-test"},
+	"scripts/surface-sweep.sh":       {"surface-sweep-test"},
+	"scripts/hermetic-envelope.sh":   {"envelope-test"},
+	"scripts/coverage-patch.sh":      {coveragePatchTest},
+	".codecov.yml":                   {coveragePatchTest},
+	"scripts/check-base-merge.sh":    {"check-base-merge-test"},
+	"scripts/fetch-base.sh":          {"fetch-base-test"},
+	"scripts/devtool.sh":             {"devtool-test"},
+	"scripts/with-run-lock.sh":       {withRunLockTest},
 }
 
 func addNamedTargets(path string, add func(...string)) bool {
@@ -324,21 +275,7 @@ func addNamedTargets(path string, add func(...string)) bool {
 		add("cleanup-branches-test")
 		return true
 	case shellMatch("cmd/devtool/*.go", path), shellMatch("internal/devtool/*.go", path):
-		add(
-			"backport-audit-test",
-			"changed-files-test",
-			"changed-packages-test",
-			"changed-targets-test",
-			docsLinkcheckTest,
-			"open-backport-pr-test",
-			prReviewGateTest,
-			prReviewStateTest,
-			requestCoderabbitTest,
-			waitForChecksTest,
-			waitForGreptileTest,
-			waitForReviewTest,
-			enqueuePRTest,
-		)
+		add("devtool-harness-test")
 		return true
 	case shellMatch(".github/workflows/*", path):
 		add("actionlint", ciGuardsCheck, "scheduled-failure-test")
@@ -382,7 +319,7 @@ func isIgnoredPath(path string) bool {
 func addFilePathTargets(path string, add func(...string)) bool {
 	known := false
 	if shellMatch("*.go", path) {
-		add("validate-fmt", "lint-changed", "test-changed", "compile-changed")
+		add("validate-fmt-changed", "lint-changed", "test-changed", "compile-changed")
 		known = true
 	}
 	if path == "go.mod" || path == "go.sum" || path == ".golangci.yml" {
@@ -444,6 +381,9 @@ func sortedUnique(selected map[string]struct{}) []string {
 	}
 	if _, hasCompile := selected["compile-all"]; hasCompile {
 		delete(selected, "compile-changed")
+	}
+	if _, hasValidateFmt := selected["validate-fmt"]; hasValidateFmt {
+		delete(selected, "validate-fmt-changed")
 	}
 	targets := make([]string, 0, len(selected))
 	for target := range selected {
