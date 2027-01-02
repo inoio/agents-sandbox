@@ -273,8 +273,7 @@ func addNamedTargets(path string, add func(...string)) bool {
 	case shellMatch("internal/devtool/docscheck/*", path):
 		return addAndReport(add, docsLinkcheck, docsLinkcheckTest)
 	case shellMatch("internal/devtool/classify/*", path):
-		add("classify-changes-test", ciGuardsCheck)
-		return true
+		return addAndReport(add, "classify-changes-test", ciGuardsCheck)
 	case path == "cmd/devtool/classify_changes.go",
 		path == "cmd/devtool/classify_changes_test.go":
 		add("classify-changes-test")
@@ -282,8 +281,7 @@ func addNamedTargets(path string, add func(...string)) bool {
 	case shellMatch("internal/devtool/cleanup/*", path),
 		path == "cmd/devtool/cleanup_merged_branches.go",
 		path == "cmd/devtool/cleanup_merged_branches_test.go":
-		add("cleanup-branches-test")
-		return true
+		return addAndReport(add, "cleanup-branches-test")
 	case shellMatch("internal/devtool/basefetch/*", path):
 		return addAndReport(add, fetchBaseTest)
 	case shellMatch("cmd/devtool/*.go", path), shellMatch("internal/devtool/*.go", path):
