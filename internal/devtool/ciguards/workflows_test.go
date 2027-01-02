@@ -338,6 +338,79 @@ func TestCheckWorkflowTimeoutsFollowsSymlink(t *testing.T) {
 	}
 }
 
+func TestMappingChildKeysSkipsNonMappingLine(t *testing.T) {
+	t.Parallel()
+	block := "on:\n  push:\n  - not-a-key\n  schedule:\n"
+	want := []string{"push", "schedule"}
+	if got := mappingChildKeys(block); !slices.Equal(got, want) {
+		t.Fatalf("mappingChildKeys = %q, want %q", got, want)
+	}
+}
+
+func TestParensWrapWhole(t *testing.T) {
+	t.Parallel()
+	cases := []struct {
+		expression string
+		want       bool
+	}{
+		{expression: "((a) && (b))", want: true},
+		{expression: "(a) || b", want: false},
+		{expression: ")", want: false},
+		{expression: "(a", want: false},
+		{expression: "a", want: true},
+		{expression: "()", want: true},
+	}
+	for _, tc := range cases {
+		if got := parensWrapWhole(tc.expression); got != tc.want {
+			t.Errorf("parensWrapWhole(%q) = %v, want %v", tc.expression, got, tc.want)
+		}
+	}
+}
+
+func TestIfHasClauseConjunct(t *testing.T) {
+	t.Parallel()
+	cases := []struct {
+		name       string
+		expression string
+		clause     string
+		want       bool
+	}{
+		{name: "plain conjunct", expression: "a && b", clause: "b", want: true},
+		{name: "single ampersand stays in the section", expression: "a & b && c", clause: "c", want: true},
+		{name: "top-level disjunction rejects", expression: "a || b", clause: "a", want: false},
+		{name: "nested disjunction stays in the section", expression: "(a || b) && c", clause: "c", want: true},
+		{name: "wrapped conjunct is unwrapped", expression: "(clause) && b", clause: "clause", want: true},
+		{name: "nested wrapping is unwrapped", expression: "((clause))", clause: "clause", want: true},
+		{name: "quoted operators stay in the section", expression: "'a && b' && clause", clause: "clause", want: true},
+		{
+			name:       "double-quoted operators stay in the section",
+			expression: `"a || b" && clause`,
+			clause:     "clause",
+			want:       true,
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			if got := ifHasClauseConjunct(tc.expression, tc.clause); got != tc.want {
+				t.Fatalf("ifHasClauseConjunct(%q, %q) = %v, want %v", tc.expression, tc.clause, got, tc.want)
+			}
+		})
+	}
+}
+
+func TestCheckTriggersAndNightlyFuzzMissingWorkflowDispatch(t *testing.T) {
+	t.Parallel()
+	f := newCIGuardsFixture(t)
+	f.replace(".github/workflows/fuzz.yml", "  workflow_dispatch:\n", "")
+	c := checker{root: f.root, violations: nil}
+	c.checkTriggersAndNightly()
+	want := []string{"fuzz.yml: missing a workflow_dispatch trigger"}
+	if !slices.Equal(c.violations, want) {
+		t.Fatalf("violations = %q, want %q", c.violations, want)
+	}
+}
+
 func TestPushBranches(t *testing.T) {
 	t.Parallel()
 	flow := "on:\n  push:\n    branches: [main, 'release/*']  # comment\n"

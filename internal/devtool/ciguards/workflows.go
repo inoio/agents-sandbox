@@ -122,7 +122,15 @@ func (c *checker) checkPullRequestTypes(ciContent string) {
 	}
 }
 
-var codeGatedJobs = []string{"lint", "test", "race", "deadcode"}
+const (
+	jobLint      = "lint"
+	jobTest      = "test"
+	jobRace      = "race"
+	jobDeadcode  = "deadcode"
+	jobVulncheck = "vulncheck"
+)
+
+var codeGatedJobs = []string{jobLint, jobTest, jobRace, jobDeadcode}
 
 func (c *checker) checkFastPath(
 	ctx context.Context,
@@ -287,7 +295,7 @@ func (c *checker) checkBodyStepGates(ci workflowJobs) {
 }
 
 func (c *checker) checkIntegrationGates(ci workflowJobs) {
-	for _, job := range []string{"integration", "integration-cache-writer", "vulncheck"} {
+	for _, job := range []string{"integration", "integration-cache-writer", jobVulncheck} {
 		c.hasToken(ci.block(job), "needs.changes.outputs.code != 'false'",
 			"ci.yml: '"+job+"' if: is missing needs.changes.outputs.code != 'false'")
 	}
@@ -606,6 +614,19 @@ func parensWrapWhole(expression string) bool {
 }
 
 func ifHasClauseConjunct(expression, clause string) bool {
+	sections, ok := splitIfConjuncts(expression)
+	if !ok {
+		return false
+	}
+	for _, candidate := range sections {
+		if stripClauseParens(strings.TrimSpace(candidate)) == clause {
+			return true
+		}
+	}
+	return false
+}
+
+func splitIfConjuncts(expression string) ([]string, bool) {
 	var sections []string
 	var section strings.Builder
 	depth := 0
@@ -619,10 +640,12 @@ func ifHasClauseConjunct(expression, clause string) bool {
 			}
 			continue
 		}
-		switch character {
-		case '\'', '"':
+		if character == '\'' || character == '"' {
 			quote = character
 			section.WriteByte(character)
+			continue
+		}
+		switch character {
 		case '(':
 			depth++
 			section.WriteByte(character)
@@ -631,7 +654,7 @@ func ifHasClauseConjunct(expression, clause string) bool {
 			section.WriteByte(character)
 		case '|':
 			if depth == 0 && index+1 < len(expression) && expression[index+1] == '|' {
-				return false
+				return nil, false
 			}
 			section.WriteByte(character)
 		case '&':
@@ -647,21 +670,18 @@ func ifHasClauseConjunct(expression, clause string) bool {
 		}
 	}
 	sections = append(sections, section.String())
-	for _, candidate := range sections {
-		candidate = strings.TrimSpace(candidate)
-		for strings.HasPrefix(candidate, "(") && strings.HasSuffix(candidate, ")") && parensWrapWhole(candidate) {
-			candidate = candidate[1 : len(candidate)-1]
-			candidate = strings.TrimSpace(candidate)
-		}
-		if candidate == clause {
-			return true
-		}
+	return sections, true
+}
+
+func stripClauseParens(candidate string) string {
+	for strings.HasPrefix(candidate, "(") && strings.HasSuffix(candidate, ")") && parensWrapWhole(candidate) {
+		candidate = strings.TrimSpace(candidate[1 : len(candidate)-1])
 	}
-	return false
+	return candidate
 }
 
 func (c *checker) checkMainPushExclusion(ci workflowJobs) {
-	for _, job := range []string{"lint", "test", "race", "deadcode", "hermetic", "vulncheck"} {
+	for _, job := range []string{jobLint, jobTest, jobRace, jobDeadcode, "hermetic", jobVulncheck} {
 		normalized := normalizeIfExpression(jobIfExpression(ci.block(job)))
 		if !ifHasClauseConjunct(normalized, mainPushExclusion) {
 			c.reportf(
@@ -710,30 +730,42 @@ var (
 )
 
 func (c *checker) checkTriggersAndNightly() {
+	c.checkCITriggers()
+	c.checkFuzzWorkflow()
+	c.checkCodeQLWorkflow()
+	c.checkNightlyWorkflow()
+}
+
+func (c *checker) checkCITriggers() {
 	ciContent := readText(c.path(".github/workflows/ci.yml"))
 	if c.assertBlockOn("ci.yml", ciContent) && onHasTrigger(topLevelOnBlock(ciContent), "schedule") {
 		c.report("ci.yml: declares a schedule trigger (scheduled work lives in nightly.yml)")
 	}
+}
 
+func (c *checker) checkFuzzWorkflow() {
 	fuzzPath := c.path(".github/workflows/fuzz.yml")
 	if !isRegularFile(fuzzPath) {
 		c.report("fuzz.yml: missing")
-	} else {
-		fuzzContent := readText(fuzzPath)
-		if c.assertBlockOn("fuzz.yml", fuzzContent) {
-			fuzzOn := topLevelOnBlock(fuzzContent)
-			if onHasTrigger(fuzzOn, "push") {
-				c.report("fuzz.yml: has a push trigger (fuzzing is nightly and dispatch only)")
-			}
-			if !onHasTrigger(fuzzOn, "schedule") {
-				c.report("fuzz.yml: missing a schedule trigger")
-			}
-			if !onHasTrigger(fuzzOn, "workflow_dispatch") {
-				c.report("fuzz.yml: missing a workflow_dispatch trigger")
-			}
-		}
+		return
 	}
+	fuzzContent := readText(fuzzPath)
+	if !c.assertBlockOn("fuzz.yml", fuzzContent) {
+		return
+	}
+	fuzzOn := topLevelOnBlock(fuzzContent)
+	if onHasTrigger(fuzzOn, "push") {
+		c.report("fuzz.yml: has a push trigger (fuzzing is nightly and dispatch only)")
+	}
+	if !onHasTrigger(fuzzOn, "schedule") {
+		c.report("fuzz.yml: missing a schedule trigger")
+	}
+	if !onHasTrigger(fuzzOn, "workflow_dispatch") {
+		c.report("fuzz.yml: missing a workflow_dispatch trigger")
+	}
+}
 
+func (c *checker) checkCodeQLWorkflow() {
 	codeqlPath := c.path(".github/workflows/codeql.yml")
 	codeqlContent := readText(codeqlPath)
 	if c.assertBlockOn("codeql.yml", codeqlContent) {
@@ -760,25 +792,27 @@ func (c *checker) checkTriggersAndNightly() {
 	if !containsTrimmedBlockLine(matrix, codeqlMatrixLine) {
 		c.report("codeql.yml: the matrix does not keep ruby off pull_request")
 	}
+}
 
+func (c *checker) checkNightlyWorkflow() {
 	nightlyPath := c.path(".github/workflows/nightly.yml")
 	if !isRegularFile(nightlyPath) {
 		c.report("nightly.yml: missing (scheduled validations live there)")
-	} else {
-		nightlyContent := readText(nightlyPath)
-		if c.assertBlockOn("nightly.yml", nightlyContent) &&
-			!onHasTrigger(topLevelOnBlock(nightlyContent), "schedule") {
-			c.report("nightly.yml: missing a schedule trigger")
+		return
+	}
+	nightlyContent := readText(nightlyPath)
+	if c.assertBlockOn("nightly.yml", nightlyContent) &&
+		!onHasTrigger(topLevelOnBlock(nightlyContent), "schedule") {
+		c.report("nightly.yml: missing a schedule trigger")
+	}
+	nightlyJobs := parseWorkflowJobs(nightlyContent)
+	for _, job := range []string{"integration-fresh", "integration-podman", "reviewed-releases", "coverage", jobVulncheck} {
+		if nightlyJobs.block(job) == "" {
+			c.reportf("nightly.yml: '%s' job is missing", job)
 		}
-		nightlyJobs := parseWorkflowJobs(nightlyContent)
-		for _, job := range []string{"integration-fresh", "integration-podman", "reviewed-releases", "coverage", "vulncheck"} {
-			if nightlyJobs.block(job) == "" {
-				c.reportf("nightly.yml: '%s' job is missing", job)
-			}
-		}
-		if blockMatches(nightlyContent, continueOnErrorPattern) {
-			c.report("nightly.yml: sets continue-on-error (a failed job must fail the run)")
-		}
+	}
+	if blockMatches(nightlyContent, continueOnErrorPattern) {
+		c.report("nightly.yml: sets continue-on-error (a failed job must fail the run)")
 	}
 }
 
@@ -835,10 +869,10 @@ func (c *checker) checkReleaseInvariants(ci workflowJobs, ciContent string) {
 	} else {
 		for _, required := range []string{
 			"tag-guard",
-			"lint",
-			"test",
-			"race",
-			"deadcode",
+			jobLint,
+			jobTest,
+			jobRace,
+			jobDeadcode,
 			"integration",
 			"integration-podman",
 			"hermetic",
