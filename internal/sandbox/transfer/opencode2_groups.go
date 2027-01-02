@@ -8,6 +8,7 @@ package transfer
 
 import (
 	"slices"
+	"strconv"
 	"strings"
 
 	"github.com/inoio/agents-sandbox/internal/configdecode"
@@ -94,6 +95,13 @@ func consentShownText(text string) bool {
 	return text != "" && shownText(text) == text
 }
 
+// quotedConsentValue is one VM-supplied value a consent line names: double
+// quotes with the content escaped, since the verbs and separators structuring
+// the line only appear outside the quotes.
+func quotedConsentValue(value string) string {
+	return strconv.Quote(value)
+}
+
 // namedSide is one value a consent line names: the key it sits under, its
 // whole text, and the digest the two sides of a change compare.
 type namedSide struct {
@@ -103,10 +111,12 @@ type namedSide struct {
 }
 
 // groupChangesText joins the phrases a consent line lists: each verb names its
-// side's values comma-joined, a changed value carries both of its spellings,
-// and the reorder phrase completes the list. The old side comes first, so a
-// changed rule reads as the value it was beside the value it now is. ok is
-// false when the join names nothing or cannot be shown whole.
+// side's quoted values comma-joined, a changed value carries both of its
+// spellings, and the reorder phrase completes the list. The old side comes
+// first, so a changed rule reads as the value it was beside the value it now
+// is. The sides arrive quoted (quotedConsentValue), so no value can imitate
+// the separators or verbs. ok is false when the join names nothing or cannot
+// be shown whole.
 func groupChangesText(added, removed []string, changed []string, reorder string) (string, bool) {
 	var phrases []string
 	if len(removed) > 0 {
@@ -196,7 +206,7 @@ func ruleListSides(list *configdecode.TransferValue) ([]namedSide, bool) {
 }
 
 // permissionRuleText is one v2 rule as a consent line names it: its effect,
-// action, and resource.
+// action, and resource, quoted as one value.
 func permissionRuleText(rule *configdecode.TransferValue) (string, bool) {
 	if rule == nil || rule.Kind != configdecode.TransferObject {
 		return "", false
@@ -216,7 +226,7 @@ func permissionRuleText(rule *configdecode.TransferValue) (string, bool) {
 			return "", false
 		}
 	}
-	return effect.Scalar + " " + action.Scalar + " " + resource.Scalar, true
+	return quotedConsentValue(effect.Scalar + " " + action.Scalar + " " + resource.Scalar), true
 }
 
 // rulesetMapChangesText writes the changes of a v1 rule map: each rule the
@@ -289,37 +299,39 @@ func mapRuleSides(ruleset *configdecode.TransferValue) ([]namedSide, bool) {
 }
 
 // mapRuleLosses names each rule the candidate lacks or holds with another
-// value, in the old side's order.
+// value, in the old side's order: its key quoted, or its key and both values
+// quoted around the change's words.
 func mapRuleLosses(old, candidate []namedSide) ([]string, []string) {
 	var removed, changed []string
 	for _, side := range old {
 		switch kept := mapRuleSideOf(candidate, side.key); {
 		case kept == nil:
-			removed = append(removed, side.key+": "+side.text)
+			removed = append(removed, quotedConsentValue(side.key)+": "+side.text)
 		case kept.digest != side.digest:
-			changed = append(changed, "changes "+side.key+" from "+side.text+" to "+kept.text)
+			changed = append(changed, "changes "+quotedConsentValue(side.key)+" from "+
+				side.text+" to "+kept.text)
 		}
 	}
 	return removed, changed
 }
 
 // mapRuleAdditions names each rule the old side lacks, in the candidate's
-// order.
+// order: its key and value quoted.
 func mapRuleAdditions(old, candidate []namedSide) []string {
 	var added []string
 	for _, side := range candidate {
 		if mapRuleSideOf(old, side.key) == nil {
-			added = append(added, side.key+": "+side.text)
+			added = append(added, quotedConsentValue(side.key)+": "+side.text)
 		}
 	}
 	return added
 }
 
-// mapRuleTexts names each rule's value side.
+// mapRuleTexts names each rule's key and value side, both quoted.
 func mapRuleTexts(sides []namedSide) []string {
 	texts := make([]string, len(sides))
 	for index, side := range sides {
-		texts[index] = side.key + ": " + side.text
+		texts[index] = quotedConsentValue(side.key) + ": " + side.text
 	}
 	return texts
 }
@@ -374,8 +386,8 @@ func sameSidedValues(first, second *configdecode.TransferValue) bool {
 }
 
 // ruleValueSideText is a v1 rule value as a consent line names it: its effect
-// word, or its per-resource entries braced, so the sides stay readable
-// beside one another.
+// word quoted, or its per-resource entries quoted and braced, so the sides
+// stay readable beside one another.
 func ruleValueSideText(value *configdecode.TransferValue) (string, bool) {
 	if value == nil {
 		return "", false
@@ -390,21 +402,21 @@ func ruleValueSideText(value *configdecode.TransferValue) (string, bool) {
 	return text, true
 }
 
-// permissionValueText is a v1 rule value on a consent line: an effect word,
-// or, for a per-resource table, each resource with its effect. ok is false
-// when a value is not a string under the reviewed shape, or the entries
-// cannot be shown whole.
+// permissionValueText is a v1 rule value on a consent line: a quoted effect
+// word, or, for a per-resource table, each quoted resource with its quoted
+// effect. ok is false when a value is not a string under the reviewed shape,
+// or the entries cannot be shown whole.
 func permissionValueText(value *configdecode.TransferValue) (string, bool) {
 	switch value.Kind {
 	case configdecode.TransferString:
-		return value.Scalar, true
+		return quotedConsentValue(value.Scalar), true
 	case configdecode.TransferObject:
 		var resources []string
 		for _, member := range value.Members {
 			if member.Value.Kind != configdecode.TransferString {
 				return "", false
 			}
-			resources = append(resources, member.Key+" = "+member.Value.Scalar)
+			resources = append(resources, quotedConsentValue(member.Key)+" = "+quotedConsentValue(member.Value.Scalar))
 		}
 		effect := strings.Join(resources, ", ")
 		if !consentShownText(effect) {
@@ -446,8 +458,8 @@ func providerListChangesText(old, candidate *configdecode.TransferValue) (string
 	return groupChangesText(added, removed, nil, "")
 }
 
-// providerListTexts spells each element of a provider list, false when an
-// element is not a string.
+// providerListTexts spells each element of a provider list quoted, false when
+// an element is not a string.
 func providerListTexts(list *configdecode.TransferValue) ([]string, bool) {
 	if list == nil || list.Kind != configdecode.TransferArray {
 		return nil, false
@@ -457,7 +469,7 @@ func providerListTexts(list *configdecode.TransferValue) ([]string, bool) {
 		if element.Kind != configdecode.TransferString {
 			return nil, false
 		}
-		providers = append(providers, element.Scalar)
+		providers = append(providers, quotedConsentValue(element.Scalar))
 	}
 	return providers, true
 }
@@ -487,17 +499,17 @@ func removedProviders(old, candidate []string) []string {
 }
 
 // defaultAgentChangesText writes a consent line's effect for a changed
-// default agent: its old and new word.
+// default agent: its old and new word, quoted.
 func defaultAgentChangesText(old, candidate *configdecode.TransferValue) (string, bool) {
 	if candidate == nil || candidate.Kind != configdecode.TransferString {
 		return "", false
 	}
 	if old == nil {
-		return groupChangesText([]string{candidate.Scalar + " as the default agent"}, nil, nil, "")
+		return groupChangesText([]string{quotedConsentValue(candidate.Scalar) + " as the default agent"}, nil, nil, "")
 	}
 	if old.Kind != configdecode.TransferString || old.Scalar == candidate.Scalar {
 		return "", false
 	}
-	changed := "changes from " + old.Scalar + " to " + candidate.Scalar
+	changed := "changes from " + quotedConsentValue(old.Scalar) + " to " + quotedConsentValue(candidate.Scalar)
 	return groupChangesText(nil, nil, []string{changed}, "")
 }

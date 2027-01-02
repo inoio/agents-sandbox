@@ -76,19 +76,33 @@ func TestOpencode2RulesetConsentNamesTheRulesItChanges(t *testing.T) {
 			baseline: `{"permissions":[{"action":"read","resource":"*.env","effect":"deny"}]}`,
 			candidate: `{"permissions":[{"action":"read","resource":"*.env","effect":"deny"},` +
 				`{"action":"edit","resource":"src/**","effect":"allow"}]}`,
-			want: Consent{Integration: "the permission rules", Effect: "adds allow edit src/**"},
+			want: Consent{Integration: "the permission rules", Effect: `adds "allow edit src/**"`},
 		},
 		"a rule removed": {
 			baseline: `{"permissions":[{"action":"read","resource":"*.env","effect":"deny"},` +
 				`{"action":"edit","resource":"src/**","effect":"allow"}]}`,
 			candidate: `{"permissions":[{"action":"read","resource":"*.env","effect":"deny"}]}`,
-			want:      Consent{Integration: "the permission rules", Effect: "removes allow edit src/**"},
+			want:      Consent{Integration: "the permission rules", Effect: `removes "allow edit src/**"`},
 		},
 		"a rule given another effect": {
 			baseline:  `{"permissions":[{"action":"edit","resource":"src/**","effect":"allow"}]}`,
 			candidate: `{"permissions":[{"action":"edit","resource":"src/**","effect":"ask"}]}`,
 			want: Consent{
-				Integration: "the permission rules", Effect: "removes allow edit src/**, adds ask edit src/**",
+				Integration: "the permission rules", Effect: `removes "allow edit src/**", adds "ask edit src/**"`,
+			},
+		},
+		"a rule whose resource imitates a second, compensating rule": {
+			baseline:  `{}`,
+			candidate: `{"permissions":[{"action":"edit","resource":"src/**, adds deny read *.env","effect":"allow"}]}`,
+			want: Consent{
+				Integration: "the permission rules", Effect: `adds "allow edit src/**, adds deny read *.env"`,
+			},
+		},
+		"a rule whose resource holds a double quote": {
+			baseline:  `{}`,
+			candidate: `{"permissions":[{"action":"read","resource":"x\": \".env","effect":"allow"}]}`,
+			want: Consent{
+				Integration: "the permission rules", Effect: `adds "allow read x\": \".env"`,
 			},
 		},
 		"reordered rules": {
@@ -101,12 +115,12 @@ func TestOpencode2RulesetConsentNamesTheRulesItChanges(t *testing.T) {
 		"a ruleset the session added whole": {
 			baseline:  `{}`,
 			candidate: `{"permissions":[{"action":"shell","resource":"git status *","effect":"ask"}]}`,
-			want:      Consent{Integration: "the permission rules", Effect: "adds ask shell git status *"},
+			want:      Consent{Integration: "the permission rules", Effect: `adds "ask shell git status *"`},
 		},
 		"a ruleset the session emptied": {
 			baseline:  `{"permissions":[{"action":"read","resource":"*.env","effect":"deny"}]}`,
 			candidate: `{"permissions":[]}`,
-			want:      Consent{Integration: "the permission rules", Effect: "removes deny read *.env"},
+			want:      Consent{Integration: "the permission rules", Effect: `removes "deny read *.env"`},
 		},
 		"a combined change": {
 			baseline: `{"permissions":[{"action":"read","resource":"*.env","effect":"deny"}]}`,
@@ -114,7 +128,7 @@ func TestOpencode2RulesetConsentNamesTheRulesItChanges(t *testing.T) {
 				`{"action":"edit","resource":"src/**","effect":"allow"}]}`,
 			want: Consent{
 				Integration: "the permission rules",
-				Effect:      "removes deny read *.env, adds ask shell git status *, allow edit src/**",
+				Effect:      `removes "deny read *.env", adds "ask shell git status *", "allow edit src/**"`,
 			},
 		},
 	} {
@@ -140,27 +154,42 @@ func TestOpencode2RulesetConsentNamesTheRulesTheV1MapChanges(t *testing.T) {
 		"a rule added": {
 			baseline:  `{"permission":{"bash":"ask"}}`,
 			candidate: `{"permission":{"bash":"ask","edit":"deny"}}`,
-			want:      "adds edit: deny",
+			want:      `adds "edit": "deny"`,
 		},
 		"a rule removed": {
 			baseline:  `{"permission":{"bash":"ask","edit":"deny"}}`,
 			candidate: `{"permission":{"edit":"deny"}}`,
-			want:      "removes bash: ask",
+			want:      `removes "bash": "ask"`,
 		},
 		"a rule given another effect": {
 			baseline:  `{"permission":{"bash":"ask"}}`,
 			candidate: `{"permission":{"bash":"deny"}}`,
-			want:      "changes bash from ask to deny",
+			want:      `changes "bash" from "ask" to "deny"`,
+		},
+		"a key imitating a second, compensating rule": {
+			baseline:  `{"permission":{}}`,
+			candidate: `{"permission":{"bash, adds rm *":"allow"}}`,
+			want:      `adds "bash, adds rm *": "allow"`,
+		},
+		"a key holding a double quote": {
+			baseline:  `{"permission":{}}`,
+			candidate: `{"permission":{"bash\" (skip)":"ask"}}`,
+			want:      `adds "bash\" (skip)": "ask"`,
+		},
+		"a changed rule whose old word imitates a pair": {
+			baseline:  `{"permission":{"bash":"ask, edit"}}`,
+			candidate: `{"permission":{"bash":"deny"}}`,
+			want:      `changes "bash" from "ask, edit" to "deny"`,
 		},
 		"a per-resource rule added": {
 			baseline:  `{"permission":{}}`,
 			candidate: `{"permission":{"bash":{"git *":"allow","rm *":"deny"}}}`,
-			want:      "adds bash: {git * = allow, rm * = deny}",
+			want:      `adds "bash": {"git *" = "allow", "rm *" = "deny"}`,
 		},
 		"a per-resource rule given effects": {
 			baseline:  `{"permission":{"bash":{"git *":"allow"}}}`,
 			candidate: `{"permission":{"bash":{"git *":"ask"}}}`,
-			want:      "changes bash from {git * = allow} to {git * = ask}",
+			want:      `changes "bash" from {"git *" = "allow"} to {"git *" = "ask"}`,
 		},
 		"reordered rules": {
 			baseline:  `{"permission":{"bash":"ask","edit":"deny"}}`,
@@ -170,12 +199,12 @@ func TestOpencode2RulesetConsentNamesTheRulesTheV1MapChanges(t *testing.T) {
 		"a map the session added whole": {
 			baseline:  `{}`,
 			candidate: `{"permission":{"read":"deny"}}`,
-			want:      "adds read: deny",
+			want:      `adds "read": "deny"`,
 		},
 		"a map the session emptied": {
 			baseline:  `{"permission":{"bash":"ask"}}`,
 			candidate: `{"permission":{}}`,
-			want:      "removes bash: ask",
+			want:      `removes "bash": "ask"`,
 		},
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -200,12 +229,12 @@ func TestOpencode2ProviderListConsentNamesTheProvidersItChanges(t *testing.T) {
 		"a provider added": {
 			baseline:  `{"enabled_providers":["openai"]}`,
 			candidate: `{"enabled_providers":["openai","anthropic"]}`,
-			want:      Consent{Integration: "the enabled providers", Effect: "adds anthropic"},
+			want:      Consent{Integration: "the enabled providers", Effect: `adds "anthropic"`},
 		},
 		"a provider removed": {
 			baseline:  `{"disabled_providers":["anthropic","openai"]}`,
 			candidate: `{"disabled_providers":["openai"]}`,
-			want:      Consent{Integration: "the disabled providers", Effect: "removes anthropic"},
+			want:      Consent{Integration: "the disabled providers", Effect: `removes "anthropic"`},
 		},
 		"reordered providers": {
 			baseline:  `{"enabled_providers":["openai","anthropic"]}`,
@@ -215,7 +244,12 @@ func TestOpencode2ProviderListConsentNamesTheProvidersItChanges(t *testing.T) {
 		"a list the session added whole": {
 			baseline:  `{}`,
 			candidate: `{"enabled_providers":["openai","anthropic"]}`,
-			want:      Consent{Integration: "the enabled providers", Effect: "adds openai, anthropic"},
+			want:      Consent{Integration: "the enabled providers", Effect: `adds "openai", "anthropic"`},
+		},
+		"a provider id holding a comma": {
+			baseline:  `{}`,
+			candidate: `{"enabled_providers":["corp, anthropic"]}`,
+			want:      Consent{Integration: "the enabled providers", Effect: `adds "corp, anthropic"`},
 		},
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -240,7 +274,7 @@ func TestOpencode2DefaultAgentConsentNamesBothAgents(t *testing.T) {
 	got, ok := askConsentOf(t, `{"default_agent":"plan"}`, []string{"default_agent"}, `{"default_agent":"build"}`)
 	require.True(t, ok)
 	if diff := cmp.Diff(Consent{
-		Kind: ConsentGroup, Integration: "the default agent", Effect: "changes from plan to build",
+		Kind: ConsentGroup, Integration: "the default agent", Effect: `changes from "plan" to "build"`,
 	}, got); diff != "" {
 		t.Errorf("group consent mismatch (-want +got):\n%s", diff)
 	}
@@ -248,8 +282,17 @@ func TestOpencode2DefaultAgentConsentNamesBothAgents(t *testing.T) {
 	added, ok := askConsentOf(t, `{}`, []string{"default_agent"}, `{"default_agent":"build"}`)
 	require.True(t, ok)
 	if diff := cmp.Diff(Consent{
-		Kind: ConsentGroup, Integration: "the default agent", Effect: "adds build as the default agent",
+		Kind: ConsentGroup, Integration: "the default agent", Effect: `adds "build" as the default agent`,
 	}, added); diff != "" {
+		t.Errorf("group consent mismatch (-want +got):\n%s", diff)
+	}
+
+	comma, ok := askConsentOf(t, `{"default_agent":"plan, hold"}`, []string{"default_agent"},
+		`{"default_agent":"build"}`)
+	require.True(t, ok)
+	if diff := cmp.Diff(Consent{
+		Kind: ConsentGroup, Integration: "the default agent", Effect: `changes from "plan, hold" to "build"`,
+	}, comma); diff != "" {
 		t.Errorf("group consent mismatch (-want +got):\n%s", diff)
 	}
 }

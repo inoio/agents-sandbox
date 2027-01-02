@@ -980,12 +980,12 @@ func TestWriteBackAsksConsentForAChangedProviderList(t *testing.T) {
 	}{
 		"an added entry": {
 			`{"provider":{"openrouter":{},"local":{}},"enabled_providers":["openrouter","local"]}`,
-			Consent{Integration: "the enabled providers", Effect: "adds local"},
+			Consent{Integration: "the enabled providers", Effect: `adds "local"`},
 		},
 		"a disabled list": {
 			`{"provider":{"openrouter":{},"local":{}},"enabled_providers":["openrouter"],` +
 				`"disabled_providers":["local"]}`,
-			Consent{Integration: "the disabled providers", Effect: "adds local"},
+			Consent{Integration: "the disabled providers", Effect: `adds "local"`},
 		},
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -1160,7 +1160,7 @@ func TestWriteBackRefusalNamesTheFileAndOnlyStaticSegments(t *testing.T) {
 	require.Empty(t, consented.Refusals)
 	require.Equal(t, []Consent{{
 		Kind: ConsentGroup, Integration: "the permission rules",
-		Effect: "changes bash from ask to allow",
+		Effect: `changes "bash" from "ask" to "allow"`,
 	}}, consented.Consents)
 	removed := writeBackOf(t, `{"permission":{"bash":"ask"}}`, `{}`)
 
@@ -1178,7 +1178,7 @@ func TestWriteBackAsksConsentForAChangedPermissionMap(t *testing.T) {
 	require.Equal(t, [][]string{{"permission"}}, result.Changes)
 	require.Equal(t, []Consent{{
 		Kind: ConsentGroup, Integration: "the permission rules",
-		Effect: "changes bash from ask to allow",
+		Effect: `changes "bash" from "ask" to "allow"`,
 	}}, result.Consents)
 }
 
@@ -1202,7 +1202,7 @@ func TestWriteBackDoesNotCoverAPermissionGroupWithAProviderConsent(t *testing.T)
 	require.Contains(t, result.Consents,
 		Consent{Kind: ConsentProvider, Provider: "anthropic", Host: "api.anthropic.com"})
 	require.Contains(t, result.Consents, Consent{
-		Kind: ConsentGroup, Integration: "the permission rules", Effect: "adds bash: allow",
+		Kind: ConsentGroup, Integration: "the permission rules", Effect: `adds "bash": "allow"`,
 	})
 }
 
@@ -1219,8 +1219,8 @@ func TestWriteBackConsentedGroupSavesWholeAndOnlyWhenSelected(t *testing.T) {
 	require.Empty(t, whole.Refusals)
 	require.Equal(t, [][]string{{"permission"}, {"default_agent"}}, whole.Changes)
 	require.ElementsMatch(t, []Consent{
-		{Kind: ConsentGroup, Integration: "the permission rules", Effect: "changes bash from ask to allow"},
-		{Kind: ConsentGroup, Integration: "the default agent", Effect: "changes from plan to build"},
+		{Kind: ConsentGroup, Integration: "the permission rules", Effect: `changes "bash" from "ask" to "allow"`},
+		{Kind: ConsentGroup, Integration: "the default agent", Effect: `changes from "plan" to "build"`},
 	}, whole.Consents)
 }
 
@@ -1271,7 +1271,7 @@ func TestWriteBackAsksConsentForTheRuleARemovedUnknownKeyHeld(t *testing.T) {
 	require.Equal(t, [][]string{{"permission"}}, result.Changes)
 	require.Equal(t, []Consent{{
 		Kind: ConsentGroup, Integration: "the permission rules",
-		Effect: "removes custom: allow",
+		Effect: `removes "custom": "allow"`,
 	}}, result.Consents)
 }
 

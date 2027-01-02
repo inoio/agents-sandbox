@@ -257,10 +257,11 @@ structural and secrecy checks.
   An opencode2 permission ruleset (`permissions` or `permission`), a provider list, or `default_agent`, each compared
   whole, asks one consent for any change of it, tightening included: the question names every rule or provider the
   session adds or removes, a changed rule's old value beside the new one, and a reorder, without classifying the
-  change as loosening. The naming walks the launch config (the snippets merged with the per-slug file the launcher
-  provisioned now): the group's value there must equal what the baseline records, otherwise the save refuses as it
-  would without the ask. A rule name, value, or change list that cannot be shown whole, or a consent text that holds
-  a value the walk classifies as a credential, refuses the save instead of asking on a shortened line. A group whose
+  change as loosening. Each value it names is quoted, so no value reads as the question's separators or verbs. The naming walks the launch config
+  (the snippets merged with the per-slug file the launcher provisioned now): the group's value there must equal what
+  the baseline records, otherwise the save refuses as it would without the ask. A rule name, value, or change list
+  that cannot be shown whole, or a consent text that holds a value the walk classifies as a credential, refuses the
+  save instead of asking on a shortened line. A group whose
   subtree holds a setting the walk left out of the review carries no consent: its compared paths still refuse as the
   fixed comparison does. One whose unknown key the session removed can ask, since the whole value the write holds is
   the consented one, and the write then saves the group as one value, so a rule the consent named as removed lands

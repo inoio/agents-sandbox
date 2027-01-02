@@ -1879,7 +1879,7 @@ func TestStrictWriteBackAsksConsentForAChangedOpencode2PermissionGroup(t *testin
 	require.Equal(t, "permissions", settings[0].Name)
 	require.True(t, settings[0].Asked)
 	if diff := cmp.Diff(
-		"the permission rules: adds ask shell git status *",
+		`the permission rules: adds "ask shell git status *"`,
 		settings[0].ConsentDescription,
 	); diff != "" {
 		t.Errorf("consent description (-want +got):\n%s", diff)
@@ -1902,7 +1902,7 @@ func TestStrictWriteBackSavesAnOpencode2PermissionListItConsentedShorter(t *test
 	settings := findings[0].Writes[len(findings[0].Writes)-1].ManagedConfig().SelectionSettings
 	require.Len(t, settings, 1)
 	require.True(t, settings[0].Asked)
-	if diff := cmp.Diff("the permission rules: removes deny read *.env", settings[0].ConsentDescription); diff != "" {
+	if diff := cmp.Diff(`the permission rules: removes "deny read *.env"`, settings[0].ConsentDescription); diff != "" {
 		t.Errorf("consent description (-want +got):\n%s", diff)
 	}
 	require.JSONEq(t, candidate, managedContent(t, findings))
@@ -1924,7 +1924,8 @@ func TestStrictWriteBackAsksConsentForAChangedOpencode2PermissionMap(t *testing.
 	require.Equal(t, "permission", settings[0].Name)
 	require.True(t, settings[0].Asked)
 	if diff := cmp.Diff(
-		"the permission rules: adds edit: deny, changes bash from ask to allow", settings[0].ConsentDescription,
+		`the permission rules: adds "edit": "deny", changes "bash" from "ask" to "allow"`,
+		settings[0].ConsentDescription,
 	); diff != "" {
 		t.Errorf("consent description (-want +got):\n%s", diff)
 	}
@@ -1960,8 +1961,8 @@ func TestStrictWriteBackAsksConsentForOpencode2ProviderListsAndDefaultAgent(t *t
 		descriptions = append(descriptions, setting.Name+" => "+setting.ConsentDescription)
 	}
 	if diff := cmp.Diff([]string{
-		"default_agent => the default agent: changes from plan to build",
-		"enabled_providers => the enabled providers: adds anthropic",
+		`default_agent => the default agent: changes from "plan" to "build"`,
+		`enabled_providers => the enabled providers: adds "anthropic"`,
 	}, descriptions); diff != "" {
 		t.Errorf("consent descriptions (-want +got):\n%s", diff)
 	}
