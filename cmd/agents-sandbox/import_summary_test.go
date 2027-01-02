@@ -146,7 +146,7 @@ func TestImportSummaryGroupsNumbersAndExplainsEverySetting(t *testing.T) {
 Take over:
     1  permissions.deny         Read(./.env), Bash(rm -rf *)              restricts the agent
     2  permissions.allow        Bash(npm test:*), Bash(git diff:*)        the agent does this without asking
-    3  env.ANTHROPIC_API_KEY    stored as a secret for api.anthropic.com
+    3  env.ANTHROPIC_API_KEY    stored as a secret for api.anthropic.com (x-api-key header only)
        harmless: 4 model, 5 theme, 6 verbose, 7 cleanupPeriodDays
 
 Leave out:
@@ -157,7 +157,7 @@ Leave out:
 
 You decide:
    10  spinnerTips              true or false, line 14                    not reviewed
-   11  fooPolicy                a table with 1 entry, line 15             not reviewed
+   11  fooPolicy                a table with 1 entry: `+"`a`"+`, line 15        not reviewed
 
 Taking over a setting that is `+"`not reviewed`"+` also saves its name to learn.safe-key-patterns for this repository.
 
@@ -453,6 +453,62 @@ func TestImportSummaryListsWhatCannotBeTakenOverWithoutANumber(t *testing.T) {
 	require.True(t, slices.Equal([]int{0}, answer.LeftOut))
 }
 
+func TestImportSummaryNamesTheFieldThatIsOutsideAndSaysWhatToDo(t *testing.T) {
+	t.Parallel()
+	ui := scripted("a")
+	offer := summaryOffer(t, "codex", "/home/u/.codex/config.toml",
+		"model = \"m\"\nmodel_provider = \"corp\"\n[model_providers.corp]\n"+
+			"base_url = \"https://llm.corp.example/v1\"\nrequest_max_retries = \"wrong\"\n")
+
+	answer := chooseImportSettings(ui, offer)
+
+	require.Contains(
+		t,
+		ui.questions[0],
+		"cannot be taken over: a value is outside what the transfer policy admits "+
+			"(at `model_providers.corp.request_max_retries`); change or remove the value on your host",
+	)
+	require.NotContains(t, ui.questions[0], "wrong")
+	require.Equal(t,
+		map[string]string{
+			"model_providers.corp": "cannot be taken over: a value is outside what the transfer policy admits " +
+				"(at `model_providers.corp.request_max_retries`); change or remove the value on your host",
+			"model_provider": "cannot stay without `model_providers.corp`",
+		},
+		reasonsByName(offer, answer))
+}
+
+func TestImportSummarySaysWhatToDoAboutAValueItsRowAlreadyNames(t *testing.T) {
+	t.Parallel()
+	ui := scripted("a")
+	offer := claudeOffer(t, `{"model":42}`)
+
+	answer := chooseImportSettings(ui, offer)
+
+	require.Contains(
+		t,
+		ui.questions[0],
+		"cannot be taken over: a value is outside what the transfer policy admits; "+
+			"change or remove the value on your host",
+	)
+	require.Contains(t, reasonsByName(offer, answer)["model"],
+		"change or remove the value on your host")
+	require.Contains(t, reasonsByName(offer, answer)["model"], "a value is outside what the transfer policy admits")
+}
+
+// A setting no saved pattern can spell shows no location: no consent could
+// name it, so the refusal carries none.
+func TestImportSummaryLeavesOutASettingNoPatternCanSpell(t *testing.T) {
+	t.Parallel()
+	offer := claudeOffer(t, `{"a b":1}`)
+
+	answer := chooseImportSettings(scripted("a"), offer)
+
+	require.Equal(t, []int{0}, answer.LeftOut)
+	require.Equal(t, "cannot be taken over: it holds settings outside the reviewed transfer policy",
+		answer.Reasons[0])
+}
+
 func TestImportSummarySaysWhatALeftOutFormatterTableLoses(t *testing.T) {
 	t.Parallel()
 	ui := scripted("a")
@@ -554,8 +610,8 @@ func TestImportSummaryNotesAProviderWhoseKeyEqualsItsName(t *testing.T) {
 	require.NotEmpty(t, ui.questions)
 	require.Contains(t, ui.questions[0], transfer.ProviderNameNote("lm-studio"))
 	require.Contains(t, ui.questions[0], "lm-studio")
-	require.Contains(t, ui.questions[0], "clear text")
-	require.Equal(t, 1, strings.Count(ui.questions[0], "clear text"), "one note line per provider")
+	require.Contains(t, ui.questions[0], "plain text")
+	require.Equal(t, 1, strings.Count(ui.questions[0], "plain text"), "one note line per provider")
 	require.Empty(t, ui.ConfirmCalls, "a provider-name key needs no collision question")
 }
 
@@ -874,6 +930,39 @@ func TestReportLeftOutSettingsShowsTheCollisionHint(t *testing.T) {
 	require.Contains(t, ui.InfoCalls, "first-run setup: "+hint)
 }
 
+func TestImportSummaryShowsAReviewedCodexMCPServerAndItsURL(t *testing.T) {
+	t.Parallel()
+	const address = "https://mcp.example.com/gw/0123456789abcdef0123456789abcdef/mcp"
+	ui := scripted("a")
+	policy, ok := transfer.PolicyFor("codex")
+	require.True(t, ok)
+	request := transfer.UnitWalkRequest{
+		Policy: policy, Direction: transfer.TransferSeed,
+		Files: []transfer.UnitFile{{
+			Path: "/home/u/.codex/config.toml",
+			Content: []byte("[mcp_servers.remote]\nurl = \"" + address +
+				"\"\nbearer_token_env_var = \"MCP_TOKEN\"\n"),
+		}},
+		Shared: transfer.TransferRequest{
+			Direction: transfer.TransferSeed, DeclaredEnvVars: map[string][]string{"MCP_TOKEN": {"mcp.example.com"}},
+		},
+	}
+	offer := firstrun.SummaryOffer{
+		Agent: "codex", HostPaths: []string{"/home/u/.codex/config.toml"}, Hidden: nil,
+		Review: func(leftOut []int, approvals []transfer.PlainTextOccurrence) transfer.ImportReview {
+			withApprovals := request
+			withApprovals.PlainTextApprovals = approvals
+			return transfer.ReviewImport(withApprovals, leftOut)
+		},
+	}
+
+	chooseImportSettings(ui, offer)
+
+	require.Contains(t, ui.questions[0], "Take over:")
+	require.Contains(t, ui.questions[0], address)
+	require.NotContains(t, ui.questions[0], "harmless:")
+}
+
 func TestImportSummaryNamesTheFileOfEachSettingOfTwoFiles(t *testing.T) {
 	t.Parallel()
 	ui := scripted("n")
@@ -1072,6 +1161,51 @@ func TestOnlyASettingWithNothingToSayShowsAsItsNameAlone(t *testing.T) {
 		"with consent": {Effect: transfer.EffectHarmless, Consent: []transfer.DeclarablePath{{}}},
 	} {
 		require.False(t, collapses(setting), name)
+	}
+}
+
+// TestImportSummaryNamesTheHeaderScopeInTheValueColumn pins the scope a
+// stored secret shows beside its host: the one header's name, authentication
+// headers when several share it, and none when no limit binds it or the line's
+// secrets scope differently.
+func TestImportSummaryNamesTheHeaderScopeInTheValueColumn(t *testing.T) {
+	t.Parallel()
+	setting := func(secrets ...transfer.HeaderSecret) firstrun.SummaryOffer {
+		return reviewedOffer(func([]int) []transfer.ImportSetting {
+			return []transfer.ImportSetting{{
+				Name: "providers.corp.headers", Effect: transfer.EffectHarmless,
+				Paths: [][]string{{"providers", "corp", "headers"}}, Secrets: secrets,
+			}}
+		})
+	}
+	for name, test := range map[string]struct {
+		secrets []transfer.HeaderSecret
+		scope   string
+		noScope bool
+	}{
+		"one header":      {[]transfer.HeaderSecret{{Host: "a.example.net", HeaderFields: []string{"x-token"}}}, "(x-token header only)", false},
+		"several headers": {[]transfer.HeaderSecret{{Host: "a.example.net", HeaderFields: []string{"authorization", "x-api-key"}}}, "(authentication headers only)", false},
+		"no header limit": {[]transfer.HeaderSecret{{Host: "a.example.net"}}, "stored as a secret for a.example.net", true},
+		"scopes that differ": {
+			[]transfer.HeaderSecret{
+				{Host: "a.example.net", HeaderFields: []string{"x-one"}},
+				{Host: "a.example.net", HeaderFields: []string{"x-two"}},
+			},
+			"stored as a secret for a.example.net", true,
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			ui := scripted("a")
+
+			chooseImportSettings(ui, setting(test.secrets...))
+
+			require.Contains(t, ui.questions[0], test.scope)
+			if test.noScope {
+				require.NotContains(t, ui.questions[0], "header only")
+				require.NotContains(t, ui.questions[0], "authentication headers")
+			}
+		})
 	}
 }
 
@@ -1292,6 +1426,32 @@ func TestFixedReasonAddsWhatFormattersLose(t *testing.T) {
 
 	require.Equal(t, "cannot be taken over: needs the secret K, which is not declared; "+
 		"your formatters do not run in the sandbox", reason)
+}
+
+func TestFixedReasonLeavesOutTheAdviceWhenItsOwnMeaningExplainsTheValue(t *testing.T) {
+	t.Parallel()
+	reason := fixedReason(transfer.ImportSetting{
+		Paths: [][]string{{"approval_policy"}},
+		Refusal: &transfer.TransferRefusal{
+			Reason:  transfer.ReasonValueOutsideDomain,
+			Meaning: "codex no longer accepts `untrusted` and does not start with it",
+		},
+	})
+
+	require.Equal(t, "cannot be taken over: codex no longer accepts `untrusted` and does not start with it", reason)
+}
+
+func TestRefusalFieldClauseNamesAFieldNoPathOfTheRowCovers(t *testing.T) {
+	t.Parallel()
+	clause := refusalFieldClause(transfer.ImportSetting{
+		Paths: [][]string{{"model_providers", "corp", "request_max_retries_other"}},
+		Refusal: &transfer.TransferRefusal{
+			Reason:   transfer.ReasonValueOutsideDomain,
+			Location: []string{"model_providers", "corp", "request_max_retries"},
+		},
+	})
+
+	require.Equal(t, " (at `model_providers.corp.request_max_retries`)", clause)
 }
 
 func TestImportSummaryAnnouncesASingleUndecidedSetting(t *testing.T) {

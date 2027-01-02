@@ -7,6 +7,7 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+	"unicode"
 
 	"github.com/inoio/agents-sandbox/internal/devtool/git"
 )
@@ -148,6 +149,7 @@ func (c *checker) checkFastPath(
 	c.refuseEarlyExitReaderPipes(ctx, runner)
 	c.checkDiffAndClassifierTokens(changesBlock, changelogBlock)
 	c.checkJobNeeds(ci)
+	c.checkMainPushExclusion(ci)
 	c.checkJobLevelIf(ci)
 	c.checkBodyStepGates(ci)
 	c.checkIntegrationGates(ci)
@@ -159,6 +161,24 @@ func (c *checker) checkChangelogJob(changelogBlock string) {
 		"GH_PR_BASE_REF",
 		"ci.yml: 'changelog' does not pass the pull request's own base (GH_PR_BASE_REF); a stacked PR would diff against the stack trunk",
 	)
+	if blockMatches(changelogBlock, stepLevelGithubShaPattern) {
+		c.report(
+			"ci.yml: 'changelog' sets a step-level GITHUB_SHA, which GitHub Actions ignores (pass PR_HEAD_SHA instead)",
+		)
+	}
+	c.hasToken(
+		changelogBlock,
+		"PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}",
+		"ci.yml: 'changelog' does not pass the pull request head as PR_HEAD_SHA; a stacked PR would diff the merge ref and pick up the trunk's changes",
+	)
+	c.hasToken(
+		changelogBlock,
+		`base=$(GITHUB_SHA="$PR_HEAD_SHA" ci/event-base.sh)`,
+		"ci.yml: 'changelog' does not forward PR_HEAD_SHA as GITHUB_SHA to ci/event-base.sh; the resolver would read the merge ref",
+	)
+	if !blockMatches(changelogBlock, changelogHeadDiffPattern) {
+		c.report("ci.yml: 'changelog' diff does not target PR_HEAD_SHA; a stacked PR would diff the merge ref")
+	}
 	c.hasToken(changelogBlock, "--changed-status /tmp/changed.txt",
 		"ci.yml: 'changelog' does not pass the pull request's changed list with statuses")
 	c.hasToken(changelogBlock, `--author "$PR_AUTHOR"`,
@@ -438,6 +458,330 @@ func topLevelOnBlock(content string) string {
 	return joinLines(output)
 }
 
+func (c *checker) assertBlockOn(fileName, content string) bool {
+	for _, line := range splitLines(content) {
+		match := topLevelOnLinePattern.FindStringSubmatch(line)
+		if match == nil {
+			continue
+		}
+		value := match[1]
+		if hash := strings.IndexByte(value, '#'); hash >= 0 {
+			value = value[:hash]
+		}
+		value = strings.Join(strings.Fields(value), "")
+		if value != "" {
+			c.reportf("%s: has a flow-style on: mapping (declare triggers as a block mapping)", fileName)
+			return false
+		}
+		return true
+	}
+	return true
+}
+
+func mappingChildKeys(block string) []string {
+	lines := splitLines(block)
+	if len(lines) == 0 {
+		return nil
+	}
+	childIndent := -1
+	var keys []string
+	for _, raw := range lines[1:] {
+		line := commentTailPattern.ReplaceAllString(raw, "")
+		if strings.TrimSpace(line) == "" {
+			continue
+		}
+		indent := leadingWhitespaceLength(line)
+		if childIndent < 0 {
+			childIndent = indent
+		}
+		if indent != childIndent {
+			continue
+		}
+		rest := line[indent:]
+		if !mappingChildKeyPattern.MatchString(rest) {
+			continue
+		}
+		if colon := strings.IndexByte(rest, ':'); colon >= 0 {
+			rest = strings.TrimRightFunc(rest[:colon], unicode.IsSpace)
+		}
+		rest = strings.TrimLeft(rest, "\"'")
+		rest = strings.TrimRight(rest, "\"'")
+		keys = append(keys, rest)
+	}
+	return keys
+}
+
+func onHasTrigger(onBlock string, triggers ...string) bool {
+	keys := mappingChildKeys(onBlock)
+	for _, trigger := range triggers {
+		if slices.Contains(keys, trigger) {
+			return true
+		}
+	}
+	return false
+}
+
+func leadingWhitespaceLength(line string) int {
+	for index, character := range line {
+		if !unicode.IsSpace(character) {
+			return index
+		}
+	}
+	return len(line)
+}
+
+func containsTrimmedBlockLine(block, wanted string) bool {
+	for _, line := range splitLines(block) {
+		if strings.TrimSpace(line) == wanted {
+			return true
+		}
+	}
+	return false
+}
+
+func jobIfExpression(block string) string {
+	var output []string
+	inIf := false
+	for _, line := range splitLines(block) {
+		if jobIfPattern.MatchString(line) {
+			inIf = true
+		} else if inIf && jobLevelKeyPattern.MatchString(line) {
+			break
+		}
+		if inIf {
+			output = append(output, commentTailPattern.ReplaceAllString(line, ""))
+		}
+	}
+	return joinLines(output)
+}
+
+var (
+	ifPrefixPattern          = regexp.MustCompile(`^if:[[:space:]]*`)
+	blockScalarMarkerPattern = regexp.MustCompile(`^[>|][-+0-9]*[[:space:]]*`)
+	expressionOpenPattern    = regexp.MustCompile(`^\$\{\{[[:space:]]*`)
+	expressionCloseCheck     = regexp.MustCompile(`\}\}[[:space:]]*$`)
+	expressionCloseTrim      = regexp.MustCompile(`[[:space:]]*\}\}$`)
+	whitespaceRunPattern     = regexp.MustCompile(`[[:space:]]+`)
+)
+
+func normalizeIfExpression(ifBlock string) string {
+	joined := ""
+	for _, line := range splitLines(ifBlock) {
+		line = strings.TrimSpace(line)
+		if joined == "" {
+			joined = line
+		} else {
+			joined += " " + line
+		}
+	}
+	joined = ifPrefixPattern.ReplaceAllString(joined, "")
+	joined = blockScalarMarkerPattern.ReplaceAllString(joined, "")
+	if strings.HasPrefix(joined, "${{") {
+		joined = expressionOpenPattern.ReplaceAllString(joined, "")
+		if expressionCloseCheck.MatchString(joined) {
+			joined = expressionCloseTrim.ReplaceAllString(joined, "")
+		}
+	}
+	joined = whitespaceRunPattern.ReplaceAllString(joined, " ")
+	return strings.TrimSpace(joined)
+}
+
+func parensWrapWhole(expression string) bool {
+	depth := 0
+	for index := range len(expression) {
+		switch expression[index] {
+		case '(':
+			depth++
+		case ')':
+			depth--
+			if depth < 0 {
+				return false
+			}
+			if depth == 0 && index < len(expression)-1 {
+				return false
+			}
+		}
+	}
+	return depth == 0
+}
+
+func ifHasClauseConjunct(expression, clause string) bool {
+	var sections []string
+	var section strings.Builder
+	depth := 0
+	var quote byte
+	for index := 0; index < len(expression); index++ {
+		character := expression[index]
+		if quote != 0 {
+			section.WriteByte(character)
+			if character == quote {
+				quote = 0
+			}
+			continue
+		}
+		switch character {
+		case '\'', '"':
+			quote = character
+			section.WriteByte(character)
+		case '(':
+			depth++
+			section.WriteByte(character)
+		case ')':
+			depth--
+			section.WriteByte(character)
+		case '|':
+			if depth == 0 && index+1 < len(expression) && expression[index+1] == '|' {
+				return false
+			}
+			section.WriteByte(character)
+		case '&':
+			if depth == 0 && index+1 < len(expression) && expression[index+1] == '&' {
+				sections = append(sections, section.String())
+				section.Reset()
+				index++
+				continue
+			}
+			section.WriteByte(character)
+		default:
+			section.WriteByte(character)
+		}
+	}
+	sections = append(sections, section.String())
+	for _, candidate := range sections {
+		candidate = strings.TrimSpace(candidate)
+		for strings.HasPrefix(candidate, "(") && strings.HasSuffix(candidate, ")") && parensWrapWhole(candidate) {
+			candidate = candidate[1 : len(candidate)-1]
+			candidate = strings.TrimSpace(candidate)
+		}
+		if candidate == clause {
+			return true
+		}
+	}
+	return false
+}
+
+func (c *checker) checkMainPushExclusion(ci workflowJobs) {
+	for _, job := range []string{"lint", "test", "race", "deadcode", "hermetic", "vulncheck"} {
+		normalized := normalizeIfExpression(jobIfExpression(ci.block(job)))
+		if !ifHasClauseConjunct(normalized, mainPushExclusion) {
+			c.reportf(
+				"ci.yml: '%s' is missing the main-push exclusion (post-merge validation is the queue's)",
+				job,
+			)
+		}
+	}
+}
+
+var (
+	topLevelOnLinePattern = regexp.MustCompile(`^on:(.*)$`)
+	codeqlMatrixLine      = `include: ${{ fromJSON(github.event_name == 'pull_request' && '[{"language":"actions","build-mode":"none"},{"language":"go","build-mode":"autobuild"}]' || '[{"language":"actions","build-mode":"none"},{"language":"go","build-mode":"autobuild"},{"language":"ruby","build-mode":"none"}]') }}`
+)
+
+func codeqlMatrixBlock(analyzeBlock string) string {
+	var output []string
+	inStrategy := false
+	inMatrix := false
+	for _, line := range splitLines(analyzeBlock) {
+		if workflowStrategyLinePattern.MatchString(line) {
+			inStrategy = true
+			continue
+		}
+		if inStrategy && jobLevelKeyPattern.MatchString(line) {
+			break
+		}
+		if inStrategy && !inMatrix && workflowMatrixLinePattern.MatchString(line) {
+			output = append(output, line)
+			inMatrix = true
+			continue
+		}
+		if inStrategy && inMatrix {
+			if leadingWhitespaceLength(line) <= 6 {
+				break
+			}
+			output = append(output, line)
+		}
+	}
+	return joinLines(output)
+}
+
+var (
+	workflowStrategyLinePattern = regexp.MustCompile(`^    strategy:[[:space:]]*$`)
+	workflowMatrixLinePattern   = regexp.MustCompile(`^      matrix:[[:space:]]*$`)
+)
+
+func (c *checker) checkTriggersAndNightly() {
+	ciContent := readText(c.path(".github/workflows/ci.yml"))
+	if c.assertBlockOn("ci.yml", ciContent) && onHasTrigger(topLevelOnBlock(ciContent), "schedule") {
+		c.report("ci.yml: declares a schedule trigger (scheduled work lives in nightly.yml)")
+	}
+
+	fuzzPath := c.path(".github/workflows/fuzz.yml")
+	if !isRegularFile(fuzzPath) {
+		c.report("fuzz.yml: missing")
+	} else {
+		fuzzContent := readText(fuzzPath)
+		if c.assertBlockOn("fuzz.yml", fuzzContent) {
+			fuzzOn := topLevelOnBlock(fuzzContent)
+			if onHasTrigger(fuzzOn, "push") {
+				c.report("fuzz.yml: has a push trigger (fuzzing is nightly and dispatch only)")
+			}
+			if !onHasTrigger(fuzzOn, "schedule") {
+				c.report("fuzz.yml: missing a schedule trigger")
+			}
+			if !onHasTrigger(fuzzOn, "workflow_dispatch") {
+				c.report("fuzz.yml: missing a workflow_dispatch trigger")
+			}
+		}
+	}
+
+	codeqlPath := c.path(".github/workflows/codeql.yml")
+	codeqlContent := readText(codeqlPath)
+	if c.assertBlockOn("codeql.yml", codeqlContent) {
+		codeqlOn := topLevelOnBlock(codeqlContent)
+		if onHasTrigger(codeqlOn, "push") {
+			c.report("codeql.yml: has a push trigger (scanning is PR, weekly schedule, and dispatch only)")
+		}
+		for _, trigger := range []string{"pull_request", "schedule", "workflow_dispatch"} {
+			if !onHasTrigger(codeqlOn, trigger) {
+				c.reportf("codeql.yml: missing a %s trigger", trigger)
+			}
+		}
+	}
+	analyze := parseWorkflowJobs(codeqlContent).block("analyze")
+	matrix := codeqlMatrixBlock(analyze)
+	for _, axis := range mappingChildKeys(matrix) {
+		if axis != "" && axis != "include" {
+			c.reportf(
+				"codeql.yml: the matrix does not keep ruby off pull_request (analyze matrix declares an extra axis '%s' beside include)",
+				axis,
+			)
+		}
+	}
+	if !containsTrimmedBlockLine(matrix, codeqlMatrixLine) {
+		c.report("codeql.yml: the matrix does not keep ruby off pull_request")
+	}
+
+	nightlyPath := c.path(".github/workflows/nightly.yml")
+	if !isRegularFile(nightlyPath) {
+		c.report("nightly.yml: missing (scheduled validations live there)")
+	} else {
+		nightlyContent := readText(nightlyPath)
+		if c.assertBlockOn("nightly.yml", nightlyContent) &&
+			!onHasTrigger(topLevelOnBlock(nightlyContent), "schedule") {
+			c.report("nightly.yml: missing a schedule trigger")
+		}
+		nightlyJobs := parseWorkflowJobs(nightlyContent)
+		for _, job := range []string{"integration-fresh", "integration-podman", "reviewed-releases", "coverage", "vulncheck"} {
+			if nightlyJobs.block(job) == "" {
+				c.reportf("nightly.yml: '%s' job is missing", job)
+			}
+		}
+		if blockMatches(nightlyContent, continueOnErrorPattern) {
+			c.report("nightly.yml: sets continue-on-error (a failed job must fail the run)")
+		}
+	}
+}
+
 func pushBranches(ciContent string) string {
 	var output []string
 	inPush := false
@@ -559,14 +903,18 @@ func (c *checker) checkNightlyMSB() {
 		return
 	}
 	content := readText(path)
-	onBlock := topLevelOnBlock(content)
-	if blockMatches(onBlock, workflowPullRequestTriggerPattern) {
-		c.report("msb.yml: declares pull_request but holds packages: write (the write token must not reach PR code)")
-	}
-	if !blockMatches(onBlock, workflowAcceptanceTriggerPattern) {
-		c.report(
-			"msb.yml: has neither a schedule nor a workflow_dispatch trigger (a host-only acceptance tier must stay off the merge path)",
-		)
+	if c.assertBlockOn("msb.yml", content) {
+		onBlock := topLevelOnBlock(content)
+		if onHasTrigger(onBlock, "pull_request") {
+			c.report(
+				"msb.yml: declares pull_request but holds packages: write (the write token must not reach PR code)",
+			)
+		}
+		if !onHasTrigger(onBlock, "schedule", "workflow_dispatch") {
+			c.report(
+				"msb.yml: has neither a schedule nor a workflow_dispatch trigger (a host-only acceptance tier must stay off the merge path)",
+			)
+		}
 	}
 	if !blockMatches(content, msbSuiteUsePattern) {
 		c.report("msb.yml: does not call the shared msb-suite.yml (the nightly and PR tiers must run identical steps)")
@@ -606,14 +954,16 @@ func (c *checker) checkPullRequestMSB() {
 		return
 	}
 	content := readText(path)
-	onBlock := topLevelOnBlock(content)
-	if !blockMatches(onBlock, workflowPullRequestTriggerPattern) {
-		c.report("msb-pr.yml: has no pull_request trigger (the advisory PR signal is gone)")
-	}
-	if !blockMatches(onBlock, workflowMergeGroupTriggerPattern) {
-		c.report(
-			"msb-pr.yml: does not declare merge_group (a required check must report on the merge queue; the suite stays skipped there)",
-		)
+	if c.assertBlockOn("msb-pr.yml", content) {
+		onBlock := topLevelOnBlock(content)
+		if !onHasTrigger(onBlock, "pull_request") {
+			c.report("msb-pr.yml: has no pull_request trigger (the advisory PR signal is gone)")
+		}
+		if !onHasTrigger(onBlock, "merge_group") {
+			c.report(
+				"msb-pr.yml: does not declare merge_group (a required check must report on the merge queue; the suite stays skipped there)",
+			)
+		}
 	}
 	c.checkMSBPRGating(content)
 	c.checkMSBPRScope(content)
@@ -687,7 +1037,8 @@ func (c *checker) checkSharedMSBSuite() {
 		return
 	}
 	content := readText(path)
-	if !blockMatches(topLevelOnBlock(content), workflowCallTriggerPattern) {
+	if c.assertBlockOn("msb-suite.yml", content) &&
+		!onHasTrigger(topLevelOnBlock(content), "workflow_call") {
 		c.report("msb-suite.yml: has no workflow_call trigger (the shared suite body must stay reusable)")
 	}
 	if blockMatches(content, workflowPermissionsPattern) {

@@ -134,7 +134,7 @@ This project defaults to **test-driven development**:
 - `make fuzz` drives the fuzz targets for a bounded `FUZZTIME` per target (`FUZZPKG` narrows it to one package,
   `FUZZTARGET` to one target). The seed corpus
   and any committed crasher run under `make test`, so a crasher is a regression test first; the `fuzz` workflow explores
-  the targets nightly and on merges that touch them, and nothing is gated on it, so a red run reports a crasher instead of
+  the targets nightly and on manual dispatch, and nothing is gated on it, so a red run reports a crasher instead of
   blocking a merge. A crasher it finds comes back as a build artifact to commit as a seed.
 - `make mutation` runs [gomutants](https://github.com/gomutants/gomutants) on demand: it mutates the code and reports the
   mutants the tests do not notice. A surviving ("LIVED") mutant is either a missing assertion or a mutation that cannot
@@ -153,11 +153,12 @@ This project defaults to **test-driven development**:
   ever gated on it.
 - The `integration`-tagged docker-build suite is excluded from `make test` (~10 minutes). It runs on every code-affecting PR
   as a **required** check, cached through a GHCR BuildKit cache (`main` writes the `buildcache` tags and re-exports only
-  changed layers; PRs restore from it), and always on `main` (when the merge changed code) and on releases. Run it locally
-  with `make test-integration`. A scheduled cold (uncached) build (`integration-fresh`) and the podman engine build run
-  off the merge path. The same suite also runs against rootless podman, kept opt-in behind the
-  `run-integration-podman` label and run on the schedule: podman advertises only the classic builder, so it neither
-  exercises the BuildKit path nor uses the cache, and it stays a tested engine without adding the build to every PR.
+  changed layers; PRs restore from it), and on releases; a code-affecting merge to `main` runs only the cache-writer job
+  rather than re-running validation. Run it locally with `make test-integration`. The nightly workflow runs the scheduled
+  cold (uncached) build (`integration-fresh`) and the podman engine build off the merge path. The same suite also runs
+  against rootless podman, kept opt-in behind the `run-integration-podman` label and run on the nightly schedule: podman
+  advertises only the classic builder, so it neither exercises the BuildKit path nor uses the cache, and it stays a tested
+  engine without adding the build to every PR.
 - The `msb`-tagged suites (`make test-msb`, `make test-msb-journeys`) start real microsandbox VMs, so they need a KVM
   host. `make compile-all` compiles them on every PR. A GitHub-hosted job
   (`.github/workflows/msb-suite.yml`, on x64 Linux only, as parallel smoke and two harness-group journeys shard jobs) runs them in two tiers:

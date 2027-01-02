@@ -11,18 +11,17 @@ These workflows run beside `ci.yml` and none of them gates a merge or a release.
 
 Code scanning runs from the committed advanced-setup workflow `.github/workflows/codeql.yml`, not GitHub's default setup. The repository's default setup must remain `not-configured`: the two cannot coexist, and an advanced analysis whose SARIF is uploaded while default setup is enabled is rejected. State is readable/set with `gh api repos/inoio/agents-sandbox/code-scanning/default-setup` (`-X PATCH … -f state=not-configured`).
 
-The scanned languages mirror what default setup covered: `actions`, `go`, and `ruby`. Each is a matrix entry with its own `build-mode` — `none` for the interpreted languages, `autobuild` for Go. Go's autobuild runs with `CGO_ENABLED=1`, matching the Makefile, because the module binds the microsandbox FFI through cgo. The query suite is the default.
+The scanned languages mirror what default setup covered: `actions`, `go`, and `ruby`. Each is a matrix entry with its own `build-mode` — `none` for the interpreted languages, `autobuild` for Go. Go's autobuild runs with `CGO_ENABLED=1`, matching the Makefile, because the module binds the microsandbox FFI through cgo. The `ruby` entry runs only on `schedule`/`workflow_dispatch`, not `pull_request`, because it scans only the Jekyll `Gemfile` and `docs/**` is ignored. The query suite is the default.
 
 | Trigger | Notes |
 |---|---|
-| `push` to `main` | filtered by `paths-ignore` |
-| `pull_request` | filtered by `paths-ignore` |
-| `schedule`, weekly (`27 4 * * 1`) | the depth/coverage run |
-| `workflow_dispatch` | a manual scan; ignores the paths filter |
+| `pull_request` | filtered by `paths-ignore`; `actions` and `go` only |
+| `schedule`, weekly (`27 4 * * 1`) | the depth/coverage run; all three languages |
+| `workflow_dispatch` | a manual scan; ignores the paths filter; all three languages |
 
-The `paths-ignore` list is the complement of `ci.yml`'s `changes` **`code`** set and matches `mutation.yml`'s: `**.md`, `docs/**`, `.operator-shared/**`, `Formula/**`, `.github/ISSUE_TEMPLATE/**`, `.agents-sandbox/**`, `.agents/**`, `.idea/**`, `opencode.jsonc`, `.coderabbit.yaml`, `.gitignore`. A change to the workflow files or any code is not ignored, so `codeql.yml` edits scan themselves. Because `docs/**` is ignored wholesale, the Jekyll Gemfile is scanned only by the weekly run. CodeQL is **not** a required branch check, so a skipped or failing scan never blocks a merge.
+The `paths-ignore` list is the complement of `ci.yml`'s `changes` **`code`** set and matches `mutation.yml`'s: `**.md`, `docs/**`, `.operator-shared/**`, `Formula/**`, `.github/ISSUE_TEMPLATE/**`, `.agents-sandbox/**`, `.agents/**`, `.idea/**`, `opencode.jsonc`, `.coderabbit.yaml`, `.gitignore`. A change to the workflow files or any code is not ignored, so `codeql.yml` edits scan themselves. Because `docs/**` is ignored wholesale, the Jekyll Gemfile is scanned only by the schedule/dispatch runs. CodeQL is **not** a required branch check, so a skipped or failing scan never blocks a merge.
 
-Invariants: default setup stays disabled while this workflow is the scanner (re-enabling it silently breaks the upload); a language dropped from the matrix is a coverage loss invisible to CI, so all three stay until deliberately retired.
+Invariants: default setup stays disabled while this workflow is the scanner (re-enabling it silently breaks the upload); a language dropped from the matrix is a coverage loss invisible to CI, so all three stay until deliberately retired; `ci/check-ci-guards.sh` pins no `push` trigger and the matrix line that omits `ruby` on `pull_request`.
 
 ## Fuzz workflow
 
@@ -30,11 +29,10 @@ Invariants: default setup stays disabled while this workflow is the scanner (re-
 
 | Trigger | Budget passed to `make fuzz` | Why |
 |---|---|---|
-| `push` to `main` touching `internal/**`, `cmd/**`, or `test/**` | `60s` | attributable to the merge that broke it |
 | `schedule`, nightly at `17 3 * * *` | `15m` | where depth comes from, accumulating into the corpus |
 | `workflow_dispatch`, `fuzztime` input | the input (default `15m`) | an explicit long run before a release |
 
-**Target discovery** is derived, not hardcoded. A `discover` job walks every `*_test.go` under `internal/`, `cmd/`, and `test/` that declares a `func Fuzz…`, emitting one entry per target — `{name, path, target}` — and the `fuzz` job builds its matrix from `fromJSON(needs.discover.outputs.targets)`. Adding a `func Fuzz...` joins the matrix with no workflow edit. The merge `paths` filter names the same three trees, so CI and the Makefile agree on what a target is by construction. `name` is the package path with `/` flattened to `-` plus the target, unique across the matrix, keying both the per-target corpus cache and the concurrency group.
+The workflow has no `push` trigger: merges do not run fuzzing. **Target discovery** is derived, not hardcoded. A `discover` job walks every `*_test.go` under `internal/`, `cmd/`, and `test/` that declares a `func Fuzz…`, emitting one entry per target — `{name, path, target}` — and the `fuzz` job builds its matrix from `fromJSON(needs.discover.outputs.targets)`. Adding a `func Fuzz...` joins the matrix with no workflow edit. `name` is the package path with `/` flattened to `-` plus the target, unique across the matrix, keying both the per-target corpus cache and the concurrency group.
 
 One matrix job per target, because `go test -fuzz` accepts exactly one target per run; the workflow passes `FUZZPKG=<path>` and `FUZZTARGET=<name>` to `make fuzz`, which runs that target alone with `-fuzz='^Name$'`. `fail-fast: false` keeps one target's failure from hiding another's. `timeout-minutes: 45` bounds a single target.
 
@@ -69,10 +67,10 @@ A backport PR the workflow opens is authored by `GITHUB_TOKEN`, so its own workf
 
 ## Scheduled failure reports
 
-`.github/workflows/scheduled-failure.yml` listens on `workflow_run` for every workflow that has a `schedule:` trigger (`ci`, `msb`, `CodeQL`, `fuzz`, `backport-audit`) and runs `ci/report-scheduled-failure.sh`. A new scheduled workflow must be added to its list; `make scheduled-failure-test` fails otherwise. GitHub triggers it only from the default branch's copy.
+`.github/workflows/scheduled-failure.yml` listens on `workflow_run` for every workflow that has a `schedule:` trigger (`msb`, `CodeQL`, `fuzz`, `backport-audit`, `nightly`) and runs `ci/report-scheduled-failure.sh`. A new scheduled workflow must be added to its list; `make scheduled-failure-test` fails otherwise. GitHub triggers it only from the default branch's copy.
 
 - **Reported**: a run on `main` with event `schedule` and conclusion `failure`, `timed_out`, or `startup_failure`. Dispatches, pushes, and cancelled runs are not.
-- **Issue**: one per workflow, titled `[Scheduled failure] <workflow>`, matched by exact title and the `github-actions` author. The first failure opens it; later ones comment with the run attempt, commit, and failed jobs.
+- **Issue**: one per failed/timed-out job, titled `[Scheduled failure] <workflow>: <job name>`, matched by exact title and the `github-actions` author. The first failure opens it; later ones comment with the run attempt, commit, and job link. A failure with no job-level entry (for example `startup_failure`, an unreadable job list, or a run with no failed/timed-out jobs) falls back to the workflow-level `[Scheduled failure] <workflow>` issue so an error never reports silently.
 - **Closing**: manual. A later green run leaves it open so an intermittent failure stays visible.
 - **Duplicates**: a per-workflow concurrency group serializes scheduled non-green runs; all other completions get their own group so they cannot displace a pending report.
 - **Permissions**: `actions: read`, `contents: read`, `issues: write` on the one job. Run values reach the script through `env`, never interpolated into `run:`.
