@@ -609,7 +609,7 @@ func removeDocumentValue(document *oneyaml.Document, keyPath []string) ([]byte, 
 	if root.Kind() != oneyaml.MappingNode {
 		return nil, errors.New("config file root is not a mapping")
 	}
-	_, valueNode, found := resolveExistingPath(root, keyPath, configKeyMatch)
+	_, _, valueNode, found := resolveExistingPath(root, keyPath, configKeyMatch)
 	if !found {
 		return nil, nil
 	}
@@ -651,7 +651,7 @@ func setDocumentValue(document *oneyaml.Document, keyPath []string, value any, m
 	if root.Kind() != oneyaml.MappingNode {
 		return nil, errors.New("config file root is not a mapping")
 	}
-	tokens, valueNode, found := resolveExistingPath(root, keyPath, mode)
+	tokens, consumed, valueNode, found := resolveExistingPath(root, keyPath, mode)
 	if found {
 		if err := ensureReplaceableValue(root, valueNode, keyPath); err != nil {
 			return nil, err
@@ -669,8 +669,8 @@ func setDocumentValue(document *oneyaml.Document, keyPath []string, value any, m
 	// segment with the rest of the path nested creates the whole chain. A dotted
 	// child the prefix does not resolve is created as a mapping of its own
 	// segments, so a later write reaches it.
-	target := slices.Concat(tokens, keyPath[len(tokens):len(tokens)+1])
-	if err := document.Set(oneyaml.Pointer(target...), nestedValue(keyPath[len(tokens)+1:], value)); err != nil {
+	target := slices.Concat(tokens, keyPath[consumed:consumed+1])
+	if err := document.Set(oneyaml.Pointer(target...), nestedValue(keyPath[consumed+1:], value)); err != nil {
 		return nil, err
 	}
 	edited := document.Bytes()
@@ -681,33 +681,74 @@ func setDocumentValue(document *oneyaml.Document, keyPath []string, value any, m
 }
 
 // resolveExistingPath walks keyPath through root and reports the key spellings of the longest
-// existing prefix, the node the full path resolves to, and whether it resolved. In
-// config-key mode each level first tries the rest of the dotted path as one literal key,
-// because viper resolves a literal `memory-autogrow.max:` exactly like the nested mapping,
-// so the edit must target the entry that is actually there. Nested-only mode walks mappings
-// segment by segment, leaving an inert literal dotted entry untouched. exactPathMatch never
-// joins a literal key, preserving Reference-path case sensitivity.
-func resolveExistingPath(root oneyaml.Node, keyPath []string, mode keyMatchMode) ([]string, oneyaml.Node, bool) {
+// existing prefix, the number of keyPath segments that prefix consumed, the node the full
+// path resolves to, and whether it resolved. In config-key mode each level tries literal
+// prefixes of the remaining dotted path from longest to shortest, as resolveSourcedSetting
+// does, because viper resolves the longest literal key first, so the edit must target the
+// entry that is actually there. Nested-only mode walks mappings segment by segment, leaving
+// an inert literal dotted entry untouched. exactPathMatch never joins a literal key,
+// preserving Reference-path case sensitivity.
+func resolveExistingPath(
+	root oneyaml.Node,
+	keyPath []string,
+	mode keyMatchMode,
+) ([]string, int, oneyaml.Node, bool) {
+	if mode == configKeyMatch {
+		return resolveConfigKeyPath(root, keyPath, 0)
+	}
 	var tokens []string
 	current := root
+	index := 0
 	caseSensitive := mode == exactPathMatch
-	for index := 0; index < len(keyPath); {
-		if mode == configKeyMatch {
-			if key, next, ok := findEntry(current, strings.Join(keyPath[index:], "."), caseSensitive); ok {
-				return append(tokens, key.Value()), next, true
-			}
-		}
+	for index < len(keyPath) {
 		key, next, ok := findEntry(current, keyPath[index], caseSensitive)
 		if !ok {
 			// gomutants:disable-next-line RETURN_ZERO reason="the caller reads the node only when found is true, so the not-found node is discarded"
-			return tokens, current, false
+			return tokens, index, current, false
 		}
 		tokens = append(tokens, key.Value())
 		current = next
 		index++
 	}
-	// gomutants:disable-next-line RETURN_ZERO reason="the caller reads tokens only on the not-found path, so the found-path tokens are discarded"
-	return tokens, current, true
+	// gomutants:disable-next-line RETURN_ZERO reason="the caller reads only the node when found is true, so the found-path tokens are discarded"
+	return tokens, index, current, true
+}
+
+// resolveConfigKeyPath resolves keyPath from index within current, trying
+// literal prefixes longest to shortest at each level and falling back to a
+// shorter prefix when a longer one cannot resolve the rest. When no full path
+// resolves it returns the deepest existing prefix walked so the caller can
+// create the missing suffix beneath it.
+func resolveConfigKeyPath(
+	current oneyaml.Node,
+	keyPath []string,
+	index int,
+) ([]string, int, oneyaml.Node, bool) {
+	remaining := len(keyPath) - index
+	var partialTokens []string
+	partialIndex := index
+	partialNode := current
+	for prefixLength := remaining; prefixLength >= 1; prefixLength-- {
+		literal := strings.Join(keyPath[index:index+prefixLength], ".")
+		key, next, ok := findEntry(current, literal, false)
+		if !ok {
+			continue
+		}
+		if prefixLength == remaining {
+			return []string{key.Value()}, index + prefixLength, next, true
+		}
+		childTokens, childIndex, childNode, childFound := resolveConfigKeyPath(
+			next, keyPath, index+prefixLength,
+		)
+		tokens := append([]string{key.Value()}, childTokens...)
+		if childFound {
+			return tokens, childIndex, childNode, true
+		}
+		if childIndex > partialIndex {
+			partialTokens, partialIndex, partialNode = tokens, childIndex, childNode
+		}
+	}
+	return partialTokens, partialIndex, partialNode, false
 }
 
 // findEntry matches config keys case-insensitively unless the caller addresses
