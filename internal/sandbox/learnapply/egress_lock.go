@@ -148,41 +148,6 @@ func numberedDestinations(evidence analyser.Evidence, allowWrite *analyser.Confi
 	return numbered, lines
 }
 
-// withoutEgressHosts copies a host list without the excluded hosts; the copy
-// keeps an emptied list non-nil, so a write it empties stays additive.
-func withoutEgressHosts(hosts, excluded []string) []string {
-	return slices.DeleteFunc(append([]string{}, hosts...), func(host string) bool {
-		return slices.Contains(excluded, host)
-	})
-}
-
-// carveEgressPlans removes the excluded hosts from the resolved allow-list
-// plans the way withEgressExceptions removed them from their finding's entry
-// list. It runs after the reviewed finding was re-planned and compared with
-// the plans the user underwrote, so the plans are the ones the carve writes
-// and only the exclusions change them.
-func carveEgressPlans(plans []plannedWrite, excluded []string) {
-	for index, plan := range plans {
-		if !addsEntries(plan.write) {
-			continue
-		}
-		setting := *plan.write.ConfigKey()
-		setting.AddEntries = withoutEgressHosts(setting.AddEntries, excluded)
-		// The planner writes no login list when nothing is kept, so an emptied
-		// login list comes out nil and the plan comparison with a re-resolved
-		// carve holds.
-		cutLogins := withoutEgressHosts(setting.LoginHosts, excluded)
-		if len(cutLogins) == 0 {
-			cutLogins = nil
-		}
-		setting.LoginHosts = cutLogins
-		if listed, isList := setting.Value.([]string); isList {
-			setting.Value = withoutEgressHosts(listed, excluded)
-		}
-		plans[index].write.Action = &setting
-	}
-}
-
 // withEgressExceptions returns the finding with the excluded hosts taken out of
 // what its allow-list write adds, for the planner to resolve again.
 func withEgressExceptions(finding analyser.Finding, excluded []string) analyser.Finding {
@@ -193,7 +158,9 @@ func withEgressExceptions(finding analyser.Finding, excluded []string) analyser.
 		}
 		carved := *write.ConfigKey()
 		// A non-nil list keeps an emptied write additive.
-		carved.AddEntries = withoutEgressHosts(carved.AddEntries, excluded)
+		carved.AddEntries = slices.DeleteFunc(append([]string{}, carved.AddEntries...), func(host string) bool {
+			return slices.Contains(excluded, host)
+		})
 		finding.Writes[index].Action = &carved
 	}
 	return finding

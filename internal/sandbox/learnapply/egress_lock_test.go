@@ -5,13 +5,10 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/google/go-cmp/cmp"
 	"github.com/stretchr/testify/require"
 
 	"github.com/inoio/agents-sandbox/internal/configpaths"
-	"github.com/inoio/agents-sandbox/internal/configpaths/configpathstest"
 	"github.com/inoio/agents-sandbox/internal/sandbox/analyser"
-	"github.com/inoio/agents-sandbox/internal/sandbox/options"
 	"github.com/inoio/agents-sandbox/internal/termio"
 	"github.com/inoio/agents-sandbox/internal/termio/termiotest"
 	"github.com/inoio/agents-sandbox/internal/viperconfig"
@@ -105,81 +102,11 @@ func TestWithEgressExceptionsCarvesTheNumberedHosts(t *testing.T) {
 // write adds, the list to write, and the login hosts lose only the excluded
 // hosts, while a write that adds nothing stays as it was and a plan's note is
 // untouched.
-func TestCarveEgressPlansCutsTheExcludedHosts(t *testing.T) {
-	allow := plannedWrite{
-		write: analyser.Write{
-			Scope: analyser.ScopePerSlugUser,
-			Action: &analyser.ConfigKeyWrite{
-				Key: analyser.EgressAllowKey,
-				Value: []string{
-					"already.example",
-					"login.example",
-					"old.example",
-					"telemetry.example",
-					"used.example",
-				},
-				LoginHosts: []string{"login.example"},
-				AddEntries: []string{"login.example", "telemetry.example", "used.example"},
-			},
-		},
-		dir: "dir", secretValue: "", note: "a kept note",
-	}
-	profile := plannedWrite{
-		write: analyser.Write{
-			Scope:  analyser.ScopePerSlugUser,
-			Action: &analyser.ConfigKeyWrite{Key: "network.profile", Value: "none"},
-		},
-		dir:         "dir",
-		secretValue: "",
-		note:        "",
-	}
-	plans := []plannedWrite{profile, allow}
-
-	carveEgressPlans(plans, []string{"telemetry.example", "login.example"})
-
-	sawProfile := plans[0].write.ConfigKey()
-	require.Equal(t, "none", sawProfile.Value, "a write that adds nothing is not carved")
-	require.Nil(t, sawProfile.AddEntries)
-	sawAllow := plans[1].write.ConfigKey()
-	require.Equal(t, []string{"used.example"}, sawAllow.AddEntries)
-	require.Equal(t, []string{"already.example", "old.example", "used.example"}, sawAllow.Value)
-	require.Nil(t, sawAllow.LoginHosts, "the planner writes no login list when nothing is kept")
-	require.Equal(t, "a kept note", plans[1].note, "the carve changes the lists, not the plan's note")
-}
-
 // TestCarveEgressPlansMatchesThePlannersReresolution pins that carving the
 // resolved plans yields exactly what re-resolving the carved finding would:
 // the write the user accepted is planned once against the state it holds now,
 // so the plan comparison that guards the write must see the carve and the
 // planner agree for every carve of the lock's entries.
-func TestCarveEgressPlansMatchesThePlannersReresolution(t *testing.T) {
-	for _, excluded := range [][]string{
-		{"login.example"},
-		{"used.example"},
-		{"telemetry.example"},
-		{"used.example", "telemetry.example", "login.example"},
-	} {
-		configpathstest.WithMockConfigPaths(t)
-		withNetworkEnvUnset(t)
-		cp := configpaths.Get()
-		writeSlugConfig(t, cp, "network:\n  egress-allow: [old.example]\n")
-		opts := ApplyOptions{Paths: cp, Slug: testSlug, Mode: options.ModeRun}
-
-		plans, _, err := planWrites(excludableLockFinding(), opts, newApplyBatch(nil))
-		require.NoError(t, err)
-		carvedPlans := append([]plannedWrite(nil), plans...)
-		carveEgressPlans(carvedPlans, excluded)
-
-		current, _, err := planWrites(withEgressExceptions(excludableLockFinding(), excluded), opts, newApplyBatch(nil))
-		require.NoError(t, err)
-
-		diff := cmp.Diff(current, carvedPlans, cmp.AllowUnexported(plannedWrite{}))
-		if diff != "" {
-			t.Errorf("carving the plans for %v differs from re-resolving the carved finding:\n%s", excluded, diff)
-		}
-	}
-}
-
 // TestNumberedDestinationsNumbersTheHostsItAdds pins that the dialog numbers
 // exactly the hosts the write adds, in the order rendered: used destinations
 // first, then the login hosts kept for the agent, one number each; the entries

@@ -319,23 +319,20 @@ func reviewedFinding(
 		return true
 	}
 	// A carve may write only over the state the reviewed plans were resolved
-	// from: it re-plans the reviewed finding first, and a plan that changed
-	// while the dialog was open refuses like an Apply does. With the plan
-	// agreed, the exceptions come off the reviewed plans, which are the current
-	// ones; the final write re-plans the carved finding before its first write.
-	current, replanRefusal, replanErr := planWrites(*finding, opts, batch)
-	if replanRefusal != nil || replanErr != nil {
-		stopped, _ := stopPlanning(*result, replanRefusal, replanErr)
+	// from, so a change made while the dialog was open refuses like an Apply does.
+	current, refused, planErr := planWrites(*finding, opts, batch)
+	if refused == nil && planErr == nil {
+		refused = planChangedRefusal(*plans, current)
+	}
+	if refused == nil && planErr == nil {
+		*finding = withEgressExceptions(*finding, excluded)
+		*plans, refused, planErr = planWrites(*finding, opts, batch)
+	}
+	if refused != nil || planErr != nil {
+		stopped, _ := stopPlanning(*result, refused, planErr)
 		*result = stopped
 		return false
 	}
-	if refusal := planChangedRefusal(*plans, current); refusal != nil {
-		stopped, _ := stopPlanning(*result, refusal, nil)
-		*result = stopped
-		return false
-	}
-	*finding = withEgressExceptions(*finding, excluded)
-	carveEgressPlans(*plans, excluded)
 	return true
 }
 
