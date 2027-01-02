@@ -413,11 +413,10 @@ func codexProfilesEndpointOrKeyRefuses(
 	switch name {
 	case keyCodexBaseURL:
 		return codexBaseURLDecision(value).Disposition != Allow
-	case keyCodexEnvKey:
+	default:
 		return value.Kind != configdecode.TransferString || !isEnvVarName(value.Scalar) ||
 			secretshape.LooksLikeSecretValue(value.Scalar)
 	}
-	return false
 }
 
 // codexProviderIsNew reports whether provider is absent from both the baseline

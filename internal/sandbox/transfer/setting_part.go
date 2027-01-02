@@ -345,9 +345,6 @@ func groupCodexModelSwitchParts(parts []settingPart, baseline EffectFingerprint)
 // codexPartChanged reports whether a part's first path differs from what the
 // baseline records.
 func codexPartChanged(part settingPart, baseline EffectFingerprint) bool {
-	if len(part.paths) == 0 || len(part.nodes) == 0 {
-		return false
-	}
 	comparison, _ := baseline.Compare(part.paths[0], part.nodes[0])
 	return comparison != NodeEqual
 }

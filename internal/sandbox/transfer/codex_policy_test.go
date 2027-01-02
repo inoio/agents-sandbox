@@ -335,6 +335,11 @@ func TestCodexProfileSwitchConsentNamesBothProfiles(t *testing.T) {
 			candidate: candidateOf(baseline, "home"),
 			current:   profileless,
 		},
+		"the launch config spells the profile as a table": {
+			baseline:  baseline,
+			candidate: candidateOf(baseline, "home"),
+			current:   strings.Replace(baseline, `profile = "work"`, "[profile]\nname = \"work\"", 1),
+		},
 		"unshowable target": {
 			baseline:  baseline,
 			candidate: candidateOf(baseline, "corp-abcdef0123456789"),
