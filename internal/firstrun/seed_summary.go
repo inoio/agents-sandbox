@@ -95,18 +95,20 @@ func (run seedRun) offerSettings(
 	}
 	patterns := slices.Concat(opts.Patterns, collected.patterns)
 	request, results, readable := run.unitRequest(policy, members, patterns, declared, nil)
+	request.Shared.Unattended = opts.ChooseSettings == nil
 	// Recorded also when nothing is asked: the lock must see the same files.
 	collected.seen = unitFingerprints(results)
 	if len(readable) != len(members) {
 		return
 	}
+	projectionScopes := run.claudeMCPProjectionScopes()
 	offer := SummaryOffer{
 		Agent:     run.agentName,
 		HostPaths: nil,
 		Review: func(leftOut []int, approvals []transfer.PlainTextOccurrence) transfer.ImportReview {
 			withApprovals := request
 			withApprovals.PlainTextApprovals = approvals
-			return transfer.ReviewImport(withApprovals, leftOut)
+			return annotateClaudeMCPScopes(transfer.ReviewImport(withApprovals, leftOut), projectionScopes)
 		},
 		Hidden:    nil,
 		Programs:  nil,
@@ -204,9 +206,13 @@ func (collected *declarations) record(offer SummaryOffer, review transfer.Import
 		}
 		if leftOutOf(review, setting) {
 			collected.leftOutNames = append(collected.leftOutNames, setting.Name)
+			reason := collected.leftOutReasons[index]
+			if reason == "" && setting.Refusal != nil {
+				reason = setting.Refusal.Explanation()
+			}
 			// Only a setting left out after the answer has none: node was declined.
 			collected.leftOutSettings = append(collected.leftOutSettings, NotImported{
-				Item: setting.Name, Reason: cmp.Or(collected.leftOutReasons[index], needsNodeReason),
+				Item: setting.Name, Reason: cmp.Or(reason, needsNodeReason),
 				File: setting.File,
 			})
 			continue
@@ -283,4 +289,51 @@ func unitFingerprints(results []seedMemberWalk) map[string][sha256.Size]byte {
 		fingerprints[result.file.hostPath] = result.digest
 	}
 	return fingerprints
+}
+
+// claudeMCPProjectionScopes reads the server scopes of the current claude-code
+// MCP projection for the summary's server lines.
+func (run seedRun) claudeMCPProjectionScopes() map[string]string {
+	if run.agentName != claudeCodeName || !run.strict || run.paths == nil || run.hostHome == "" {
+		return nil
+	}
+	statePath := claudeStateHostPath(run.hostHome, claudeConfigDirFromHost(run.lookupEnv))
+	projection := readClaudeMCPProjection(statePath, run.paths.WorkspaceRoot())
+	if len(projection.scopes) == 0 {
+		return nil
+	}
+	return projection.scopes
+}
+
+// annotateClaudeMCPScopes names each projected MCP server's scope on its
+// summary line and in the refusal shown for a left-out server.
+func annotateClaudeMCPScopes(review transfer.ImportReview, scopes map[string]string) transfer.ImportReview {
+	settings := slices.Clone(review.Settings)
+	for index := range settings {
+		setting := &settings[index]
+		if !isClaudeStatePath(setting.File) || len(setting.Paths) == 0 || len(setting.Paths[0]) < 2 ||
+			setting.Paths[0][0] != claudeMCPServersKey {
+			continue
+		}
+		scope := scopes[setting.Paths[0][1]]
+		if scope == "" {
+			continue
+		}
+		if setting.Shown == "" {
+			setting.Shown = scope + " scope"
+		} else {
+			setting.Shown += " (" + scope + " scope)"
+		}
+		if setting.Refusal != nil && !setting.Refusal.NotRead() {
+			refusal := *setting.Refusal
+			if refusal.Meaning == "" {
+				refusal.Meaning = scope + " scope"
+			} else {
+				refusal.Meaning += " (" + scope + " scope)"
+			}
+			setting.Refusal = &refusal
+		}
+	}
+	review.Settings = settings
+	return review
 }
