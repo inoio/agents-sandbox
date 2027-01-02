@@ -309,7 +309,10 @@ finding.
   agent, one number each — with the entries already allowed and the denied destinations listed apart and unnumbered,
   before the user accepts it. The dialog renders no write text: the statements the list replaces (when the policy
   takes effect, whom the per-slug scope reaches, the TLS-interception advice) are dropped, while a plan note (a
-  not-admitted login host) still follows the list, and the title is capitalized. It offers **Apply (accept all,
+  not-admitted login host) still follows the list, and the title is capitalized. A standing note follows the plan
+  notes: only these destinations will be reachable, several providers can be learned by using them in one learn
+  session, and a learn session with `--network public` learns another provider later, the flag replacing the lock's
+  profile for that run. It offers **Apply (accept all,
   default)**, **Modify (accept with exceptions, by number)** and **Skip**; typed-ahead input is discarded first,
   because the default applies. Only the entries the write adds are numbered, an entry already allowed is listed as
   such. Modify reads the numbers of the hosts to

@@ -960,7 +960,11 @@ so every clone of it shares the same settings. It proposes:
   destinations the session used and the login hosts kept for the agent — and offers **Apply (accept all, default)**,
   **Modify (accept with exceptions, by number)** and **Skip**: Modify reads the numbers of the hosts to leave out, such
   as a telemetry host, so they stay out of the written list without editing the config afterwards. The entries you
-  already allow and the denied destinations are listed apart; the review names no other explanation. A hostname entry
+  already allow and the denied destinations are listed apart. A short note under the list says only these destinations
+  will be reachable, and that several providers can be learned by using them in one learn session. To learn another
+  provider later, run a learn session with `--network public` (for example `agents-sandbox run --network public
+  --learn`): the flag replaces the lock's `profile: none` for that run, so the provider is reachable, unless your `network.egress-deny` blocks it, and the
+  proposal adds its destinations to the lock. A hostname entry
   works on plain HTTP, and on HTTPS connections the sandbox
   decrypts and re-encrypts to verify the host name, so the lock also sets the agent's `intercept-tls: on` unless it
   is already on or `disable-strict` is set. When the agent is signed in (claude-code, codex, opencode2, pi, kimi-code,

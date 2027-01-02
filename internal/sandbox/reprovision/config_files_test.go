@@ -641,6 +641,26 @@ func TestLoadConfigFilesCarriesTheEnvKeyPreApproval(t *testing.T) {
 	}
 }
 
+// TestLoadConfigFilesCarriesClaudeCodesOnboardingState pins that a claude-code
+// load names the onboarding key in its state default for the VM's state file.
+func TestLoadConfigFilesCarriesClaudeCodesOnboardingState(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	a, _ := agent.Lookup("claude-code")
+
+	hostHome, vmHome := t.TempDir(), t.TempDir()
+	ui := termiotest.NewTestMock(t)
+	cf, err := LoadConfigFilesForHost(agent.Resolve(a), "", hostHome, vmHome, &ui, false)
+	if err != nil {
+		t.Fatalf("LoadConfigFilesForHost: %v", err)
+	}
+	if len(cf.StateDefaults) != 1 || cf.StateDefaults[0].VMPath != filepath.Join(vmHome, ".claude.json") {
+		t.Fatalf("StateDefaults = %+v, want one default for the VM's .claude.json", cf.StateDefaults)
+	}
+	if got := cf.StateDefaults[0].Keys["hasCompletedOnboarding"]; got != true {
+		t.Errorf("Keys = %v, want hasCompletedOnboarding true", cf.StateDefaults[0].Keys)
+	}
+}
+
 // TestResolveConfigSubjectMaterializesMergerFacts verifies the subject derives
 // the merger's VM config path, snippet pattern and config-file family, and the
 // provisioner's rules, once from the agent, so the builders consume them
