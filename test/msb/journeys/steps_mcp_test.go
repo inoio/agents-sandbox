@@ -133,8 +133,6 @@ func TestStepResetMCPCallsRequiresAServerAndASignIn(t *testing.T) {
 	}
 }
 
-// claude-code's MCP server is declared in the project: the step writes the
-// project file and the approving settings snippet.
 func TestStepCallMCPServerHandlesMissingFactsAndSessions(t *testing.T) {
 	t.Parallel()
 	if err := StepCallMCPServer().Run(&Context{TB: t, Agent: opencode2AgentName, Harness: Harness{}}); err == nil ||
@@ -167,20 +165,19 @@ func TestMCPConnectionCheckReportsACommandItCouldNotSend(t *testing.T) {
 	}
 }
 
-func TestDeclareMCPServerWritesProjectFilesAndSnippets(t *testing.T) {
+func TestDeclareMCPServerWritesClaudeLauncherMCPFile(t *testing.T) {
 	t.Parallel()
 	c := &Context{TB: t, Agent: claudeCodeAgentName, Home: t.TempDir(), Project: t.TempDir()}
 	const url = "https://host.microsandbox.internal:1/mcp"
 	if err := declareMCPServer(c, *claudeCodeHarness.MCP, url); err != nil {
 		t.Fatal(err)
 	}
-	project, err := os.ReadFile(filepath.Join(c.Project, ".mcp.json"))
-	if err != nil || !strings.Contains(string(project), url) {
-		t.Errorf(".mcp.json = %q (%v), want the server's URL", project, err)
+	content, err := os.ReadFile(filepath.Join(c.Home, "config", "agents-sandbox", "claude", "mcp.json"))
+	if err != nil || !strings.Contains(string(content), url) {
+		t.Errorf("mcp.json = %q (%v), want the server's URL", content, err)
 	}
-	matches, _ := filepath.Glob(filepath.Join(c.Home, "*", "*", "*", claudeCodeMCPSnippet))
-	if len(matches) != 1 {
-		t.Errorf("the approving snippet %s was not seeded under the home: %v", claudeCodeMCPSnippet, matches)
+	if _, err := os.Stat(filepath.Join(c.Project, ".mcp.json")); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("project .mcp.json stat = %v, want no project declaration", err)
 	}
 }
 
@@ -354,6 +351,14 @@ func TestDeclareMCPServerReportsFailures(t *testing.T) {
 	if err := declareMCPServer(&Context{Agent: codexAgentName, Home: homeFile}, snippetsOnly, url); err == nil {
 		t.Error("a home that is a file: got no error")
 	}
+	launcherOnly := MCPFacts{LauncherFiles: claudeCodeHarness.MCP.LauncherFiles}
+	if err := declareMCPServer(&Context{Agent: "no-such-agent", Home: t.TempDir()}, launcherOnly, url); err == nil ||
+		!strings.Contains(err.Error(), "unknown agent") {
+		t.Errorf("launcher files for an unknown agent: err = %v", err)
+	}
+	if err := declareMCPServer(&Context{Agent: codexAgentName, Home: homeFile}, launcherOnly, url); err == nil {
+		t.Error("launcher files with a home that is a file: got no error")
+	}
 	if err := declareMCPServer(&Context{Agent: codexAgentName, Home: t.TempDir()}, snippetsOnly, url); err != nil {
 		t.Errorf("snippets only, no project files: %v", err)
 	}
@@ -361,7 +366,9 @@ func TestDeclareMCPServerReportsFailures(t *testing.T) {
 	if err := os.WriteFile(projectFile, nil, 0o600); err != nil {
 		t.Fatal(err)
 	}
-	projectOnly := MCPFacts{ProjectFiles: claudeCodeHarness.MCP.ProjectFiles}
+	projectOnly := MCPFacts{ProjectFiles: func(string, string) map[string]string {
+		return map[string]string{".mcp.json": "{}"}
+	}}
 	if err := declareMCPServer(
 		&Context{Agent: claudeCodeAgentName, Project: projectFile},
 		projectOnly,
@@ -377,6 +384,76 @@ func TestDeclareMCPServerReportsFailures(t *testing.T) {
 	if err := declareMCPServer(&Context{Agent: claudeCodeAgentName, Project: project}, projectOnly, url); err == nil ||
 		!strings.Contains(err.Error(), "write ") || !errors.As(err, new(*fs.PathError)) {
 		t.Errorf("a project file that is a dir: err = %v, want the wrapped write error", err)
+	}
+}
+
+func TestStepAssertClaudeMCPListShowsServerChecksTheListing(t *testing.T) {
+	t.Parallel()
+	for name, tc := range map[string]struct {
+		output, exit, wantErr string
+	}{
+		"lists the server":     {output: "journeys: https://stub/mcp (HTTP)", exit: "0"},
+		"lists another":        {output: "other: https://stub/mcp (HTTP)", exit: "0", wantErr: "did not show"},
+		"the listing fails":    {output: "journeys: https://stub/mcp (HTTP)", exit: "3", wantErr: "exited 3"},
+		"the shell never came": {exit: "no-prompt", wantErr: "dev@"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			root := t.TempDir()
+			binary := filepath.Join(root, "launcher")
+			script := "#!/bin/sh\n" +
+				"[ \"$1\" = shell ] || exit 91\n" +
+				"printf 'dev@journey $ '\n" +
+				"IFS= read -r command\n" +
+				"[ \"$command\" = " + shellQuote("claude mcp list; exit") + " ] || exit 92\n" +
+				"printf '" + tc.output + "\\n'\n" +
+				"exit " + tc.exit + "\n"
+			if tc.exit == "no-prompt" {
+				script = "#!/bin/sh\nexit 1\n"
+			}
+			if err := os.WriteFile(binary, []byte(script), 0o700); err != nil {
+				t.Fatal(err)
+			}
+			c := &Context{
+				TB: t, Root: root, Home: t.TempDir(), Project: root, Binary: binary,
+				Agent: claudeCodeAgentName, Harness: claudeCodeHarness,
+			}
+			err := StepAssertClaudeMCPListShowsServer().Run(c)
+			if tc.wantErr != "" && (err == nil || !strings.Contains(err.Error(), tc.wantErr)) {
+				t.Errorf("step error = %v, want one naming %q", err, tc.wantErr)
+			}
+			if tc.wantErr == "" && err != nil {
+				t.Errorf("step error = %v, want nil", err)
+			}
+		})
+	}
+}
+
+// TestStepAssertClaudeMCPListShowsServerRejectsIncompleteOutput pins that a
+// listing whose pty capture did not finish draining is refused instead of
+// judged on partial output.
+func TestStepAssertClaudeMCPListShowsServerRejectsIncompleteOutput(t *testing.T) {
+	t.Setenv("AGENTS_SANDBOX_MSB_TIMEOUT_FACTOR", "0.01")
+	root := t.TempDir()
+	binary := filepath.Join(root, "launcher")
+	script := "#!/bin/sh\n" +
+		"[ \"$1\" = shell ] || exit 91\n" +
+		"printf 'dev@journey $ '\n" +
+		"IFS= read -r command\n" +
+		"printf 'journeys: https://stub/mcp (HTTP)\\n'\n" +
+		"trap '' HUP\n" +
+		"(sleep 1) &\n" +
+		"exit 0\n"
+	if err := os.WriteFile(binary, []byte(script), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	c := &Context{
+		TB: t, Root: root, Home: t.TempDir(), Project: root, Binary: binary,
+		Agent: claudeCodeAgentName, Harness: claudeCodeHarness,
+	}
+	err := StepAssertClaudeMCPListShowsServer().Run(c)
+	if err == nil || !strings.Contains(err.Error(), "draining") {
+		t.Errorf("step error = %v, want the incomplete-output failure", err)
 	}
 }
 
@@ -529,14 +606,14 @@ func TestProbeHostLoopbackCallbackPortErrorsAndIPv6Handling(t *testing.T) {
 	})
 }
 
-func TestSeedAgentSnippetsSkipsAnEmptyMap(t *testing.T) {
+func TestSeedAgentConfigFilesSkipsAnEmptyMap(t *testing.T) {
 	t.Parallel()
 	c := &Context{TB: t, Agent: "nonexistent-agent", Home: t.TempDir()}
-	if err := seedAgentSnippets(c, nil); err != nil {
-		t.Fatalf("seedAgentSnippets(nil) = %v, want nil for an empty snippet set", err)
+	if err := seedAgentConfigFiles(c, nil); err != nil {
+		t.Fatalf("seedAgentConfigFiles(nil) = %v, want nil for an empty set", err)
 	}
-	if err := seedAgentSnippets(c, map[string]string{"config.yml": "x"}); err == nil ||
+	if err := seedAgentConfigFiles(c, map[string]string{"config.yml": "x"}); err == nil ||
 		!strings.Contains(err.Error(), "unknown agent") {
-		t.Fatalf("seedAgentSnippets(nonempty) = %v, want unknown-agent error", err)
+		t.Fatalf("seedAgentConfigFiles(nonempty) = %v, want unknown-agent error", err)
 	}
 }

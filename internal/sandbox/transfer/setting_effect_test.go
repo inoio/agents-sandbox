@@ -28,6 +28,7 @@ var refusingRows = map[string][]string{
 		"env.ANTHROPIC_CUSTOM_HEADERS",
 		"apiKeyHelper|awsAuthRefresh|awsCredentialExport|gcpAuthRefresh|otelHeadersHelper|" +
 			"customHeadersHelper|proxyAuthHelper",
+		"mcpServers",
 		"mcpServers.*.headersHelper",
 		"extraKnownMarketplaces|additionalMarketplaces.*.source.headersHelper",
 		"extraKnownMarketplaces|additionalMarketplaces.*.source.plugins.headersHelper",
@@ -47,6 +48,7 @@ var refusingRows = map[string][]string{
 	opencode2PolicyName: {
 		"provider.*.options.headers",
 		"provider.*.options.*",
+		"provider.*.identity",
 		"provider.*.models.*.headers",
 		"provider.*.models.*.options.*",
 		"permissions",
@@ -79,6 +81,13 @@ var refusingRows = map[string][]string{
 		"providers.*.modelOverrides.*.samplingParams|samplingParamsByThinkingLevel",
 		"providers.*.modelOverrides.*.baseUrl",
 		"providers.*.modelOverrides.*.cost.tiers",
+		"mcpServers.*.oauth.clientSecret",
+		"mcpServers.*.oauth.authServerMetadataUrl",
+		"mcpServers.*.auth.provider",
+		"mcpServers.*.command",
+		"mcpServers.*.args",
+		"mcpServers.*.cwd",
+		"mcpServers.*.env",
 	},
 }
 
@@ -285,6 +294,12 @@ func TestSettingsStateTheirEffectAndRecommendation(t *testing.T) {
 		},
 		"opencode2 formatter table": {
 			opencode2PolicyName, `{"formatter":{"x":{}}}`, []string{"formatter"}, EffectUndecided, AdviseNothing,
+		},
+		"opencode2 automations on": {
+			opencode2PolicyName, `{"automations":true}`, []string{"automations"}, EffectRunsProgram, AdviseLeaveOut,
+		},
+		"opencode2 automations off": {
+			opencode2PolicyName, `{"automations":false}`, []string{"automations"}, EffectRestricts, AdviseTakeOver,
 		},
 		"opencode2 language servers": {
 			opencode2PolicyName, `{"lsp":true}`, []string{"lsp"}, EffectHarmless, AdviseTakeOver,

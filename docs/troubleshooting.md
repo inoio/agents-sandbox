@@ -66,7 +66,10 @@ heredoc `RUN` support depends on the podman version (4.8 or newer).
 
 agents-sandbox provisions its own private microsandbox runtime under its data
 directory (`~/.local/share/agents-sandbox/msb`, or
-`$XDG_DATA_HOME/agents-sandbox/msb`) and points the SDK at it. The runtime never
+`$XDG_DATA_HOME/agents-sandbox/msb`) and points the SDK at it. When that default
+`~/.local/share/agents-sandbox/msb` path is too long for sandbox sockets and
+`XDG_DATA_HOME` is unset, it uses the short `~/.asb/msb` home instead.
+`agents-sandbox doctor` names the home in use. The runtime never
 reads or writes your own `~/.microsandbox`; the one-time upgrade migration reads
 it only to copy your old volumes (see [Upgrading to 0.6]({% link install/upgrading.md %})).
 It does not install a user-facing `msb` command, and does not require any
@@ -90,8 +93,9 @@ error: io error: catalog ancestor /home/you/.local/share permits path substituti
 ```
 
 The launcher's runtime home is `<data dir>/agents-sandbox/msb` — `~/.local/share/agents-sandbox/msb`, or
-`$XDG_DATA_HOME/agents-sandbox/msb`. A `umask` of `002` makes new directories group-writable, so `~/.local/share` can
-carry it. Remove the group and other write bits on the ancestor the error names:
+`$XDG_DATA_HOME/agents-sandbox/msb` — or the shortened `~/.asb/msb` when the default path is too long for sandbox
+sockets and `XDG_DATA_HOME` is unset. A `umask` of `002` makes new directories group-writable, so `~/.local/share` (or
+`~/.asb`) can carry it. Remove the group and other write bits on the ancestor the error names, for example:
 
 ```console
 chmod g-w,o-w ~/.local/share
@@ -103,12 +107,16 @@ point `XDG_DATA_HOME` at a directory whose ancestors are not group- or other-wri
 #### "sandbox runtime socket path is too long"
 
 The runtime binds each sandbox's Unix sockets under its data directory, and the platform limits the length of a socket
-path. The runtime home, `<data dir>/agents-sandbox/msb`, may be at most 55 bytes on Linux and 51 bytes on macOS. With
-the default `~/.local/share` that is a home directory path of at most 23 bytes on Linux and 19 bytes on macOS.
-`agents-sandbox doctor` and every command that starts a sandbox report a longer one:
+path. The runtime home may be at most 55 bytes on Linux and 51 bytes on macOS. With the default `~/.local/share`, that
+is a home directory path of at most 23 bytes on Linux and 19 bytes on macOS. When your home directory path is longer and
+`XDG_DATA_HOME` is unset, agents-sandbox automatically uses the shorter `~/.asb/msb` home, which fits a home directory
+path of at most 46 bytes on Linux and 42 bytes on macOS. `agents-sandbox doctor` reports the location it uses.
+
+If `~/.asb/msb` is too long as well, or `XDG_DATA_HOME` names a runtime home that is too long, `agents-sandbox doctor`
+and every command that starts a sandbox report:
 
 ```console
-the microsandbox runtime home /home/firstname.lastname/.local/share/agents-sandbox/msb is too long: ...
+the microsandbox runtime home /home/firstname.lastname/.asb/msb is too long: ...
 ```
 
 Set `XDG_DATA_HOME` to an absolute path of at most 36 bytes on Linux or 32 bytes on macOS, in a directory you own that
@@ -243,13 +251,12 @@ The image is local, so there is nothing to pull. A cache entry written by the pr
 To force the refresh again — for example after the automatic pass warned that one image failed — delete the marker file and run a sandbox-creating command:
 
 ```console
-data="${XDG_DATA_HOME:-}"
-case "$data" in /*) ;; *) data="$HOME/.local/share" ;; esac
-rm "$data/agents-sandbox/msb/.agents-sandbox/image-cache.version"
+# Use the runtime home that `agents-sandbox doctor` names.
+rm ~/.local/share/agents-sandbox/msb/.agents-sandbox/image-cache.version
 agents-sandbox run
 ```
 
-The marker lives in the launcher's runtime home, `$XDG_DATA_HOME/agents-sandbox/msb` when `XDG_DATA_HOME` is an absolute path and `~/.local/share/agents-sandbox/msb` otherwise. Deleting it only costs the refresh scan: the next run recreates it and re-loads only entries that still lack local-archive provenance. `agents-sandbox doctor` reports the current state as `image cache current for msb <version>` or `image cache written by msb <version>; it will refresh on the next sandbox-creating run`.
+The marker lives in the launcher's runtime home: `$XDG_DATA_HOME/agents-sandbox/msb` when `XDG_DATA_HOME` is an absolute path, `~/.asb/msb` when the default path is too long for sandbox sockets, and `~/.local/share/agents-sandbox/msb` otherwise; `agents-sandbox doctor` names the home it uses. Deleting it only costs the refresh scan: the next run recreates it and re-loads only entries that still lack local-archive provenance. `agents-sandbox doctor` reports the current state as `image cache current for msb <version>` or `image cache written by msb <version>; it will refresh on the next sandbox-creating run`.
 
 ## State file errors
 

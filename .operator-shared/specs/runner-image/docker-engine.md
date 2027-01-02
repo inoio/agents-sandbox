@@ -58,7 +58,7 @@ config/env/flag layers are folded in `NewResolver` and the changed flags over th
 explicit sources are the `docker-compose` config key, the `AGENTS_SANDBOX_DOCKER_COMPOSE` environment variable, and the
 `--docker-compose` flag on `build`, `run`, `shell`, and `build dockerfile`.
 
-**Case.** Enablement is case-sensitive (`dockerMarkerKind` matches each exact token); near-miss detection is
+**Case.** Enablement is case-sensitive (`markerKind` matches each exact token); near-miss detection is
 deliberately case-insensitive (`nearMissDockerComposeMarker`, `nearMissDockerMarker`) so a case variant is still
 surfaced and told the exact spelling. The token `dind` stays in the Docker near-miss rule, so the removed
 `# agents-sandbox:dind` marker still warns. A line containing `docker-compose` that is not the exact Compose marker is
@@ -221,7 +221,7 @@ and `build dockerfile`), config key `docker`, env `AGENTS_SANDBOX_DOCKER`, and t
 `options.Docker`, `Config.Docker`/`Config.DockerSource()` (the resolver exposes them through `Resolver.Config()`, since
 a Resolver wrapper for the same value would be reachable only from tests),
 `RenderDockerfile(a, agentVersion, projectDockerfile []byte, docker options.DockerSetting)`,
-`dockerStage`, `injectDockerBlock`, `dockerMergeBlock`, `dockerAdoptionBlock`.
+`dockerStage`, `injectMarkerBlock` (shared with the node marker), `dockerMergeBlock`, `dockerAdoptionBlock`.
 The provenance file `docker-source` already uses this token.
 
 The optional Compose plugin uses the token **`docker-compose`** everywhere: CLI flag `--docker-compose` (on the same
