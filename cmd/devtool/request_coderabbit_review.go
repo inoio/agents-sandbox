@@ -46,8 +46,8 @@ Selection prefers labelled candidates, then the highest preference score
 (lower stack depth, functional changes, semantic changes since the last review,
 larger diff since the last review; a PR with a prior review that is stacked or
 whose base changed since that review leaves the since-review components neutral,
-and a per-file comparison over 1,000,000 changed-line cells falls back to a
-neutral diff component), then the oldest head commit, then the lowest
+and a per-file comparison over 1,000,000 changed-line cells contributes zero
+changed lines for that file), then the oldest head commit, then the lowest
 PR number. Preference-only compare, timeline, and secondary-classification read
 failures degrade the affected components to neutral without blocking a request. --list prints every eligible pull request in that order, one
 would-label or would-comment line each with its score breakdown, without

@@ -119,7 +119,7 @@ each score's breakdown. A stacked PR with a prior review, or a PR whose base cha
 review, keeps the since-review semantic and diff components neutral because its review-time base
 cannot be reconstructed; compare, timeline, and secondary-classification read failures degrade the
 affected components to neutral without blocking a request, and a per-file line comparison over
-1,000,000 cells falls back to a neutral diff component. It labels every unlabelled candidate `review-ready`, comments
+1,000,000 cells contributes zero changed lines for that file. It labels every unlabelled candidate `review-ready`, comments
 `@coderabbitai review` on an already-labelled PR, and re-reads the head and landing state
 before writing; a PR that becomes queued, auto-merged, merged, or closed in between prints a nothing
 line and exits 0.
