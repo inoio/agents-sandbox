@@ -244,6 +244,14 @@ func TestParseMarkdownHeadingsAndAnchors(t *testing.T) {
 		}
 	})
 
+	t.Run("autolink heading slug", func(t *testing.T) {
+		got := parseMarkdown("## <https://example.com>\n")
+		want := map[string]struct{}{"httpsexamplecom": {}}
+		if !maps.Equal(got.Anchors, want) {
+			t.Fatalf("anchors = %v, want %v", got.Anchors, want)
+		}
+	})
+
 	t.Run("html block anchors lines and closure", func(t *testing.T) {
 		content := "<script>\n<a id=\"script-anchor\"></a>\n<a id=\"closure-anchor\"></a></script>\n\n<div>\n<a id=\"div-anchor\"></a>\n</div>\n"
 		got := parseMarkdown(content)
@@ -376,6 +384,24 @@ func TestReadLine(t *testing.T) {
 				)
 			}
 		})
+	}
+}
+
+func TestRewriteJekyllLinksPreservesCRLF(t *testing.T) {
+	content := "[ref]: {% link install.md %}\r\n"
+	got := rewriteJekyllLinks(content)
+	want := "[ref]: <{% link install.md %}>\r\n"
+	if got != want {
+		t.Fatalf("rewriteJekyllLinks() = %q, want %q", got, want)
+	}
+}
+
+func TestNodeTextAutoLink(t *testing.T) {
+	source := []byte("## <https://example.com>\n")
+	document := goldmark.DefaultParser().Parse(text.NewReader(source))
+	heading := document.FirstChild()
+	if got := nodeText(heading, source); got != "https://example.com" {
+		t.Fatalf("nodeText() = %q, want %q", got, "https://example.com")
 	}
 }
 

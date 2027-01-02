@@ -1811,7 +1811,7 @@ func TestChangedUnreviewedPartsSkipsUnreviewedSaveValues(t *testing.T) {
 	t.Parallel()
 	policy, ok := WriteBackPolicyFor("codex")
 	require.True(t, ok)
-	original := parsedEffect(t, `{"approval_policy":"never"}`)
+	original := parsedEffect(t, `{"approval_policy":"sometimes"}`)
 	baseline, err := FingerprintEffect(policy, parsedEffect(t, `{}`))
 	require.NoError(t, err)
 	//exhaustruct:ignore // only the part's path, effect, and review state matter

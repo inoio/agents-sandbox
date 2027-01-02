@@ -145,18 +145,23 @@ package by its own tests only, so a line only another package's tests execute is
 
 ## Base fetch and resolution
 
-`internal/devtool/basefetch` behind `devtool fetch-base` owns the hooks-disabled fetch and base-name
-resolution shared by `devtool coverage-patch` and `check-base-merge`; `devtool coverage-patch` calls it
-in-process rather than spawning another devtool command. `devtool fetch-base [--repo DIR] <remote> <branch>`
-resolves the repository (default CWD), verifies it is a Git repository, fetches `refs/heads/<branch>` from
-`<remote>` into `refs/remotes/<remote>/<branch>` with an empty temporary `core.hooksPath` and
-`--no-auto-maintenance`, then prints `refs/remotes/<remote>/<branch>`. Every helper Git command strips inherited
-`GIT_DIR`, `GIT_WORK_TREE`, `GIT_COMMON_DIR`, `GIT_INDEX_FILE`, `GIT_OBJECT_DIRECTORY`, and pathspec-mode
-variables while honoring repository-local config. Usage, directory, repository, and fetch errors exit 2; success
-exits 0. Base resolution treats a full 40- or 64-hex SHA or a `refs/...` name as given; otherwise, when `origin`
-exists, it normalizes an unprefixed base to `origin/<base>` unless it already names another configured remote.
-When fetching is enabled and the normalized base is under `origin/`, it resolves a symbolic remote-tracking ref
-such as `origin/HEAD` to its target branch, fetches that branch, and resolves the tip through the fully qualified
-fetched ref so a colliding tag or local branch cannot shadow it. A failed fetch or unresolved base returns the
-fetch or resolve error with the normalized base name. `test/scripts/fetch_base_test.go` drives the real CLI
-through `RunDevtool`, while package unit tests cover the runner seams and environment filtering.
+`internal/devtool/basefetch` holds the hooks-disabled fetch and base-name resolution helpers.
+`devtool fetch-base [--repo DIR] <remote> <branch>` resolves the repository (default CWD), verifies it
+is a Git repository, fetches `refs/heads/<branch>` from `<remote>` into
+`refs/remotes/<remote>/<branch>` with an empty temporary `core.hooksPath` and
+`--no-auto-maintenance`, then prints `refs/remotes/<remote>/<branch>`. Every helper Git command strips
+inherited `GIT_DIR`, `GIT_WORK_TREE`, `GIT_COMMON_DIR`, `GIT_INDEX_FILE`, `GIT_OBJECT_DIRECTORY`, and
+pathspec-mode variables while honoring repository-local config; fetch runs interactively in the
+caller's process group so Git can prompt for terminal credentials. Usage, directory, repository, and
+fetch errors exit 2; success exits 0.
+
+`basefetch.Resolve` treats a full 40- or 64-hex SHA or a `refs/...` name as given; otherwise, when
+`origin` exists, it normalizes an unprefixed base to `origin/<base>` unless it already names another
+configured remote. When fetching is enabled and the normalized base is under `origin/`, it resolves a
+symbolic remote-tracking ref such as `origin/HEAD` to its target branch, fetches that branch, and
+resolves the tip through the fully qualified fetched ref so a colliding tag or local branch cannot
+shadow it. A failed fetch or unresolved base returns the fetch or resolve error with the normalized
+base name. `devtool coverage-patch` calls `basefetch.Resolve` in-process rather than spawning another
+devtool command; `scripts/check-base-merge.sh` still normalizes, resolves symbolic remote refs, and
+resolves the tip itself in bash, calling `devtool fetch-base` only to perform the fetch. `test/scripts/fetch_base_test.go` drives the real CLI through `RunDevtool`, while
+package unit tests cover the runner seams and environment filtering.

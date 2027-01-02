@@ -40,19 +40,27 @@ func TestFetchBase(t *testing.T) {
 	t.Run("fetch suppresses automatic maintenance", func(t *testing.T) {
 		t.Parallel()
 		repo, _ := seedFetchBaseRepo(t)
+		traceFile := filepath.Join(t.TempDir(), "git-trace.log")
 
 		result := RunDevtool(
 			t,
 			repo.Dir(),
-			map[string]string{"GIT_TRACE": "1"},
+			map[string]string{"GIT_TRACE": traceFile},
 			"fetch-base",
 			"origin",
 			"main",
 		)
 
 		assertStatus(t, result, 0)
-		if strings.Contains(result.Stderr, "maintenance run") {
-			t.Errorf("fetch invoked automatic maintenance:\n%s", result.Stderr)
+		trace, err := os.ReadFile(traceFile)
+		if err != nil {
+			t.Fatalf("read git trace: %v", err)
+		}
+		if !strings.Contains(string(trace), "git fetch") {
+			t.Errorf("git trace missing fetch invocation:\n%s", trace)
+		}
+		if strings.Contains(string(trace), "maintenance run") {
+			t.Errorf("fetch invoked automatic maintenance:\n%s", trace)
 		}
 	})
 

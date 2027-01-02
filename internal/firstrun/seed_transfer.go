@@ -101,6 +101,11 @@ type declarations struct {
 	leftOutCommands    []NotImported
 	leftOutHookParts   []NotImported
 	leftOutPluginParts []NotImported
+	// walkRefusals says per summary index what the review's own pass refused
+	// and what it left unfound beside the left-out set: a setting left out on
+	// the answer's words is recomputed beside what remains, which drops its
+	// own refusal, so the record keeps the walk's reason from the pass with it.
+	walkRefusals []string
 	// seen fingerprints the unit's files as the questions read them, nil when the
 	// import stopped before the settings.
 	seen map[string][sha256.Size]byte
@@ -321,21 +326,35 @@ func (run seedRun) transferSeedUnit(
 				"If a config override replaces it, edit the config your agent actually uses.", run.targetDir)
 		return unit
 	}
-	for _, file := range walked {
-		unit.droppedState = append(unit.droppedState, droppedState(file.result)...)
-		switch {
-		case !file.copied:
-			unit.checkedOnly = append(unit.checkedOnly, file.hostPath)
-		case len(file.result.Content) != 0:
-			// A TOML file that held only state and hooks has nothing left to copy.
-			unit.installs = append(unit.installs, file)
-		}
-	}
+	run.collectInstalls(walked, &unit)
 	if len(unit.installs) > 0 {
 		// A pattern no copy installs under would authorize nothing yet.
 		unit.acceptedPatterns = decl.raw
 	}
 	return unit
+}
+
+// collectInstalls records what each walked member contributes to the unit.
+func (run seedRun) collectInstalls(walked []transferredFile, unit *transferUnit) {
+	for _, file := range walked {
+		unit.droppedState = append(unit.droppedState, droppedState(file.result)...)
+		switch {
+		case !file.copied:
+			unit.checkedOnly = append(unit.checkedOnly, file.hostPath)
+		case len(file.result.Content) != 0 && !emptyClaudeMCPProjection(run.agentName, file):
+			// A TOML file that held only state and hooks, or a claude-code
+			// projection whose servers all stayed on the host, has nothing
+			// left to copy.
+			unit.installs = append(unit.installs, file)
+		}
+	}
+}
+
+// emptyClaudeMCPProjection reports whether the member is claude-code's
+// projected state file with no server left in it after the import's choices.
+func emptyClaudeMCPProjection(agentName string, file transferredFile) bool {
+	return agentName == claudeCodeName && isClaudeStatePath(file.hostPath) &&
+		file.result.Original != nil && len(file.result.Original.Root.Members) == 0
 }
 
 // droppedState names the state a member's walk removed.
@@ -413,7 +432,7 @@ func (run seedRun) unitRequest(
 	var readable []int
 	for index, member := range members {
 		results[index].file = transferredFile{seedCandidate: member, result: emptyTransferResult(), copied: false}
-		content, ok := readback.ReadCappedFile(member.hostPath, readback.MaxHashedBytes)
+		content, ok := run.memberContent(member)
 		if !ok {
 			// gomutants:disable-next-line RETURN_ZERO reason="an unreadable member's empty result has nothing a unit check reads"
 			results[index].refusal = fmt.Sprintf(
@@ -441,7 +460,7 @@ func (run seedRun) unitRequest(
 			PrunePlugins:  transfer.PluginSelection{Fingerprint: "", Left: nil},
 			PruneCommands: transfer.CommandSelection{Fingerprint: "", Left: nil},
 			// The walk sets LeftOut for each file.
-			LeftOut: nil, PlainTextApprovals: nil, SetAsideUnreviewed: false, Baseline: nil,
+			LeftOut: nil, PlainTextApprovals: nil, SetAsideUnreviewed: false, Unattended: false, Baseline: nil,
 		},
 		Adjust: func(position int, request *transfer.TransferRequest) {
 			hostPath := members[readable[position]].hostPath
@@ -547,4 +566,14 @@ func crossMemberRefusals(
 func emptyTransferResult() transfer.TransferResult {
 	//exhaustruct:ignore // no walk ran, so every field is empty
 	return transfer.TransferResult{}
+}
+
+// memberContent reads the content the unit walk sees for member: claude-code's
+// host state file walks as its projected MCP server document, everything else
+// through the regular capped read.
+func (run seedRun) memberContent(member seedCandidate) ([]byte, bool) {
+	if run.strict && run.agentName == claudeCodeName && isClaudeStatePath(member.path) {
+		return claudeMCPProjectionForMember(member.hostPath, run.paths.WorkspaceRoot())
+	}
+	return readback.ReadCappedFile(member.hostPath, readback.MaxHashedBytes)
 }

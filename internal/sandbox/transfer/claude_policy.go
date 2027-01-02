@@ -3,6 +3,7 @@ package transfer
 // gomutants:disable-regexp ^\s*return\s(allow\(\)|CompareNone)$ RETURN_ZERO reason="allow() is the zero Decision and CompareNone the zero CompareMode, so RETURN_ZERO compiles to the identical value"
 
 import (
+	"fmt"
 	"net/url"
 	"path"
 	"regexp"
@@ -14,6 +15,8 @@ import (
 
 	"github.com/inoio/agents-sandbox/internal/agent"
 	"github.com/inoio/agents-sandbox/internal/configdecode"
+	"github.com/inoio/agents-sandbox/internal/sandbox/readback"
+	"github.com/inoio/agents-sandbox/internal/sandbox/secretshape"
 	"github.com/inoio/agents-sandbox/internal/sandbox/transfer/versions"
 )
 
@@ -60,7 +63,22 @@ const (
 	// mcpServers table out: claude-code reads its MCP servers from its state
 	// file, not from settings.json.
 	claudeMCPServersNotReadMeaning = "claude-code does not read servers from settings.json"
+	// claudeMCPProjectionUnchosenMeaning is why an import without a terminal
+	// leaves the projected state-file servers out: they can be taken over only
+	// in the import summary, which needs a terminal.
+	claudeMCPProjectionUnchosenMeaning = "needs your decision in the import summary, and without a terminal " +
+		"nothing is asked"
+	claudeMCPProjectionFile = ".claude.json"
+	claudeMCPManagedFile    = "mcp.json"
+	keyArgs                 = "args"
+	keyURL                  = "url"
 )
+
+// claudeMCPAllowedTypes are the MCP server types claude-code documents.
+var claudeMCPAllowedTypes = []string{"stdio", schemeHTTP, "streamable-http", "sse", "ws"}
+
+// claudeMCPMembers are the members of an MCP server entry the import admits.
+var claudeMCPMembers = []string{hookType, keyCommand, keyArgs, keyEnv, keyURL, keyHeaders}
 
 var (
 	// claudeSecretRun is an assignment followed by a long token, which a
@@ -116,14 +134,26 @@ func claudeCodeTransferPolicy() TransferPolicy { return claudeCodePolicy{} }
 func (claudeCodePolicy) Name() string           { return claudeCodePolicyName }
 func (claudeCodePolicy) HarnessVersion() string { return versions.Reviewed["claude-code"] }
 
-// FileSupported admits the files the profile's unit says the transfer copies.
+// FileSupported admits the files the profile's unit says the transfer copies,
+// and the projected state-file document the seed builds for an import.
 func (claudeCodePolicy) FileSupported(filePath string) bool {
-	return claudeCodeConfigUnit().Reads(path.Base(filePath))
+	return claudeCodeConfigUnit().Reads(path.Base(filePath)) || isClaudeMCPDocument(filePath)
 }
 
-// UnitMember admits every file claude-code reads from its config directory.
+// UnitMember admits every file claude-code reads from its config directory,
+// and the state file whose projected MCP servers the seed imports.
 func (claudeCodePolicy) UnitMember(filePath string) bool {
-	return claudeCodeConfigUnit().Reads(path.Base(filePath))
+	return claudeCodeConfigUnit().Reads(path.Base(filePath)) || isClaudeMCPDocument(filePath)
+}
+
+// isClaudeMCPDocument reports whether filePath names the projected claude-code
+// MCP server document, either the host state file or the launcher mcp.json.
+func isClaudeMCPDocument(filePath string) bool {
+	switch path.Base(filePath) {
+	case claudeMCPProjectionFile, claudeMCPManagedFile:
+		return true
+	}
+	return false
 }
 
 // SpellingPairs is empty: settings.json has no second spelling of a setting.
@@ -158,9 +188,20 @@ func (claudeCodePolicy) StaticSegment(keyPath []string) bool {
 }
 
 // Decides finds the first row that decides keyPath; a path no row matches is
-// unreviewed.
+// unreviewed. The projected state-file MCP document has its own decisions, so
+// the settings.json mcpServers table stays unread.
 func (claudeCodePolicy) Decides(keyPath []string, node *configdecode.TransferValue, ctx *PolicyContext) Decision {
+	if ctx != nil && isClaudeMCPDocument(ctx.Path) {
+		return claudeMCPProjectionDecision(keyPath, node, ctx)
+	}
 	return claudeCodeTable.decide(keyPath, node, ctx)
+}
+
+// sandboxReference keeps the variables a projected MCP server's env table
+// names out of the secret dependencies: they resolve from the sandbox's own
+// environment.
+func (claudeCodePolicy) sandboxReference(keyPath []string, _ string) bool {
+	return len(keyPath) >= 4 && keyPath[0] == claudeMCPServers && keyPath[2] == keyEnv
 }
 
 // claudeCodeRows is the reviewed claude-code policy: plain settings, the
@@ -366,15 +407,10 @@ var claudeDefaultModeEffects = func() map[string]settingEffect {
 	}
 }()
 
-// importOnlySettings names the permission modes that only the choice of an
-// import brings in.
-func (claudeCodePolicy) importOnlySettings(document *configdecode.TransferDocument) [][]string {
-	keyPath := []string{keyPermissions, keyDefaultMode}
-	mode := lookupMember(document, keyPath...)
-	if mode == nil || mode.Scalar != claudeAutoMode && mode.Scalar != claudeBypassMode {
-		return nil
-	}
-	return [][]string{keyPath}
+// ClaudeDefaultModeMeaning says in a few words what a default permission mode
+// does, in the wording the import summary shows.
+func ClaudeDefaultModeMeaning(mode string) string {
+	return claudeDefaultModeEffects[mode].reason
 }
 
 func rootBasePath(urlPath string) bool { return urlPath == "" }
@@ -410,10 +446,13 @@ func claudeEnvTableDecision(node *configdecode.TransferValue) Decision {
 	return Decision{Disposition: Allow, Reason: "", Binding: nil, ChildrenDecided: true}
 }
 
-// NotRead reports a refusal of an entry the harness does not read from the file,
-// which an import may leave out without asking.
+// NotRead reports a refusal of an entry an import may leave out without asking:
+// one the harness does not read from the file, one only the import summary's
+// choice can take over when no terminal can ask, and codex's workspace-write
+// sandbox value, which the seed leaves out wherever the import asks or not.
 func (r TransferRefusal) NotRead() bool {
-	return r.Meaning == claudeMCPServersNotReadMeaning
+	return r.Meaning == claudeMCPServersNotReadMeaning || r.Meaning == claudeMCPProjectionUnchosenMeaning ||
+		r.Meaning == codexSandboxLeftOutMeaning
 }
 
 // claudeMCPServersNotRead decides the mcpServers table itself. The seed
@@ -428,6 +467,370 @@ func claudeMCPServersNotRead(_ []string, _ *configdecode.TransferValue, ctx *Pol
 	decision := refuse(ReasonValueOutsideDomain)
 	decision.Meaning = claudeMCPServersNotReadMeaning
 	return decision
+}
+
+// claudeMCPProjectionDecision decides the projected state-file document:
+// only an mcpServers table whose members are admitted MCP server entries.
+func claudeMCPProjectionDecision(
+	keyPath []string, node *configdecode.TransferValue, ctx *PolicyContext,
+) Decision {
+	if len(keyPath) == 0 {
+		return allow()
+	}
+	if keyPath[0] != claudeMCPServers {
+		return refuse(ReasonUnsupportedPath)
+	}
+	switch len(keyPath) {
+	case 1:
+		if node.Kind != configdecode.TransferObject {
+			return refuse(ReasonValueOutsideDomain)
+		}
+		decision := allow()
+		decision.ChildrenDecided = true
+		return decision
+	case 2:
+		if ctx.Unattended {
+			return claudeMCPRefuse(ReasonValueOutsideDomain, claudeMCPProjectionUnchosenMeaning)
+		}
+		return claudeMCPServerEntryDecision(node)
+	default:
+		return claudeMCPServerMemberDecision(keyPath, node, ctx)
+	}
+}
+
+// claudeMCPServerEntryDecision decides one projected MCP server's entry: only
+// the admitted members, as a table with a command or a url.
+func claudeMCPServerEntryDecision(node *configdecode.TransferValue) Decision {
+	if node.Kind != configdecode.TransferObject {
+		return claudeMCPRefuse(ReasonValueOutsideDomain, "is not a server table")
+	}
+	for _, member := range node.Members {
+		if slices.Contains(claudeMCPMembers, member.Key) {
+			continue
+		}
+		meaning := "has a member agents-sandbox does not import"
+		if PrintableName(member.Key) {
+			meaning = fmt.Sprintf("has a member agents-sandbox does not import: `%s`", member.Key)
+		}
+		return claudeMCPRefuse(ReasonValueOutsideDomain, meaning)
+	}
+	if lookupChild(node, keyCommand) == nil && lookupChild(node, keyURL) == nil {
+		return claudeMCPRefuse(ReasonValueOutsideDomain, "has neither a `command` nor a `url`")
+	}
+	decision := allow()
+	decision.ChildrenDecided = true
+	return decision
+}
+
+// claudeMCPServerMemberDecision decides one member of a projected MCP server.
+func claudeMCPServerMemberDecision(
+	keyPath []string, node *configdecode.TransferValue, ctx *PolicyContext,
+) Decision {
+	switch keyPath[2] {
+	case hookType:
+		return claudeMCPTypeDecision(node)
+	case keyCommand:
+		return claudeMCPCommandDecision(node)
+	case keyArgs:
+		return claudeMCPArgsDecision(keyPath, node, ctx)
+	case keyEnv:
+		return claudeMCPEnvDecision(keyPath, node)
+	case keyHeaders:
+		return claudeMCPHeadersDecision(keyPath, node, ctx)
+	case keyURL:
+		return claudeMCPURLDecision(node)
+	default:
+		return refuse(ReasonUnsupportedPath)
+	}
+}
+
+func claudeMCPTypeDecision(node *configdecode.TransferValue) Decision {
+	if !slices.Contains(claudeMCPAllowedTypes, node.Scalar) {
+		return claudeMCPRefuse(ReasonValueOutsideDomain, "has a type agents-sandbox does not import")
+	}
+	return claudeMCPAllow()
+}
+
+func claudeMCPCommandDecision(node *configdecode.TransferValue) Decision {
+	if node.Kind != configdecode.TransferString || node.Scalar == "" {
+		return refuse(ReasonValueOutsideDomain)
+	}
+	if meaning, isReference := claudeMCPReferenceMeaning(keyCommand, node.Scalar); isReference {
+		return claudeMCPRefuse(ReasonUnauthorizedReference, meaning)
+	}
+	if claudeMCPTextCredential(node.Scalar) {
+		return claudeMCPCredentialRefusal(keyCommand)
+	}
+	return claudeMCPAllow()
+}
+
+func claudeMCPURLDecision(node *configdecode.TransferValue) Decision {
+	if node.Kind != configdecode.TransferString {
+		return refuse(ReasonValueOutsideDomain)
+	}
+	if meaning, isReference := claudeMCPReferenceMeaning(keyURL, node.Scalar); isReference {
+		return claudeMCPRefuse(ReasonUnauthorizedReference, meaning)
+	}
+	if strings.Contains(node.Scalar, "$") {
+		return claudeMCPRefuse(ReasonUnauthorizedReference,
+			"uses `$` expansion in `url`, which is not imported")
+	}
+	if claudeMCPTextCredential(node.Scalar) {
+		return claudeMCPCredentialRefusal(keyURL)
+	}
+	if _, ok := remoteMCPHost(node); !ok {
+		return claudeMCPRefuse(ReasonValueOutsideDomain,
+			"has a `url` that is not an https URL with a literal DNS host and no userinfo, query or fragment")
+	}
+	return claudeMCPAllow()
+}
+
+// claudeMCPArgsDecision decides a projected server's args list and each of its
+// string elements.
+func claudeMCPArgsDecision(
+	keyPath []string, node *configdecode.TransferValue, ctx *PolicyContext,
+) Decision {
+	if node.Kind == configdecode.TransferString {
+		if lookupMember(ctx.Document, keyPath...) == node {
+			return refuse(ReasonValueOutsideDomain)
+		}
+		return claudeMCPArgDecision(node.Scalar)
+	}
+	if node.Kind != configdecode.TransferArray {
+		return refuse(ReasonValueOutsideDomain)
+	}
+	var arguments []any
+	for _, element := range node.Elements {
+		if element.Kind != configdecode.TransferString {
+			return refuse(ReasonValueOutsideDomain)
+		}
+		if decision := claudeMCPArgDecision(element.Scalar); decision.Disposition != Allow {
+			return decision
+		}
+		arguments = append(arguments, element.Scalar)
+	}
+	if secretshape.ArgumentsLeakValue(arguments) {
+		return claudeMCPCredentialRefusal(keyArgs)
+	}
+	return claudeMCPAllow()
+}
+
+func claudeMCPArgDecision(value string) Decision {
+	if meaning, isReference := claudeMCPReferenceMeaning(keyArgs, value); isReference {
+		return claudeMCPRefuse(ReasonUnauthorizedReference, meaning)
+	}
+	if claudeMCPTextCredential(value) {
+		return claudeMCPCredentialRefusal(keyArgs)
+	}
+	return claudeMCPAllow()
+}
+
+// claudeMCPEnvDecision decides a projected server's env table and each entry:
+// a ${NAME} reference stays when its literal remainder holds no credential,
+// resolving from the sandbox environment; a literal credential or another
+// reference leaves the server out.
+func claudeMCPEnvDecision(keyPath []string, node *configdecode.TransferValue) Decision {
+	if len(keyPath) == 3 {
+		if node.Kind != configdecode.TransferObject {
+			return refuse(ReasonValueOutsideDomain)
+		}
+		for _, member := range node.Members {
+			if member.Value.Kind != configdecode.TransferString {
+				return refuse(ReasonValueOutsideDomain)
+			}
+		}
+		return claudeMCPAllow()
+	}
+	if len(keyPath) != 4 || node.Kind != configdecode.TransferString {
+		return refuse(ReasonValueOutsideDomain)
+	}
+	value := node.Scalar
+	if holdsReference(value) {
+		if !claudeMCPDollarReferencesOnly(value) {
+			meaning, _ := claudeMCPReferenceMeaning(keyEnv, value)
+			return claudeMCPRefuse(ReasonUnauthorizedReference, meaning)
+		}
+		if claudeMCPLiteralRemainderLeaks(keyPath[3], value) {
+			return claudeMCPCredentialRefusal(keyEnv)
+		}
+		return claudeMCPAllow()
+	}
+	if secretshape.TableLeaksValue(keyEnv, map[string]any{keyPath[3]: value}) {
+		return claudeMCPCredentialRefusal(keyEnv)
+	}
+	return claudeMCPAllow()
+}
+
+// claudeMCPLiteralRemainderLeaks reports whether the literal text outside the
+// value's ${NAME} references leaks a credential under key, judging every piece
+// and the joined remainder by the env-table rule. A value holding only
+// references leaves no literal text. claudeMCPDollarReferencesOnly has already
+// admitted the references.
+func claudeMCPLiteralRemainderLeaks(key, value string) bool {
+	leaks := func(literal string) bool {
+		return secretshape.TableLeaksValue(keyEnv, map[string]any{key: literal})
+	}
+	var joined strings.Builder
+	rest := value
+	for {
+		before, after, found := strings.Cut(rest, referenceOpenDollar)
+		if !found {
+			joined.WriteString(rest)
+			return leaks(rest) || leaks(joined.String())
+		}
+		joined.WriteString(before)
+		if leaks(before) {
+			return true
+		}
+		_, tail, _ := strings.Cut(after, "}")
+		rest = tail
+	}
+}
+
+// claudeMCPDollarReferencesOnly reports whether value holds only closed
+// ${NAME} references with plain variable names: those resolve from the sandbox
+// environment. A default operand, another reference form, or an unterminated
+// opening is not admitted.
+func claudeMCPDollarReferencesOnly(value string) bool {
+	for _, opening := range []string{referenceOpenEnv, referenceOpenFile, referenceOpenIdentity} {
+		if strings.Contains(value, opening) {
+			return false
+		}
+	}
+	rest := value
+	for {
+		_, after, found := strings.Cut(rest, referenceOpenDollar)
+		if !found {
+			return true
+		}
+		name, tail, closed := strings.Cut(after, "}")
+		if !closed || !isEnvVarName(name) {
+			return false
+		}
+		rest = tail
+	}
+}
+
+// claudeMCPHeadersDecision decides a projected server's headers table and each
+// entry. A reviewed plain header travels as written unless it holds a
+// credential or reference; any other header holds a credential, which is a
+// secret of the server's host and of that header.
+func claudeMCPHeadersDecision(
+	keyPath []string, node *configdecode.TransferValue, ctx *PolicyContext,
+) Decision {
+	if len(keyPath) == 3 {
+		if node.Kind != configdecode.TransferObject {
+			return refuse(ReasonValueOutsideDomain)
+		}
+		for _, member := range node.Members {
+			if member.Value.Kind != configdecode.TransferString {
+				return refuse(ReasonValueOutsideDomain)
+			}
+		}
+		return claudeMCPAllow()
+	}
+	if len(keyPath) != 4 || node.Kind != configdecode.TransferString {
+		return refuse(ReasonValueOutsideDomain)
+	}
+	header := keyPath[3]
+	if !httpHeaderName.MatchString(header) || slices.Contains(mcpNeverCopiedHeaders, strings.ToLower(header)) {
+		return claudeMCPRefuse(ReasonMCPHeaderUnsupported, "has a header agents-sandbox does not import")
+	}
+	if !readback.IsPlainPiHeaderName(header) {
+		return claudeMCPHeaderSecretDecision(keyPath, node, ctx)
+	}
+	value := node.Scalar
+	if claudeMCPTextCredential(value) || holdsReference(value) {
+		return claudeMCPCredentialHeaderRefusal()
+	}
+	return claudeMCPAllow()
+}
+
+// claudeMCPHeaderSecretDecision applies the MCP header token rules: a literal
+// token is stored as a secret and a whole ${NAME} needs a declaration or the
+// secret offer. claude-code expands ${NAME} from its environment, so any
+// declared placeholder works.
+func claudeMCPHeaderSecretDecision(
+	keyPath []string, node *configdecode.TransferValue, ctx *PolicyContext,
+) Decision {
+	if !claudeMCPDollarReferencesOnly(node.Scalar) {
+		meaning, _ := claudeMCPReferenceMeaning(keyHeaders, node.Scalar)
+		return claudeMCPRefuse(ReasonUnauthorizedReference, meaning)
+	}
+	server, header := keyPath[:2], keyPath[3]
+	address := append(slices.Clone(server), keyURL)
+	host, reachable := remoteMCPHost(lookupMember(ctx.Document, address...))
+	prefix, token := mcpSplitScheme(node.Scalar)
+	_, envVar, isReference := authorizableReference(token)
+	if !reachable || token == "" || strings.ContainsFunc(token, unicode.IsSpace) ||
+		!isReference && holdsReference(token) {
+		return claudeMCPRefuse(ReasonMCPHeaderUnsupported,
+			"has a header that needs an https `url` with a literal DNS host and one token or `${NAME}`, "+
+				"optionally after `Bearer`, `Basic` or `Token`")
+	}
+	binding := CredentialBinding{
+		Provider: "mcp-" + server[1], EnvVar: "", Hosts: []string{host}, Host: host,
+		Prefix: prefix, HeaderField: strings.ToLower(header), Form: ReferenceEnv,
+	}
+	neverSubstituted := uninterceptedPortEndpoint(ctx.Document, address...)
+	if isReference {
+		binding.EnvVar = envVar
+		_, declared := scopesFor(ctx.DeclaredEnvVars, ctx.HeaderScopes, envVar, binding.HeaderFields())
+		if !declared && neverSubstituted {
+			return refuse(ReasonCredentialEndpointPort)
+		}
+		return declaredReference(ctx, binding)
+	}
+	if neverSubstituted {
+		return refuse(ReasonCredentialEndpointPort)
+	}
+	binding.EnvVar = mcpHeaderEnvVar(server[1], header)
+	return Decision{Disposition: StaticCredential, Reason: "", Binding: &binding}
+}
+
+func claudeMCPCredentialHeaderRefusal() Decision {
+	return claudeMCPRefuse(ReasonExcludedPath,
+		"holds a header credential, which needs a secret; declare it in `env.secret.yaml` and "+
+			"reference it as `${NAME}`")
+}
+
+func claudeMCPAllow() Decision {
+	decision := allow()
+	decision.ChildrenDecided = true
+	return decision
+}
+
+func claudeMCPRefuse(reason TransferReason, meaning string) Decision {
+	decision := refuse(reason)
+	decision.Meaning = meaning
+	return decision
+}
+
+func claudeMCPCredentialRefusal(location string) Decision {
+	return claudeMCPRefuse(ReasonExcludedPath, fmt.Sprintf(
+		"holds a literal credential in `%s`, which has no host to scope it to; declare it in "+
+			"`env.secret.yaml` and reference it as `${NAME}`", location))
+}
+
+func claudeMCPTextCredential(value string) bool {
+	return secretshape.LooksLikeSecretValue(value) || secretshape.AssignmentLeaksValue(value)
+}
+
+// claudeMCPReferenceMeaning names the reference an unsupported value holds.
+func claudeMCPReferenceMeaning(location, value string) (string, bool) {
+	switch {
+	case strings.Contains(value, ":-"):
+		return fmt.Sprintf("uses `${VAR:-default}` in `%s`, which is not imported", location), true
+	case strings.Contains(value, referenceOpenEnv):
+		return fmt.Sprintf("uses `{env:NAME}` in `%s`, which is not imported", location), true
+	case strings.Contains(value, referenceOpenFile):
+		return fmt.Sprintf("uses `{file:...}` in `%s`, which is not imported", location), true
+	case strings.Contains(value, referenceOpenIdentity):
+		return fmt.Sprintf("uses `{identity:...}` in `%s`, which is not imported", location), true
+	case holdsReference(value):
+		return fmt.Sprintf("uses `${NAME}` in `%s`, which is not imported", location), true
+	}
+	return "", false
 }
 
 // claudePermissionRuleDecision admits the rule lists and their printable rule

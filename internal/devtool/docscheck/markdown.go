@@ -34,7 +34,7 @@ var (
 		`\]\((\s*)(\{% link [^}]*\}[^)\s]*)(\s+(?:"[^"]*"|'[^']*'|\([^)]*\)))?(\s*)\)`,
 	)
 	jekyllReferencePattern = regexp.MustCompile(
-		`(?m)(^[ \t]{0,3}\[[^\]]+\]:[ \t]*)(\{% link [^}]*\}[^\s]*)([ \t]+(?:"[^"]*"|'[^']*'|\([^)]*\)))?[ \t]*$`,
+		`(?m)(^[ \t]{0,3}\[[^\]]+\]:[ \t]*)(\{% link [^}]*\}[^\s]*)([ \t]+(?:"[^"]*"|'[^']*'|\([^)]*\)))?[ \t]*(\r?)$`,
 	)
 	declaredHeadingIDPattern = regexp.MustCompile(`\{[ \t]*#([^}]*)\}[ \t]*$`)
 	htmlAnchorPattern        = regexp.MustCompile(`<[a-zA-Z][^>]*[ \t]id="([^"]+)"`)
@@ -247,6 +247,9 @@ func readLine(content string, offset int) (string, int) {
 }
 
 func nodeText(node ast.Node, source []byte) string {
+	if link, ok := node.(*ast.AutoLink); ok {
+		return string(link.Label(source))
+	}
 	var builder strings.Builder
 	for child := node.FirstChild(); child != nil; child = child.NextSibling() {
 		if text, ok := child.(*ast.Text); ok {
@@ -263,5 +266,5 @@ func nodeText(node ast.Node, source []byte) string {
 
 func rewriteJekyllLinks(content string) string {
 	content = jekyllLinkPattern.ReplaceAllString(content, "]($1<$2>$3$4)")
-	return jekyllReferencePattern.ReplaceAllString(content, "$1<$2>$3")
+	return jekyllReferencePattern.ReplaceAllString(content, "$1<$2>$3$4")
 }

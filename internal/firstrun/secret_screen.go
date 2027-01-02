@@ -11,7 +11,9 @@ import (
 	"strings"
 
 	"github.com/inoio/agents-sandbox/internal/agent"
+	"github.com/inoio/agents-sandbox/internal/configdecode"
 	"github.com/inoio/agents-sandbox/internal/sandbox/readback"
+	"github.com/inoio/agents-sandbox/internal/sandbox/secretshape"
 	"github.com/inoio/agents-sandbox/internal/sandbox/transfer"
 )
 
@@ -102,7 +104,34 @@ func (run seedRun) secretScreenOf(hostHome string, policy transfer.TransferPolic
 		named = append(named, transfer.NamedCredentials(path, content)...)
 	}
 	// Last, so that a value with a variable is reported by it.
-	return screen.withUnnamed(named), unreadable
+	screen = screen.withUnnamed(named)
+	if run.strict && run.agentName == claudeCodeName {
+		screen = run.screenClaudeMCPProjection(screen, hostHome)
+	}
+	return screen, unreadable
+}
+
+// screenClaudeMCPProjection adds the literal credentials the projected
+// claude-code MCP servers hold, also those of servers the import leaves out,
+// to the screen: only the projected servers are read, never the rest of the
+// state file.
+func (run seedRun) screenClaudeMCPProjection(screen secretScreen, hostHome string) secretScreen {
+	if run.paths == nil || hostHome == "" {
+		return screen
+	}
+	statePath := claudeStateHostPath(hostHome, claudeConfigDirFromHost(run.lookupEnv))
+	projection := readClaudeMCPProjection(statePath, run.paths.WorkspaceRoot())
+	const screenPath = claudeMCPFile
+	for _, variable := range transfer.ReferencedVariables(screenPath, projection.content) {
+		if value := run.hostVariable(variable); !namesDirectory(value) {
+			screen = screen.with(variable, value)
+		}
+	}
+	screen = screen.withUnnamed(transfer.NamedCredentials(screenPath, projection.content))
+	if settings, err := configdecode.Decode(configdecode.FormatJSON, projection.content); err == nil {
+		screen = screen.withUnnamed(secretshape.SearchedValues(settings))
+	}
+	return screen
 }
 
 // screenPaths are the config files the screen reads: the unit's files, and

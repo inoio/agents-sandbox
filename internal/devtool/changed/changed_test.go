@@ -291,8 +291,25 @@ func TestFiles(t *testing.T) {
 }
 
 func TestMapTargets(t *testing.T) {
-	all := []string{"validate-fmt", "lint", "lint-changed", "test", "compile-all", "fallback-only"}
-	goTargets := []string{"compile-changed", "lint-changed", "test-changed", "validate-fmt"}
+	all := []string{
+		"validate-fmt",
+		"validate-fmt-changed",
+		"lint",
+		"lint-changed",
+		"test",
+		"compile-all",
+		"fallback-only",
+	}
+	goTargets := []string{"compile-changed", "lint-changed", "test-changed", "validate-fmt-changed"}
+	devtoolTargets := []string{
+		"compile-changed",
+		"coverage-patch-test",
+		"devtool-harness-test",
+		"docs-linkcheck",
+		"lint-changed",
+		"test-changed",
+		"validate-fmt-changed",
+	}
 	moduleTargets := []string{"compile-all", "lint", "test", "validate-fmt"}
 	fullImageTargets := []string{
 		"compile-all",
@@ -311,7 +328,13 @@ func TestMapTargets(t *testing.T) {
 		{
 			name:  "go file under internal",
 			files: []string{"internal/foo/foo.go"},
-			want:  []string{"compile-changed", "docs-linkcheck", "lint-changed", "test-changed", "validate-fmt"},
+			want: []string{
+				"compile-changed",
+				"docs-linkcheck",
+				"lint-changed",
+				"test-changed",
+				"validate-fmt-changed",
+			},
 		},
 		{
 			name:  "go file outside cmd and internal",
@@ -321,7 +344,13 @@ func TestMapTargets(t *testing.T) {
 		{
 			name:  "cmd go file unions docs",
 			files: []string{"cmd/app/main.go"},
-			want:  []string{"compile-changed", "docs-linkcheck", "lint-changed", "test-changed", "validate-fmt"},
+			want: []string{
+				"compile-changed",
+				"docs-linkcheck",
+				"lint-changed",
+				"test-changed",
+				"validate-fmt-changed",
+			},
 		},
 		{
 			name:  "module input drops scoped lint",
@@ -380,7 +409,7 @@ func TestMapTargets(t *testing.T) {
 				"docs-linkcheck",
 				"lint-changed",
 				"test-changed",
-				"validate-fmt",
+				"validate-fmt-changed",
 			},
 		},
 		{
@@ -392,7 +421,7 @@ func TestMapTargets(t *testing.T) {
 				"docs-linkcheck",
 				"lint-changed",
 				"test-changed",
-				"validate-fmt",
+				"validate-fmt-changed",
 			},
 		},
 		{
@@ -404,7 +433,7 @@ func TestMapTargets(t *testing.T) {
 				"fetch-base-test",
 				"lint-changed",
 				"test-changed",
-				"validate-fmt",
+				"validate-fmt-changed",
 			},
 		},
 		{
@@ -423,108 +452,24 @@ func TestMapTargets(t *testing.T) {
 			want:  []string{"shell-portability", "shellcheck"},
 		},
 		{
-			name:  "devtool CLI selects changed harness tests",
+			name:  "devtool CLI selects aggregate harness test",
 			files: []string{"cmd/devtool/main.go"},
-			want: []string{
-				"backport-audit-test",
-				"changed-files-test",
-				"changed-packages-test",
-				"changed-targets-test",
-				"compile-changed",
-				"coverage-patch-test",
-				"docs-linkcheck",
-				"docs-linkcheck-test",
-				"enqueue-pr-test",
-				"fetch-base-test",
-				"lint-changed",
-				"open-backport-pr-test",
-				"pr-review-gate-test",
-				"pr-review-state-test",
-				"request-coderabbit-test",
-				"test-changed",
-				"validate-fmt",
-				"wait-for-checks-test",
-				"wait-for-greptile-test",
-				"wait-for-review-test",
-			},
+			want:  devtoolTargets,
 		},
 		{
-			name:  "devtool docs-examples command selects docs targets and devtool tests",
+			name:  "devtool docs-examples command selects aggregate harness test",
 			files: []string{"cmd/devtool/docs_examples.go"},
-			want: []string{
-				"backport-audit-test",
-				"changed-files-test",
-				"changed-packages-test",
-				"changed-targets-test",
-				"compile-changed",
-				"coverage-patch-test",
-				"docs-linkcheck",
-				"docs-linkcheck-test",
-				"enqueue-pr-test",
-				"fetch-base-test",
-				"lint-changed",
-				"open-backport-pr-test",
-				"pr-review-gate-test",
-				"pr-review-state-test",
-				"request-coderabbit-test",
-				"test-changed",
-				"validate-fmt",
-				"wait-for-checks-test",
-				"wait-for-greptile-test",
-				"wait-for-review-test",
-			},
+			want:  devtoolTargets,
 		},
 		{
-			name:  "devtool changed package selects changed harness tests",
+			name:  "devtool changed package selects aggregate harness test",
 			files: []string{"internal/devtool/changed/changed.go"},
-			want: []string{
-				"backport-audit-test",
-				"changed-files-test",
-				"changed-packages-test",
-				"changed-targets-test",
-				"compile-changed",
-				"coverage-patch-test",
-				"docs-linkcheck",
-				"docs-linkcheck-test",
-				"enqueue-pr-test",
-				"fetch-base-test",
-				"lint-changed",
-				"open-backport-pr-test",
-				"pr-review-gate-test",
-				"pr-review-state-test",
-				"request-coderabbit-test",
-				"test-changed",
-				"validate-fmt",
-				"wait-for-checks-test",
-				"wait-for-greptile-test",
-				"wait-for-review-test",
-			},
+			want:  devtoolTargets,
 		},
 		{
-			name:  "devtool pr-review source selects pr-review-state-test",
+			name:  "devtool pr-review source selects aggregate harness test",
 			files: []string{"internal/devtool/prreview/state.go"},
-			want: []string{
-				"backport-audit-test",
-				"changed-files-test",
-				"changed-packages-test",
-				"changed-targets-test",
-				"compile-changed",
-				"coverage-patch-test",
-				"docs-linkcheck",
-				"docs-linkcheck-test",
-				"enqueue-pr-test",
-				"fetch-base-test",
-				"lint-changed",
-				"open-backport-pr-test",
-				"pr-review-gate-test",
-				"pr-review-state-test",
-				"request-coderabbit-test",
-				"test-changed",
-				"validate-fmt",
-				"wait-for-checks-test",
-				"wait-for-greptile-test",
-				"wait-for-review-test",
-			},
+			want:  devtoolTargets,
 		},
 		{
 			name:  "journeys source selects journeys-summary-test",
@@ -535,7 +480,7 @@ func TestMapTargets(t *testing.T) {
 				"journeys-summary-test",
 				"lint-changed",
 				"test-changed",
-				"validate-fmt",
+				"validate-fmt-changed",
 			},
 		},
 		{
@@ -547,7 +492,7 @@ func TestMapTargets(t *testing.T) {
 				"journeys-summary-test",
 				"lint-changed",
 				"test-changed",
-				"validate-fmt",
+				"validate-fmt-changed",
 			},
 		},
 		{
@@ -559,7 +504,7 @@ func TestMapTargets(t *testing.T) {
 				"journeys-summary-test",
 				"lint-changed",
 				"test-changed",
-				"validate-fmt",
+				"validate-fmt-changed",
 			},
 		},
 		{
@@ -571,42 +516,23 @@ func TestMapTargets(t *testing.T) {
 				"docs-linkcheck-test",
 				"lint-changed",
 				"test-changed",
-				"validate-fmt",
+				"validate-fmt-changed",
 			},
 		},
 		{
-			name:  "docs-examples fixture test selects docs targets",
+			name:  "docs-examples fixture test selects go targets",
 			files: []string{"test/scripts/docs_examples_test.go"},
-			want: []string{
-				"compile-changed",
-				"docs-linkcheck",
-				"docs-linkcheck-test",
-				"lint-changed",
-				"test-changed",
-				"validate-fmt",
-			},
+			want:  goTargets,
 		},
 		{
-			name:  "pr-review-state flow test selects pr-review-state-test",
+			name:  "pr-review-state flow test selects go targets",
 			files: []string{"test/scripts/pr_review_state_flow_test.go"},
-			want: []string{
-				"compile-changed",
-				"lint-changed",
-				"pr-review-state-test",
-				"test-changed",
-				"validate-fmt",
-			},
+			want:  goTargets,
 		},
 		{
-			name:  "pr-review-state fixtures test selects pr-review-state-test",
+			name:  "pr-review-state fixtures test selects go targets",
 			files: []string{"test/scripts/pr_review_state_fixtures_test.go"},
-			want: []string{
-				"compile-changed",
-				"lint-changed",
-				"pr-review-state-test",
-				"test-changed",
-				"validate-fmt",
-			},
+			want:  goTargets,
 		},
 		{
 			name:  "test go file selects go targets",
@@ -632,9 +558,9 @@ func TestMapTargets(t *testing.T) {
 			want:  []string{"devtool-test", "shell-portability", "shellcheck"},
 		},
 		{
-			name:  "devtool launcher test selects its harness test",
+			name:  "devtool launcher test selects go targets",
 			files: []string{"test/scripts/devtool_test.go"},
-			want:  []string{"compile-changed", "devtool-test", "lint-changed", "test-changed", "validate-fmt"},
+			want:  goTargets,
 		},
 		{
 			name:  "run lock script selects its harness test",
@@ -642,14 +568,14 @@ func TestMapTargets(t *testing.T) {
 			want:  []string{"shell-portability", "shellcheck", "with-run-lock-test"},
 		},
 		{
-			name:  "run lock harness test selects its harness test",
+			name:  "run lock harness test selects go targets",
 			files: []string{"test/scripts/with_run_lock_test.go"},
-			want:  []string{"compile-changed", "lint-changed", "test-changed", "validate-fmt", "with-run-lock-test"},
+			want:  goTargets,
 		},
 		{
-			name:  "run lock targets test selects its harness test",
+			name:  "run lock targets test selects go targets",
 			files: []string{"test/scripts/run_lock_targets_test.go"},
-			want:  []string{"compile-changed", "lint-changed", "test-changed", "validate-fmt", "with-run-lock-test"},
+			want:  goTargets,
 		},
 	}
 	for _, tt := range cases {
@@ -693,7 +619,7 @@ func TestExactTargetGroups(t *testing.T) {
 		t.Run(path, func(t *testing.T) {
 			want := slices.Clone(exactTargetGroups[path])
 			if strings.HasSuffix(path, ".go") {
-				want = append(want, "compile-changed", "lint-changed", "test-changed", "validate-fmt")
+				want = append(want, "compile-changed", "lint-changed", "test-changed", "validate-fmt-changed")
 			}
 			if strings.HasSuffix(path, ".sh") {
 				want = append(want, "shell-portability", "shellcheck")
@@ -1499,7 +1425,7 @@ func TestSplitLines(t *testing.T) {
 }
 
 func TestSelectAll(t *testing.T) {
-	got := SelectAll([]string{"validate-fmt", "lint", "lint-changed", "test"})
+	got := SelectAll([]string{"validate-fmt", "validate-fmt-changed", "lint", "lint-changed", "test"})
 	want := []string{"lint", "test", "validate-fmt"}
 	if diff := cmp.Diff(want, got); diff != "" {
 		t.Fatalf("SelectAll = %v, want %v (-want +got):\n%s", got, want, diff)
@@ -1515,13 +1441,14 @@ func TestSortedUnique(t *testing.T) {
 	}
 	got := sortedUnique(
 		map[string]struct{}{
-			"test":            {},
-			"test-changed":    {},
-			"lint":            {},
-			"lint-changed":    {},
-			"compile-all":     {},
-			"compile-changed": {},
-			"validate-fmt":    {},
+			"test":                 {},
+			"test-changed":         {},
+			"lint":                 {},
+			"lint-changed":         {},
+			"compile-all":          {},
+			"compile-changed":      {},
+			"validate-fmt":         {},
+			"validate-fmt-changed": {},
 		},
 	)
 	want := []string{"compile-all", "lint", "test", "validate-fmt"}
