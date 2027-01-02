@@ -225,15 +225,17 @@ merged content. A feature whose changelog entry must wait for a later release st
 `changelog.d/held/`: it is a subdirectory, so the shape check and the assembly ignore it, and the
 release that ships the feature restores it to `changelog.d/` first (see `changelog.d/README.md`).
 
-`main` merges through a queue and repo auto-merge is disabled, so `gh pr merge` is refused. Enqueue
-the PR with the `enqueuePullRequest` GraphQL mutation once its required checks have passed (the
-mutation fails until they do), or have the maintainer click "Merge when ready". The queue re-runs the
-required checks on the combined tree before it merges. `scripts/devtool.sh enqueue-pr` wraps that wait-and-enqueue.
+`main` and protected `release/*` branches merge through a queue and repo auto-merge is disabled, so
+`gh pr merge` is refused. Enqueue the PR once its required checks have passed (the merge API fails until
+they do), or have the maintainer click "Merge when ready". The queue re-runs the required checks on the
+combined tree before it merges. `scripts/devtool.sh enqueue-pr` wraps that wait-and-enqueue.
 
-A `release/<major>.<minor>` PR has no queue: merge it directly with `gh pr merge <n> --merge` once its
-required checks pass. A required check the changeset makes inert reports **skipped** — its conclusion is
-`SKIPPED`, and it still satisfies the gate — so a wait loop must accept `SKIPPED` (or watch
-`mergeStateStatus`), not demand `SUCCESS` from every required context.
+A `release/<major>.<minor>` PR uses the same queue once the `protect release branches` ruleset's
+`merge_queue` rule is applied; before that manual admin step the branch merges directly and has no
+post-merge CI run (the `release/*` push trigger is retired), so apply the ruleset change with or before
+merging this workflow change. A required check the changeset makes inert reports **skipped** — its
+conclusion is `SKIPPED`, and it still satisfies the gate — so a wait loop must accept `SKIPPED` (or
+watch `mergeStateStatus`), not demand `SUCCESS` from every required context.
 
 ### 7. Create the release branch and push the tag
 
