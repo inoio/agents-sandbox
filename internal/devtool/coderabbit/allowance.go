@@ -13,6 +13,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"go.yaml.in/yaml/v4"
@@ -178,25 +179,38 @@ func evaluateAllowance(ctx context.Context, deps Deps, login string) (AllowanceR
 	login = strings.TrimRight(login, "\r\n")
 	now := deps.Clock.Now()
 	cutoff := now.Unix() - triggerLookbackSeconds
-	comments, err := readRecent(
-		ctx,
-		deps.GH,
-		commentsListing,
-		cutoff,
-		func(comment gh.IssueComment) string { return comment.CreatedAt },
-	)
-	if err != nil {
-		return AllowanceResult{}, fmt.Errorf("cannot read the issue comments: %w", err)
+	var comments []gh.IssueComment
+	var events []gh.IssueEvent
+	var commentsErr error
+	var eventsErr error
+	reads := []func(){
+		func() {
+			comments, commentsErr = readRecent(
+				ctx,
+				deps.GH,
+				commentsListing,
+				cutoff,
+				func(comment gh.IssueComment) string { return comment.CreatedAt },
+			)
+		},
+		func() {
+			events, eventsErr = readRecent(
+				ctx,
+				deps.GH,
+				eventsListing,
+				cutoff,
+				func(event gh.IssueEvent) string { return event.CreatedAt },
+			)
+		},
 	}
-	events, err := readRecent(
-		ctx,
-		deps.GH,
-		eventsListing,
-		cutoff,
-		func(event gh.IssueEvent) string { return event.CreatedAt },
-	)
-	if err != nil {
-		return AllowanceResult{}, fmt.Errorf("cannot read the issue events: %w", err)
+	forEachConcurrently(len(reads), func(index int) {
+		reads[index]()
+	})
+	if commentsErr != nil {
+		return AllowanceResult{}, fmt.Errorf("cannot read the issue comments: %w", commentsErr)
+	}
+	if eventsErr != nil {
+		return AllowanceResult{}, fmt.Errorf("cannot read the issue events: %w", eventsErr)
 	}
 	triggersByPullRequest, err := collectTriggers(comments, events, cutoff)
 	if err != nil {
@@ -348,20 +362,28 @@ func evaluatePullRequestTriggers(
 		pullRequests = append(pullRequests, pullRequest)
 	}
 	slices.Sort(pullRequests)
-	charged := make([]trigger, 0)
+	type pullRequestResult struct {
+		charged []trigger
+		pending []trigger
+		err     error
+	}
+	results := make([]pullRequestResult, len(pullRequests))
 	var labelFilters labelPathFilterState
-	for _, pullRequest := range pullRequests {
+	forEachConcurrently(len(pullRequests), func(index int) {
+		pullRequest := pullRequests[index]
 		metadata, err := readPullRequest(ctx, runner, pullRequest)
 		if err != nil {
-			return AllowanceResult{}, fmt.Errorf("cannot read the pull request #%d: %w", pullRequest, err)
+			results[index].err = fmt.Errorf("cannot read the pull request #%d: %w", pullRequest, err)
+			return
 		}
 		if strings.TrimRight(metadata.author, "\r\n") != login {
-			continue
+			return
 		}
 		triggers := triggersByPullRequest[pullRequest]
 		allowed, err := labelFilters.allows(ctx, runner, triggers, metadata, deps.RepoRoot)
 		if err != nil {
-			return AllowanceResult{}, err
+			results[index].err = err
+			return
 		}
 		pullRequestCharged, pullRequestPending, err := collectPullRequestTriggers(
 			ctx,
@@ -371,13 +393,22 @@ func evaluatePullRequestTriggers(
 			cutoff,
 		)
 		if err != nil {
-			return AllowanceResult{}, err
+			results[index].err = err
+			return
 		}
 		if !allowed {
 			markFilteredLabelTriggers(pullRequestPending)
 		}
-		charged = append(charged, pullRequestCharged...)
-		charged = append(charged, pullRequestPending...)
+		results[index].charged = pullRequestCharged
+		results[index].pending = pullRequestPending
+	})
+	var charged []trigger
+	for _, result := range results {
+		if result.err != nil {
+			return AllowanceResult{}, result.err
+		}
+		charged = append(charged, result.charged...)
+		charged = append(charged, result.pending...)
 	}
 	resolved, err := resolveSlotAnchors(ctx, runner, charged, now)
 	if err != nil {
@@ -605,6 +636,7 @@ func readDefaultBranch(ctx context.Context, runner gh.Runner) (string, error) {
 }
 
 type labelPathFilterState struct {
+	mu            sync.Mutex
 	loaded        bool
 	filters       labelReviewFilters
 	defaultBranch string
@@ -620,6 +652,8 @@ func (state *labelPathFilterState) allows(
 	if !hasLabelTrigger(triggers) {
 		return true, nil
 	}
+	state.mu.Lock()
+	defer state.mu.Unlock()
 	if !state.loaded {
 		filters, err := loadLabelReviewFilters(repoRoot)
 		if err != nil {

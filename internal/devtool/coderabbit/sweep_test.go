@@ -9,6 +9,7 @@ import (
 	"regexp"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -384,6 +385,7 @@ type sweepHarness struct {
 	stdout          bytes.Buffer
 	stderr          bytes.Buffer
 	classifier      func(ctx context.Context, paths []string) (bool, error)
+	classifierMu    sync.Mutex
 	classifierPaths [][]string
 }
 
@@ -405,7 +407,9 @@ func newSweepHarness(t *testing.T) *sweepHarness {
 func (h *sweepHarness) run(options RequestReviewOptions) int {
 	h.t.Helper()
 	classifier := func(ctx context.Context, paths []string) (bool, error) {
+		h.classifierMu.Lock()
 		h.classifierPaths = append(h.classifierPaths, append([]string(nil), paths...))
+		h.classifierMu.Unlock()
 		if h.classifier != nil {
 			return h.classifier(ctx, paths)
 		}
@@ -2211,6 +2215,93 @@ func TestRequestCoderabbitReviewCancellationBetweenCandidates(t *testing.T) {
 	}
 }
 
+func TestEvaluateCandidatesCancelledBeforeStarting(t *testing.T) {
+	h := newSweepHarness(t)
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	run := h.directRun()
+	run.ctx = ctx
+
+	if code := run.evaluateCandidates(); code != 1 {
+		t.Fatalf("evaluateCandidates = %d, want 1", code)
+	}
+	if calls := h.fake.recordedCalls(); len(calls) != 0 {
+		t.Fatalf("calls = %v, want none", calls)
+	}
+}
+
+func TestRequestCoderabbitReviewCancellationStopsQueuedCandidates(t *testing.T) {
+	h := newSweepHarness(t)
+	for number := 1; number <= 5; number++ {
+		h.addPR(sweepPRFixture{
+			number: number,
+			head:   fmt.Sprintf("head%d", number),
+		})
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	started := make(chan int, 4)
+	release := make(chan struct{})
+	h.fake.onCall = func(args []string) {
+		if len(args) < 2 || args[0] != "api" || args[1] != "graphql" {
+			return
+		}
+		number := 0
+		for _, arg := range args {
+			if value, found := strings.CutPrefix(arg, "n="); found {
+				if _, err := fmt.Sscanf(value, "%d", &number); err != nil {
+					return
+				}
+			}
+		}
+		if number < 1 || number > 4 {
+			return
+		}
+		started <- number
+		<-release
+	}
+	done := make(chan int, 1)
+	go func() {
+		done <- RequestReview(
+			ctx,
+			RequestReviewOptions{SettleWindow: 900 * time.Second},
+			Deps{
+				GH:         h.fake,
+				Clock:      h.clock,
+				Sleeper:    h.sleeper,
+				Classifier: func(context.Context, []string) (bool, error) { return true, nil },
+			},
+			&h.stdout,
+			&h.stderr,
+		)
+	}()
+	for range 4 {
+		select {
+		case <-started:
+		case <-time.After(5 * time.Second):
+			t.Fatal("four candidate evaluations did not start")
+		}
+	}
+	cancel()
+	close(release)
+	var status int
+	select {
+	case status = <-done:
+	case <-time.After(5 * time.Second):
+		t.Fatal("RequestReview did not return after cancellation")
+	}
+
+	if status != 1 {
+		t.Fatalf("status = %d, want 1", status)
+	}
+	for _, call := range h.fake.recordedCalls() {
+		if strings.Contains(call, "n=5") ||
+			strings.Contains(call, "head5") ||
+			strings.Contains(call, "/pulls/5") {
+			t.Fatalf("fifth candidate was read after cancellation: %q", call)
+		}
+	}
+}
+
 func TestRequestCoderabbitReviewDecodeFailures(t *testing.T) {
 	cases := []struct {
 		name  string
@@ -2276,6 +2367,85 @@ func TestRequestCoderabbitReviewDecodeFailures(t *testing.T) {
 			}
 			h.assertNoWrites()
 		})
+	}
+}
+
+func TestRequestCoderabbitReviewEvaluatesCandidatesConcurrently(t *testing.T) {
+	h := newSweepHarness(t)
+	h.addPR(sweepPRFixture{number: 1, head: "head1"})
+	h.addPR(sweepPRFixture{number: 2, head: "head2"})
+	var arrived atomic.Int32
+	both := make(chan struct{})
+	var timedOut atomic.Bool
+	h.fake.onCall = func(args []string) {
+		if len(args) < 2 || args[0] != "api" || args[1] != "graphql" {
+			return
+		}
+		number := 0
+		for _, arg := range args {
+			if value, found := strings.CutPrefix(arg, "n="); found {
+				if _, err := fmt.Sscanf(value, "%d", &number); err != nil {
+					return
+				}
+			}
+		}
+		if number != 1 && number != 2 {
+			return
+		}
+		if arrived.Add(1) == 2 {
+			close(both)
+		}
+		select {
+		case <-both:
+		case <-time.After(3 * time.Second):
+			timedOut.Store(true)
+		}
+	}
+
+	status := h.run(RequestReviewOptions{SettleWindow: 900 * time.Second})
+
+	if status != 0 {
+		t.Fatalf("status = %d, want 0; stderr: %s", status, h.stderr.String())
+	}
+	if timedOut.Load() {
+		t.Fatal("candidate evaluations did not overlap")
+	}
+}
+
+func TestRequestCoderabbitReviewBoundsConcurrentEvaluations(t *testing.T) {
+	h := newSweepHarness(t)
+	for number := 1; number <= 8; number++ {
+		h.addPR(sweepPRFixture{
+			number: number,
+			head:   fmt.Sprintf("head%d", number),
+		})
+	}
+	var active, peak atomic.Int32
+	h.fake.onCall = func(args []string) {
+		if len(args) < 2 || args[0] != "api" || args[1] != "graphql" {
+			return
+		}
+		current := active.Add(1)
+		for {
+			observed := peak.Load()
+			if current <= observed || peak.CompareAndSwap(observed, current) {
+				break
+			}
+		}
+		time.Sleep(25 * time.Millisecond) //testenv:allow dwell for overlap measurement
+		active.Add(-1)
+	}
+
+	status := h.run(RequestReviewOptions{SettleWindow: 900 * time.Second})
+
+	if status != 0 {
+		t.Fatalf("status = %d, want 0; stderr: %s", status, h.stderr.String())
+	}
+	if peak.Load() < 2 {
+		t.Fatalf("peak concurrent evaluations = %d, want overlap", peak.Load())
+	}
+	if peak.Load() > 4 {
+		t.Fatalf("peak concurrent evaluations = %d, want at most 4", peak.Load())
 	}
 }
 

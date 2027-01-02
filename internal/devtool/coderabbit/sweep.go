@@ -10,6 +10,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/inoio/agents-sandbox/internal/devtool/gh"
@@ -83,6 +84,7 @@ type sweepRun struct {
 	deps          Deps
 	stdout        io.Writer
 	stderr        io.Writer
+	outputMu      sync.Mutex
 	login         string
 	now           int64
 	settleSeconds int64
@@ -153,15 +155,8 @@ func (r *sweepRun) runPass() int {
 		return code
 	}
 	r.now = r.deps.Clock.Now().Unix()
-	for index := range r.candidates {
-		if r.ctx.Err() != nil {
-			return 1
-		}
-		if eligible, code := r.evaluateCandidate(&r.candidates[index]); code != 0 {
-			return code
-		} else if eligible {
-			r.eligible = append(r.eligible, r.candidates[index])
-		}
+	if code := r.evaluateCandidates(); code != 0 {
+		return code
 	}
 	if len(r.eligible) == 0 {
 		r.message(sweepNothingNoCandidate)
@@ -186,6 +181,36 @@ func (r *sweepRun) runPass() int {
 	return r.triggerSelected(r.eligible[0])
 }
 
+// evaluateCandidates evaluates candidates concurrently, skipping queued work
+// and returning 1 when the context is canceled.
+func (r *sweepRun) evaluateCandidates() int {
+	if r.ctx.Err() != nil {
+		return 1
+	}
+	type evaluation struct {
+		eligible bool
+		code     int
+	}
+	evaluations := make([]evaluation, len(r.candidates))
+	forEachConcurrently(len(r.candidates), func(index int) {
+		if r.ctx.Err() != nil {
+			evaluations[index] = evaluation{eligible: false, code: 1}
+			return
+		}
+		eligible, code := r.evaluateCandidate(&r.candidates[index])
+		evaluations[index] = evaluation{eligible: eligible, code: code}
+	})
+	for index, result := range evaluations {
+		if result.code != 0 {
+			return result.code
+		}
+		if result.eligible {
+			r.eligible = append(r.eligible, r.candidates[index])
+		}
+	}
+	return 0
+}
+
 func timestamp(deps Deps) string {
 	clock := deps.Clock
 	if clock == nil {
@@ -195,6 +220,8 @@ func timestamp(deps Deps) string {
 }
 
 func (r *sweepRun) message(text string) {
+	r.outputMu.Lock()
+	defer r.outputMu.Unlock()
 	fmt.Fprintf(r.stdout, "%s %s\n", timestamp(r.deps), text)
 }
 
@@ -1059,6 +1086,8 @@ func (r *sweepRun) labelOrPreview(selected sweepCandidate) int {
 }
 
 func (r *sweepRun) fail(message string) int {
+	r.outputMu.Lock()
+	defer r.outputMu.Unlock()
 	fmt.Fprintf(r.stderr, "%s %s\n", timestamp(r.deps), message)
 	return 1
 }

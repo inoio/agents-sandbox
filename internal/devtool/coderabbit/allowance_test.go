@@ -12,6 +12,8 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -46,6 +48,8 @@ type fakeCoderabbitGH struct {
 	prHeadErr       error
 	defaultBranch   string
 	repoViewErr     error
+	onCall          func([]string)
+	mu              sync.Mutex
 	calls           []string
 }
 
@@ -68,7 +72,12 @@ func newFakeCoderabbitGH() *fakeCoderabbitGH {
 
 func (f *fakeCoderabbitGH) runner() gh.Runner {
 	return gh.RunnerFunc(func(_ context.Context, args ...string) (string, error) {
+		f.mu.Lock()
 		f.calls = append(f.calls, strings.Join(args, " "))
+		f.mu.Unlock()
+		if f.onCall != nil {
+			f.onCall(args)
+		}
 		if len(args) < 2 {
 			return "", fmt.Errorf("unexpected gh call: %s", strings.Join(args, " "))
 		}
@@ -2363,6 +2372,123 @@ func TestAllowancePagination(t *testing.T) {
 			t.Errorf("calls = %v, should stop after a short page", fake.calls)
 		}
 	})
+}
+
+func TestAllowanceReadsPullRequestsConcurrently(t *testing.T) {
+	now := allowanceTestNow
+	fake := newAllowanceFake()
+	fake.comments = map[int][]gh.IssueComment{1: {
+		coderabbitComment("me", "@coderabbitai review", now.Add(-20*time.Minute), "https://example.test/pull/1#c"),
+		coderabbitComment("me", "@coderabbitai review", now.Add(-10*time.Minute), "https://example.test/pull/2#c"),
+	}}
+	fake.events = map[int][]gh.IssueEvent{1: {}}
+	var arrived atomic.Int32
+	both := make(chan struct{})
+	var timedOut atomic.Bool
+	fake.onCall = func(args []string) {
+		if len(args) < 2 || args[0] != "api" {
+			return
+		}
+		if args[1] != "repos/{owner}/{repo}/pulls/1" &&
+			args[1] != "repos/{owner}/{repo}/pulls/2" {
+			return
+		}
+		if arrived.Add(1) == 2 {
+			close(both)
+		}
+		select {
+		case <-both:
+		case <-time.After(3 * time.Second):
+			timedOut.Store(true)
+		}
+	}
+
+	result, status, stdout, stderr := runAllowance(t, allowanceDeps(fake, now))
+
+	if status != 3 || result.Free {
+		t.Fatalf("status = %d free = %v stdout = %q stderr = %q, want spent", status, result.Free, stdout, stderr)
+	}
+	if timedOut.Load() {
+		t.Fatal("pull request metadata reads did not overlap")
+	}
+}
+
+func TestAllowanceBoundsConcurrentPullRequestReads(t *testing.T) {
+	now := allowanceTestNow
+	fake := newAllowanceFake()
+	comments := make([]gh.IssueComment, 0, 8)
+	for number := 1; number <= 8; number++ {
+		comments = append(comments, coderabbitComment(
+			"me",
+			"@coderabbitai review",
+			now.Add(-time.Duration(number)*time.Minute),
+			"https://example.test/pull/"+strconv.Itoa(number)+"#c",
+		))
+	}
+	fake.comments = map[int][]gh.IssueComment{1: comments}
+	fake.events = map[int][]gh.IssueEvent{1: {}}
+	var active, peak atomic.Int32
+	fake.onCall = func(args []string) {
+		if len(args) < 2 || args[0] != "api" || !pullAuthorPathPattern.MatchString(args[1]) {
+			return
+		}
+		current := active.Add(1)
+		for {
+			observed := peak.Load()
+			if current <= observed || peak.CompareAndSwap(observed, current) {
+				break
+			}
+		}
+		time.Sleep(25 * time.Millisecond) //testenv:allow dwell for overlap measurement
+		active.Add(-1)
+	}
+
+	_, status, stdout, stderr := runAllowance(t, allowanceDeps(fake, now))
+
+	if status != 3 {
+		t.Fatalf("status = %d stdout = %q stderr = %q, want spent", status, stdout, stderr)
+	}
+	if peak.Load() < 2 {
+		t.Fatalf("peak concurrent pull request reads = %d, want overlap", peak.Load())
+	}
+	if peak.Load() > 4 {
+		t.Fatalf("peak concurrent pull request reads = %d, want at most 4", peak.Load())
+	}
+}
+
+func TestAllowanceReadsCheckRunsConcurrently(t *testing.T) {
+	now := allowanceTestNow
+	fake := newAllowanceFake()
+	fake.comments = map[int][]gh.IssueComment{1: {
+		coderabbitComment("me", "@coderabbitai review", now.Add(-20*time.Minute), "https://example.test/pull/1#c"),
+		coderabbitComment("me", "@coderabbitai review", now.Add(-10*time.Minute), "https://example.test/pull/2#c"),
+	}}
+	fake.events = map[int][]gh.IssueEvent{1: {}}
+	var arrived atomic.Int32
+	both := make(chan struct{})
+	var timedOut atomic.Bool
+	fake.onCall = func(args []string) {
+		if len(args) < 2 || args[0] != "api" || !strings.Contains(args[1], "/check-runs") {
+			return
+		}
+		if arrived.Add(1) == 2 {
+			close(both)
+		}
+		select {
+		case <-both:
+		case <-time.After(3 * time.Second):
+			timedOut.Store(true)
+		}
+	}
+
+	_, status, stdout, stderr := runAllowance(t, allowanceDeps(fake, now))
+
+	if status != 3 {
+		t.Fatalf("status = %d stdout = %q stderr = %q, want spent", status, stdout, stderr)
+	}
+	if timedOut.Load() {
+		t.Fatal("check-run reads did not overlap")
+	}
 }
 
 func TestAllowanceErrors(t *testing.T) {

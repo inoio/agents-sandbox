@@ -9,6 +9,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -20,6 +21,7 @@ var checkRunsPathPattern = regexp.MustCompile(
 )
 
 type slotFakeGH struct {
+	mu         sync.Mutex
 	runs       map[string][]gh.CheckRun
 	heads      map[int]string
 	runErr     error
@@ -49,12 +51,16 @@ func (f *slotFakeGH) runner() gh.Runner {
 		if len(args) == 5 && args[0] == "pr" && args[1] == "view" && args[3] == "--json" && args[4] == "headRefOid" {
 			return f.serveHead(args[2])
 		}
+		f.mu.Lock()
 		f.unexpected = append(f.unexpected, strings.Join(args, " "))
+		f.mu.Unlock()
 		return "", fmt.Errorf("unexpected gh call: %s", strings.Join(args, " "))
 	})
 }
 
 func (f *slotFakeGH) serveCheckRuns(match []string) (string, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
 	commit := match[1]
 	page, _ := strconv.Atoi(match[2])
 	f.runCalls[commit]++
@@ -73,6 +79,8 @@ func (f *slotFakeGH) serveCheckRuns(match []string) (string, error) {
 }
 
 func (f *slotFakeGH) serveHead(prValue string) (string, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
 	pr, _ := strconv.Atoi(prValue)
 	f.headCalls[pr]++
 	if err := f.headErr[pr]; err != nil {
@@ -598,6 +606,9 @@ func TestResolveSlotAnchorsErrors(t *testing.T) {
 		if !errors.Is(err, wantErr) {
 			t.Fatalf("err = %v, want %v", err, wantErr)
 		}
+		if fake.runCalls[commit] != 1 {
+			t.Fatalf("check-run calls = %d, want 1", fake.runCalls[commit])
+		}
 	})
 
 	t.Run("pending head read error", func(t *testing.T) {
@@ -615,6 +626,9 @@ func TestResolveSlotAnchorsErrors(t *testing.T) {
 
 		if !errors.Is(err, wantErr) {
 			t.Fatalf("err = %v, want %v", err, wantErr)
+		}
+		if fake.headCalls[9] != 1 {
+			t.Fatalf("head calls = %d, want 1", fake.headCalls[9])
 		}
 	})
 
@@ -634,6 +648,112 @@ func TestResolveSlotAnchorsErrors(t *testing.T) {
 			t.Fatalf("err = %v, want missing head commit", err)
 		}
 	})
+}
+
+func TestPrefetchHeadsSkipsAndDeduplicates(t *testing.T) {
+	fake := newSlotFakeGH()
+	fake.heads[8] = "head8"
+	fake.heads[9] = "head9"
+	fake.heads[10] = "head10"
+	resolver := &slotAnchorResolver{
+		runner: fake.runner(),
+		heads:  map[int]string{},
+	}
+	slots := []trigger{
+		{commit: "charged", pullRequest: 6},
+		{pending: true, head: "known", pullRequest: 7},
+		{pending: true, pullRequest: 8},
+		{pending: true, pullRequest: 8},
+		{pending: true, head: unknownHead, pullRequest: 9},
+		{pending: true, pullRequest: 10},
+	}
+
+	if err := resolver.prefetchHeads(context.Background(), slots); err != nil {
+		t.Fatalf("prefetchHeads: %v", err)
+	}
+	for _, pullRequest := range []int{6, 7} {
+		if fake.headCalls[pullRequest] != 0 {
+			t.Fatalf("head calls for #%d = %d, want 0", pullRequest, fake.headCalls[pullRequest])
+		}
+	}
+	for pullRequest, want := range map[int]string{8: "head8", 9: "head9", 10: "head10"} {
+		if fake.headCalls[pullRequest] != 1 {
+			t.Fatalf("head calls for #%d = %d, want 1", pullRequest, fake.headCalls[pullRequest])
+		}
+		if got := resolver.heads[pullRequest]; got != want {
+			t.Fatalf("resolver.heads[%d] = %q, want %q", pullRequest, got, want)
+		}
+	}
+}
+
+func TestPrefetchRunsSkipsAndDeduplicates(t *testing.T) {
+	fake := newSlotFakeGH()
+	resolver := &slotAnchorResolver{
+		runner:       fake.runner(),
+		runsByCommit: map[string][]gh.CheckRun{},
+	}
+	slots := []trigger{
+		{},
+		{commit: "first"},
+		{commit: "first"},
+		{commit: "second"},
+	}
+
+	if err := resolver.prefetchRuns(context.Background(), slots); err != nil {
+		t.Fatalf("prefetchRuns: %v", err)
+	}
+	for _, commit := range []string{"first", "second"} {
+		if fake.runCalls[commit] != 1 {
+			t.Fatalf("check-run calls for %s = %d, want 1", commit, fake.runCalls[commit])
+		}
+		if _, ok := resolver.runsByCommit[commit]; !ok {
+			t.Fatalf("runsByCommit missing %q", commit)
+		}
+	}
+}
+
+func TestSlotAnchorResolverCachedTarget(t *testing.T) {
+	resolver := &slotAnchorResolver{
+		heads: map[int]string{0: "head0", 7: "head7", 8: "head8"},
+	}
+	cases := []struct {
+		name string
+		slot trigger
+		want string
+	}{
+		{
+			name: "charged slot uses its commit over head and pull request",
+			slot: trigger{pending: false, commit: "commit", head: "head", pullRequest: 7},
+			want: "commit",
+		},
+		{
+			name: "pending slot with known head uses its head",
+			slot: trigger{pending: true, head: "head", commit: "commit", pullRequest: 7},
+			want: "head",
+		},
+		{
+			name: "pending slot with unknown sentinel uses cached pull request head",
+			slot: trigger{pending: true, head: unknownHead, pullRequest: 7},
+			want: "head7",
+		},
+		{
+			name: "pending slot with missing head uses cached pull request head",
+			slot: trigger{pending: true, pullRequest: 8},
+			want: "head8",
+		},
+		{
+			name: "pending slot without pull request has no target",
+			slot: trigger{pending: true, pullRequest: 0},
+			want: "",
+		},
+	}
+	for _, testCase := range cases {
+		t.Run(testCase.name, func(t *testing.T) {
+			if got := resolver.cachedTarget(testCase.slot); got != testCase.want {
+				t.Fatalf("cachedTarget = %q, want %q", got, testCase.want)
+			}
+		})
+	}
 }
 
 func TestCompareTriggerOrder(t *testing.T) {

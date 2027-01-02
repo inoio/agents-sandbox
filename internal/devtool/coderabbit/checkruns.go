@@ -34,6 +34,9 @@ func resolveSlotAnchors(
 	}
 	ordered := slices.Clone(slots)
 	slices.SortStableFunc(ordered, compareTriggerOrder)
+	if err := resolver.prefetch(ctx, ordered); err != nil {
+		return nil, err
+	}
 	for _, labelPass := range []bool{false, true} {
 		for index := range ordered {
 			slot := &ordered[index]
@@ -47,6 +50,101 @@ func resolveSlotAnchors(
 		}
 	}
 	return ordered, nil
+}
+
+func (r *slotAnchorResolver) prefetch(ctx context.Context, slots []trigger) error {
+	if err := r.prefetchHeads(ctx, slots); err != nil {
+		return err
+	}
+	return r.prefetchRuns(ctx, slots)
+}
+
+func (r *slotAnchorResolver) prefetchHeads(ctx context.Context, slots []trigger) error {
+	seen := map[int]struct{}{}
+	pullRequests := make([]int, 0)
+	for _, slot := range slots {
+		if !slot.pending || slot.pullRequest <= 0 {
+			continue
+		}
+		if slot.head != "" && slot.head != unknownHead {
+			continue
+		}
+		if _, ok := seen[slot.pullRequest]; ok {
+			continue
+		}
+		seen[slot.pullRequest] = struct{}{}
+		pullRequests = append(pullRequests, slot.pullRequest)
+	}
+	heads := make([]string, len(pullRequests))
+	headErrors := make([]error, len(pullRequests))
+	forEachConcurrently(len(pullRequests), func(index int) {
+		pullRequest := pullRequests[index]
+		head, err := gh.PullRequestHead(ctx, r.runner, pullRequest)
+		if err != nil {
+			headErrors[index] = fmt.Errorf("cannot read the head of pull request #%d: %w", pullRequest, err)
+			return
+		}
+		head = strings.TrimSpace(head)
+		if head == "" {
+			headErrors[index] = fmt.Errorf("pull request #%d has no head commit", pullRequest)
+			return
+		}
+		heads[index] = head
+	})
+	for index, err := range headErrors {
+		if err != nil {
+			return err
+		}
+		r.heads[pullRequests[index]] = heads[index]
+	}
+	return nil
+}
+
+func (r *slotAnchorResolver) prefetchRuns(ctx context.Context, slots []trigger) error {
+	seen := map[string]struct{}{}
+	commits := make([]string, 0)
+	for _, slot := range slots {
+		target := r.cachedTarget(slot)
+		if target == "" {
+			continue
+		}
+		if _, ok := seen[target]; ok {
+			continue
+		}
+		seen[target] = struct{}{}
+		commits = append(commits, target)
+	}
+	runs := make([][]gh.CheckRun, len(commits))
+	runErrors := make([]error, len(commits))
+	forEachConcurrently(len(commits), func(index int) {
+		commit := commits[index]
+		loaded, err := gh.CheckRuns(ctx, r.runner, commit)
+		if err != nil {
+			runErrors[index] = fmt.Errorf("cannot read the check runs for %s: %w", commit, err)
+			return
+		}
+		runs[index] = loaded
+	})
+	for index, err := range runErrors {
+		if err != nil {
+			return err
+		}
+		r.runsByCommit[commits[index]] = runs[index]
+	}
+	return nil
+}
+
+func (r *slotAnchorResolver) cachedTarget(slot trigger) string {
+	if !slot.pending {
+		return slot.commit
+	}
+	if slot.head != "" && slot.head != unknownHead {
+		return slot.head
+	}
+	if slot.pullRequest <= 0 {
+		return ""
+	}
+	return r.heads[slot.pullRequest]
 }
 
 func compareTriggerOrder(left, right trigger) int {
