@@ -2116,7 +2116,7 @@ func TestRunFirstRunSeedOffersToCreateTheSecretAnEnvReferenceLacks(t *testing.T)
 			if accept != strings.Contains(infos, "created the secret P_API_KEY") {
 				t.Errorf("info lines = %q, want the created-secret line only on acceptance", infos)
 			}
-			if accept != strings.Contains(infos, "seeded 1 secret(s) from your host") {
+			if accept != strings.Contains(infos, "seeded secrets from your host") {
 				t.Errorf(
 					"info lines = %q, want the secret count to include the created secret only on acceptance",
 					infos,

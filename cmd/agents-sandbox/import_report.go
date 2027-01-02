@@ -5,6 +5,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"unicode/utf8"
 
 	"github.com/inoio/agents-sandbox/internal/firstrun"
 	"github.com/inoio/agents-sandbox/internal/termio"
@@ -81,7 +82,7 @@ func notImportedReport(agentName string, seeded firstrun.SeedResult) string {
 // in the reason's words, never in the line's prefix.
 func reportLine(item, reason string) string {
 	prefix := "    " + item + ": "
-	return prefix + cutOff(reason, maxReportedLineRunes-len(prefix))
+	return prefix + cutOff(reason, max(maxReportedLineRunes-utf8.RuneCountInString(prefix), len(truncationMark)))
 }
 
 // cutOff is text within limit runes, marked where it was shortened. It cuts at

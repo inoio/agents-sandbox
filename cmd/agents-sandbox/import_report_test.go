@@ -287,3 +287,9 @@ func TestNotImportedReportCutsEachItemAtTheBound(t *testing.T) {
 		})
 	}
 }
+
+func TestReportLineKeepsAMultiByteItemWithinTheLimit(t *testing.T) {
+	t.Parallel()
+	line := reportLine(strings.Repeat("🙂", maxReportedLineRunes), "some reason that does not fit")
+	require.True(t, strings.HasSuffix(line, truncationMark), line)
+}

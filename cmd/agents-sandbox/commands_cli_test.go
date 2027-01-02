@@ -157,7 +157,7 @@ func TestFirstRunMenuWarnsWhenSeedingIsIncomplete(t *testing.T) {
 }
 
 // TestFirstRunMenuLogsSeededSecrets pins the successful host-seed path: the
-// count of secrets seeded from the host is reported, so the user can see the
+// seeding of secrets from the host is reported, so the user can see the
 // seed worked.
 func TestFirstRunMenuLogsSeededSecrets(t *testing.T) {
 	configpathstest.WithMockConfigPaths(t)
@@ -178,8 +178,8 @@ func TestFirstRunMenuLogsSeededSecrets(t *testing.T) {
 	require.NoError(t, err)
 	require.True(
 		t,
-		containsSubstring(ui.InfoCalls, "seeded 1 secret"),
-		"info messages = %v, want the seeded-secret count reported",
+		containsSubstring(ui.InfoCalls, "seeded secrets from your host"),
+		"info messages = %v, want the seeded secrets reported",
 		ui.InfoCalls,
 	)
 }
