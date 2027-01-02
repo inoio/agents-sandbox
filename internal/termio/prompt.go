@@ -56,8 +56,10 @@ func (p *printer) Select(prompt string, choices []Choice, defaultKey string) (st
 	}
 
 	keys := make(map[string]string, len(choices))
+	choiceKeys := make([]string, 0, len(choices))
 	for _, c := range choices {
 		keys[strings.ToLower(c.Key)] = c.Key
+		choiceKeys = append(choiceKeys, c.Key)
 	}
 
 	reader := p.getStdinReader()
@@ -73,7 +75,13 @@ func (p *printer) Select(prompt string, choices []Choice, defaultKey string) (st
 		if key, ok := keys[strings.ToLower(line)]; ok {
 			return key, nil
 		}
-		fmt.Fprintf(p.stderr, "invalid input '%s', please try again: ", line)
+		// An empty line with no default is the pressing of Enter, not a wrong
+		// answer: say that a choice is needed and name the choices.
+		if line == "" && len(choiceKeys) > 0 {
+			fmt.Fprintf(p.stderr, "no default: enter one of %s: ", strings.Join(choiceKeys, ", "))
+		} else {
+			fmt.Fprintf(p.stderr, "invalid input '%s', please try again: ", line)
+		}
 	}
 
 	return "", errTooManyInvalidInputs

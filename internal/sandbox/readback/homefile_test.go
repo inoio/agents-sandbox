@@ -193,3 +193,36 @@ func TestReadHomeDirectoryListsOnlyInHomeDirectories(t *testing.T) {
 		require.Empty(t, readHomeDirectory(root, path, maxGlobDirectoryEntries), path)
 	}
 }
+
+// TestStatInHomeFollowsOnlyTheSymlinksInsideTheHome pins the StatInHome
+// contract beside LstatInHome: a symlink to a regular file inside the home
+// describes the file it leads to, a link that leads out of the home or past a
+// missing segment has nothing to describe, and a FIFO's kind stays what it is.
+func TestStatInHomeFollowsOnlyTheSymlinksInsideTheHome(t *testing.T) {
+	t.Parallel()
+	home := t.TempDir()
+	writeFile(t, home, "dotfiles/pi/models.json", "{}")
+	writeFile(t, home, "plain.json", "{}")
+	require.NoError(t, os.Symlink("dotfiles/pi/models.json", filepath.Join(home, "linked.json")))
+	require.NoError(t, os.Symlink(filepath.Join(t.TempDir(), "outside.json"), filepath.Join(home, "out.json")))
+	require.NoError(t, syscall.Mkfifo(filepath.Join(home, "pipe.json"), 0o600))
+
+	info, err := StatInHome(home, "linked.json")
+	require.NoError(t, err)
+	require.True(t, info.Mode().IsRegular(), "a link to a regular file describes the file")
+
+	info, err = StatInHome(home, "plain.json")
+	require.NoError(t, err)
+	require.True(t, info.Mode().IsRegular())
+
+	info, err = StatInHome(home, "pipe.json")
+	require.NoError(t, err)
+	require.False(t, info.Mode().IsRegular(), "a FIFO stays a named pipe")
+
+	_, err = StatInHome(home, "out.json")
+	require.Error(t, err, "a link out of the home is refused")
+	_, err = StatInHome(home, "missing.json")
+	require.Error(t, err)
+	_, err = StatInHome(home, "linked.json/inside.json")
+	require.Error(t, err)
+}

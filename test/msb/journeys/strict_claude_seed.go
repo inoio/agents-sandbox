@@ -186,9 +186,11 @@ func claudeSeedHostConfig(c *Context) (map[string]string, error) {
 // against the stub shows that claude-code runs the imported hooks without
 // asking: a formatter on PostToolUse, a command guard on PreToolUse, a context
 // hook on SessionStart, a hook run by node, for which a project Dockerfile is
-// created on request, and notify-send on Stop, which reaches the host's notifier. The
-// project's own settings add a PreToolUse check whose program is missing, which
-// must not block.
+// created on request, and notify-send on Stop, which reaches the host's
+// notifier. Every turn the stub serves carries the key's placeholder in the key
+// header, as the env-route journey pins for the same question.
+// The project's own settings add a PreToolUse check whose program is missing,
+// which must not block.
 var strictClaudeSeedJourney = Journey{
 	Name:      "strict-claude-seed",
 	Harnesses: []string{claudeCodeAgentName},
@@ -217,9 +219,7 @@ var strictClaudeSeedJourney = Journey{
 			"copies its script "+claudeSeedStatusCommand)),
 		And(StepAnswerHomeVolumeOffer()),
 		And(StepExitHarnessSetup()),
-		Then(StepAssertClaudeAsksToApproveTheKey()),
-		When(StepApproveClaudeKey()),
-		Then(StepWaitReady()),
+		Then(StepAssertEnvKeyTakenWithoutAsking()),
 		And(StepAssertClaudeSeedScope()),
 		And(StepAssertVMKeyIsThePlaceholder()),
 		When(StepQuit()),
@@ -239,13 +239,13 @@ var strictClaudeSeedJourney = Journey{
 		And(StepScriptWriteFile(claudeSeedTurnFile, claudeSeedTurnContent)),
 		And(StepFakeDesktopNotifier(claudeSeedNotifyClient)),
 		When(StepLaunch("run", "--notify", "desktop")),
-		// The adapter's home seed rewrites claude-code's state on each run, so
-		// it asks about the key again.
-		Then(StepAssertClaudeAsksToApproveTheKey()),
-		When(StepApproveClaudeKey()),
-		Then(StepWaitReady()),
+		// The launcher pre-approves the key's placeholder on every run of
+		// claude-code, so the state the adapter's home seed rewrites does not
+		// change that.
+		Then(StepAssertEnvKeyTakenWithoutAsking()),
 		When(StepSendPrompt(claudeSeedTurnPrompt)),
 		Then(StepAssertStubServed()),
+		And(StepAssertTurnCarriesLoginKeySecret()),
 		And(StepAssertSentToModel("the session-start hook's context", claudeSeedContextText)),
 		And(StepAssertProjectFile(claudeSeedTurnFile, claudeSeedFormattedContent)),
 		And(StepAssertProjectFile(claudeSeedHookFile, claudeSeedHookContent)),
@@ -556,40 +556,6 @@ func StepAssertVMKeyIsThePlaceholder() Step {
 		}
 		return nil
 	}})
-}
-
-// StepAssertClaudeAsksToApproveTheKey waits for claude-code's first-start
-// question about the key in its environment and checks it shows the key only
-// by its placeholder, never the seeded value.
-func StepAssertClaudeAsksToApproveTheKey() Step {
-	return AsCheck(Step{Name: "claude-code asks whether to use the seeded key", Run: func(c *Context) error {
-		ses, err := session(c)
-		if err != nil {
-			return err
-		}
-		approval := claudeKeyApproval()
-		if err := ses.WaitForMarker(approval.Marker, c.scaled(driver.TuiReadyTimeout)); err != nil {
-			return fmt.Errorf("claude-code did not ask about the key: %w", err)
-		}
-		if strings.Contains(driver.StripANSI(ses.Output()), claudeSeedKeyValue) {
-			return errors.New("claude-code's question shows the key value")
-		}
-		return nil
-	}})
-}
-
-// StepApproveClaudeKey answers that question with Yes, as the env-route journey
-// does: select and confirm are sent apart, each after the dialog settled.
-func StepApproveClaudeKey() Step {
-	return Step{Name: "the user lets claude-code use the key", Run: func(c *Context) error {
-		return approveEnvLoginKey(c, claudeKeyApproval(), c.Spec.ReadyMarker, c.scaled(c.Spec.ReadyTimeout()))
-	}}
-}
-
-// claudeKeyApproval is the dialog claude-code shows for a key in its
-// environment, as the env-route journey drives it.
-func claudeKeyApproval() keyApproval {
-	return exposedLoginKeys[claudeCodeAgentName].envRoute.Approval
 }
 
 // claudeSubscriptionLoginStoreRelPath is the file claude-code keeps a

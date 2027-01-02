@@ -6,20 +6,9 @@ name: fuzz
 # durations, and image references. It is deliberately
 # not a PR gate — the seed corpus and any committed crasher already run under
 # `make test`, and a time-budgeted explorer is nondeterministic — so a red run
-# here reports a crasher and never blocks a merge or a release.
+# here reports a crasher and never blocks a merge or a release. It runs nightly
+# and on dispatch only.
 on:
-  push:
-    branches: [main]
-    # Only a merge that can change a fuzz target. The targets are discovered
-    # from the sources (see the `discover` job), so this filter names the trees
-    # those sources live in rather than the packages themselves, and a merge
-    # that cannot add or change a target has nothing new for one to find. This
-    # also keeps the jobs off every dependency bump, which touches only
-    # go.mod/go.sum.
-    paths:
-      - internal/**
-      - cmd/**
-      - test/**
   schedule:
     # Depth comes from the nightly run. GitHub only runs a schedule from the
     # default branch's copy of this workflow, and always against that branch.
@@ -83,8 +72,9 @@ jobs:
         target: ${{ fromJSON(needs.discover.outputs.targets) }}
     concurrency:
       # Never cancel a run in progress: a cancelled run spends its budget
-      # without exploring, so a busy merge rate could starve exploration down to
-      # nothing. A superseded pending job is dropped; the running one finishes.
+      # without exploring, so a dispatch racing the nightly could starve
+      # exploration down to nothing. A superseded pending job is dropped; the
+      # running one finishes.
       group: fuzz-${{ matrix.target.name }}
       cancel-in-progress: false
     steps:
@@ -108,12 +98,12 @@ jobs:
           key: fuzz-corpus-${{ matrix.target.name }}-${{ github.run_id }}-${{ github.run_attempt }}
           restore-keys: fuzz-corpus-${{ matrix.target.name }}-
       - name: Fuzz ${{ matrix.target.path }} ${{ matrix.target.target }}
-        # A merge only needs the hint that nothing new broke; the nightly is
-        # where depth comes from, and a dispatch says what it wants.
+        # The nightly is where depth comes from, and a dispatch says what it
+        # wants.
         env:
           FUZZPKG: ${{ matrix.target.path }}
           FUZZTARGET: ${{ matrix.target.target }}
-          FUZZTIME: ${{ github.event_name == 'workflow_dispatch' && inputs.fuzztime || github.event_name == 'schedule' && '15m' || '60s' }}
+          FUZZTIME: ${{ github.event_name == 'workflow_dispatch' && inputs.fuzztime || '15m' }}
         run: make fuzz
       - name: Upload the crasher
         # Go writes a failing input to the package's testdata/fuzz/<Target>/ and

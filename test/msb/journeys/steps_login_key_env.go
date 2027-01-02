@@ -3,6 +3,7 @@ package journeys
 import (
 	"errors"
 	"fmt"
+	"strings"
 	"time"
 
 	"github.com/inoio/agents-sandbox/internal/sandbox/envsecret"
@@ -44,28 +45,44 @@ func StepRouteLoginKeyToStub() Step {
 	}
 }
 
-// StepApproveEnvLoginKey waits for the harness to ask whether to use the key
-// it found in its environment, which shows it found one, accepts it, and waits
-// for the harness's TUI behind the dialog.
-func StepApproveEnvLoginKey() Step {
-	return Step{
-		Name: "the harness asks to use the key from its environment, and the user accepts",
+// StepAssertEnvKeyTakenWithoutAsking waits for the harness's TUI and checks the
+// key-approval dialog never showed: agents-sandbox pre-approves the
+// ${ANTHROPIC_API_KEY} placeholder, so the key the secret injects is taken
+// directly, and the question that used to preselect "No" does not come back.
+// The failure quotes the tail, so it names the dialog it saw.
+func StepAssertEnvKeyTakenWithoutAsking() Step {
+	return AsCheck(Step{
+		Name: "the harness takes the moved key without asking",
 		Run: func(c *Context) error {
 			route, err := envRoute(c)
 			if err != nil {
 				return err
 			}
-			return approveEnvLoginKey(c, route.Approval, c.Spec.ReadyMarker, c.scaled(c.Spec.ReadyTimeout()))
+			ses, err := session(c)
+			if err != nil {
+				return err
+			}
+			if err := ses.WaitForMarker(c.Spec.ReadyMarker, c.scaled(c.Spec.ReadyTimeout())); err != nil {
+				return fmt.Errorf("the harness never became ready without the key question: %w", err)
+			}
+			question := driver.MarkerText(route.Approval.Marker)
+			if question != "" && strings.Contains(driver.MarkerText(string(ses.Output())), question) {
+				return fmt.Errorf(
+					"the harness still asked to approve the key agents-sandbox pre-approved:\n%s",
+					ses.OutputTail(),
+				)
+			}
+			return nil
 		},
-	}
+	})
 }
 
-// approveEnvLoginKey sends the select keys once the dialog shows and its
-// paint has settled, and the confirm keys once the harness repainted and
-// settled again, so the harness handles each on its own: a confirm read with the
-// select keys, or before them, would pick the preselected option. It then
-// waits for readyMarker after the confirm.
-func approveEnvLoginKey(c *Context, approval keyApproval, readyMarker string, timeout time.Duration) error {
+// answerKeyApproval sends the dialog's select keys once the dialog shows and
+// its paint has settled, and its confirm keys once the harness repainted and
+// settled again, so the harness handles each on its own: a confirm read with
+// the select keys, or before them, would pick the preselected option. It then
+// waits for the then marker that follows the dialog.
+func answerKeyApproval(c *Context, approval keyApproval, thenMarker string, timeout time.Duration) error {
 	ses, err := session(c)
 	if err != nil {
 		return err
@@ -93,7 +110,7 @@ func approveEnvLoginKey(c *Context, approval keyApproval, readyMarker string, ti
 	if err = ses.Write(approval.ConfirmKeys); err != nil {
 		return err
 	}
-	_, err = waitForFirstMarker(ses, []string{readyMarker}, confirmed, timeout)
+	_, err = waitForFirstMarker(ses, []string{thenMarker}, confirmed, timeout)
 	return err
 }
 

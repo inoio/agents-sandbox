@@ -357,10 +357,11 @@ test-msb-startup-cold: msb-reuse-root
 # nested-virt sandbox; excluded from test/check via the `msb` build tag. See
 # .operator-shared/specs/testing/msb/msb-journeys.md.
 # JOURNEY and HARNESS narrow test-msb-journeys to TestHarnessJourneys/<journey>/<harness>
-# (each an exact name; either may be left out); the suite prebuilds only those cells' images.
-# JOURNEYS_JSON names the file to write the run's test2json stream to, which
-# devtool journeys-summary renders; leave it unset for a local run that only
-# wants the readable output.
+# (each an exact name; either may be left out); SHARD narrows it to one harness
+# group from the suite's HarnessGroups table (empty runs every harness). The
+# suite prebuilds only those cells' images. JOURNEYS_JSON names the file to
+# write the run's test2json stream to, which devtool journeys-summary renders;
+# leave it unset for a local run that only wants the readable output.
 JOURNEYS_RUN = $(if $(JOURNEY)$(HARNESS),-run 'TestHarnessJourneys/^$(or $(JOURNEY),.*)$$/^$(or $(HARNESS),.*)$$')
 JOURNEYS_JSON ?=
 
@@ -370,6 +371,7 @@ test-msb-journeys: msb-reuse-root
 	AGENTS_SANDBOX_SMOKE_ROOT=$(MSB_REUSE_ROOT)/smoke \
 	AGENTS_SANDBOX_MSB_DISK_BUDGET=$(MSB_DISK_BUDGET) \
 	AGENTS_SANDBOX_JOURNEYS_JOURNEY=$(JOURNEY) AGENTS_SANDBOX_JOURNEYS_HARNESS=$(HARNESS) \
+	AGENTS_SANDBOX_JOURNEYS_SHARD=$(SHARD) \
 	$(MSB_PARALLEL_ENV) \
 	CGO_ENABLED=1 $(RUN_LOCK_SCRIPT) go run gotest.tools/gotestsum@v$(GOTESTSUM_VERSION) \
 		$(if $(JOURNEYS_JSON),--jsonfile "$(JOURNEYS_JSON)") --format "$$format" -- \

@@ -236,6 +236,48 @@ func TestRunCoveragePatchOptions(t *testing.T) {
 			wantInvocation: "/invocation",
 		},
 		{
+			name: "profile value at end after another option",
+			args: []string{"--check-clean", "--profile", "custom.out"},
+			env:  map[string]string{},
+			want: coveragepatch.Options{
+				Repo:        "/invocation",
+				Profile:     "custom.out",
+				Base:        "origin/main",
+				CheckClean:  true,
+				ResolveBase: false,
+				SkipFetch:   false,
+			},
+			wantInvocation: "/invocation",
+		},
+		{
+			name: "base value at end after another option",
+			args: []string{"--check-clean", "--base", "main"},
+			env:  map[string]string{},
+			want: coveragepatch.Options{
+				Repo:        "/invocation",
+				Profile:     "coverage.out",
+				Base:        "main",
+				CheckClean:  true,
+				ResolveBase: false,
+				SkipFetch:   false,
+			},
+			wantInvocation: "/invocation",
+		},
+		{
+			name: "repo value at end after another option",
+			args: []string{"--check-clean", "--repo", "sub"},
+			env:  map[string]string{},
+			want: coveragepatch.Options{
+				Repo:        "sub",
+				Profile:     "coverage.out",
+				Base:        "origin/main",
+				CheckClean:  true,
+				ResolveBase: false,
+				SkipFetch:   false,
+			},
+			wantInvocation: "/invocation",
+		},
+		{
 			name: "skip fetch requires exact value",
 			env:  map[string]string{"COVERAGE_PATCH_SKIP_FETCH": "true"},
 			want: coveragepatch.Options{

@@ -160,6 +160,94 @@ func TestCellElapsedUsesTheLastUsableOutputLine(t *testing.T) {
 	}
 }
 
+func TestParseBuildTimings(t *testing.T) {
+	t.Parallel()
+	report := parseStream(t, []string{
+		`{"Action":"output","Test":"TestHarnessJourneys","Output":"    launcher.go:259: prebuilt codex image for project codex in 1m2s\n"}`,
+		`{"Action":"output","Test":"TestHarnessJourneys","Output":"    launcher.go:259: prebuilt opencode2 image for project opencode2-selected in 21.133s\n"}`,
+		`{"Action":"output","Test":"TestHarnessJourneys","Output":"    launcher.go:259: prebuilt opencode2 image for project opencode2 in 5s\n"}`,
+		`{"Action":"output","Test":"TestHarnessJourneys/a/b","Output":"    launcher.go:259: prebuilt cell image for project ignored in 5s\n"}`,
+		`{"Action":"output","Test":"TestHarnessJourneys","Output":"    journeys_msb_test.go:88: first journey cell started 2m3s after suite start\n"}`,
+		`{"Action":"pass","Test":"TestHarnessJourneys/a/b","Elapsed":1}`,
+	}...)
+
+	wantBuilds := []Build{
+		{Agent: "codex", Project: "codex", Duration: "1m2s"},
+		{Agent: "opencode2", Project: "opencode2", Duration: "5s"},
+		{Agent: "opencode2", Project: "opencode2-selected", Duration: "21.133s"},
+	}
+	if diff := cmp.Diff(wantBuilds, report.Builds); diff != "" {
+		t.Errorf("builds mismatch (-want +got):\n%s", diff)
+	}
+	if report.FirstCell != "2m3s" {
+		t.Errorf("FirstCell = %q, want 2m3s", report.FirstCell)
+	}
+}
+
+// TestParseIgnoresTimingsOnNonOutputEvents pins the timing collector to output
+// events: a run or verdict event on the suite root carries no timing even when
+// its output quotes a timing line.
+func TestParseIgnoresTimingsOnNonOutputEvents(t *testing.T) {
+	t.Parallel()
+	report := parseStream(t, []string{
+		`{"Action":"run","Test":"TestHarnessJourneys","Output":"prebuilt ghost image for project nowhere in 9s\n"}`,
+		`{"Action":"pass","Test":"TestHarnessJourneys","Output":"first journey cell started 9s after suite start\n"}`,
+		`{"Action":"output","Test":"TestHarnessJourneys","Output":"prebuilt codex image for project codex in 1m2s\n"}`,
+		`{"Action":"output","Test":"TestHarnessJourneys","Output":"first journey cell started 2m3s after suite start\n"}`,
+	}...)
+	wantBuilds := []Build{{Agent: "codex", Project: "codex", Duration: "1m2s"}}
+	if diff := cmp.Diff(wantBuilds, report.Builds); diff != "" {
+		t.Errorf("builds mismatch (-want +got):\n%s", diff)
+	}
+	if report.FirstCell != "2m3s" {
+		t.Errorf("FirstCell = %q, want 2m3s", report.FirstCell)
+	}
+}
+
+// TestParseSortsBuildsByAgentThenProject pins both sort keys: the agent decides
+// first even when the project order disagrees, and equal agents tiebreak by
+// project.
+func TestParseSortsBuildsByAgentThenProject(t *testing.T) {
+	t.Parallel()
+	cases := []struct {
+		name  string
+		lines []string
+		want  []Build
+	}{
+		{
+			name: "agent order beats project order",
+			lines: []string{
+				`{"Action":"output","Test":"TestHarnessJourneys","Output":"prebuilt zed image for project aaa in 1s\n"}`,
+				`{"Action":"output","Test":"TestHarnessJourneys","Output":"prebuilt alpha image for project zzz in 2s\n"}`,
+			},
+			want: []Build{
+				{Agent: "alpha", Project: "zzz", Duration: "2s"},
+				{Agent: "zed", Project: "aaa", Duration: "1s"},
+			},
+		},
+		{
+			name: "equal agents tiebreak by project",
+			lines: []string{
+				`{"Action":"output","Test":"TestHarnessJourneys","Output":"prebuilt alpha image for project zzz in 2s\n"}`,
+				`{"Action":"output","Test":"TestHarnessJourneys","Output":"prebuilt alpha image for project aaa in 1s\n"}`,
+			},
+			want: []Build{
+				{Agent: "alpha", Project: "aaa", Duration: "1s"},
+				{Agent: "alpha", Project: "zzz", Duration: "2s"},
+			},
+		},
+	}
+	for _, testCase := range cases {
+		t.Run(testCase.name, func(t *testing.T) {
+			t.Parallel()
+			report := parseStream(t, testCase.lines...)
+			if diff := cmp.Diff(testCase.want, report.Builds); diff != "" {
+				t.Errorf("builds mismatch (-want +got):\n%s", diff)
+			}
+		})
+	}
+}
+
 func TestParseReadError(t *testing.T) {
 	t.Parallel()
 	_, err := Parse(&failingReader{})

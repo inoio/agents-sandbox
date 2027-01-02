@@ -57,13 +57,24 @@ another tool, such as `bun`, manages the directory and updates only its own lock
 
 ## Add node to the image
 
-The `opencode2` image contains no node or npm. Add them in your project's `.agents-sandbox/Dockerfile`:
+The `opencode2` image contains no node or npm. Place the `# agents-sandbox:node` comment line in your project's
+`.agents-sandbox/Dockerfile`, in its final stage before the steps that need node:
 
 ```dockerfile
 # .agents-sandbox/Dockerfile
 FROM agents-sandbox/runner-base:latest
-RUN apt-get update && apt-get install -y --no-install-recommends nodejs npm && rm -rf /var/lib/apt/lists/*
+# agents-sandbox:node
 ```
+
+The launcher replaces the marker line with a copy of the Node 24 (`node`, `npm`, `npx`) that the launcher's tool stage
+builds, so the steps after the marker see it and the build downloads nothing: the copy carries the tool stage's
+install into the image. The tool stage trusts the CAs the runtime publishes (the active interception CA, and the host
+trust store when it ships one) plus any CA file you list in `build-ca-certificates`; a proxy's CA outside those sources
+must be configured, or the Node download in the tool stage can fail. See
+[Trust the Sandbox CA in Docker]({% link recipes/docker-ca-trust.md %}), and
+[Runner Image]({% link runner-image.md %}#node-and-the-agent) for the marker's mechanics.
+Replace a line of an older recipe that installed node with `RUN` by the marker line. A Dockerfile that still holds
+that `RUN` install keeps building.
 
 Every project whose sandbox should load the plugins needs this. See [Runner Image]({% link runner-image.md %}) for how
 the project Dockerfile is built.

@@ -588,6 +588,53 @@ func TestRenderDockerfileNodeAgentNodeRuns(t *testing.T) {
 	}
 }
 
+// TestRenderDockerfileNodeMarkerRunsInImage builds the image a project
+// Dockerfile with the node marker composes for an agent that brings no node of
+// its own, and runs node, npm, and npx in it: the marker must leave a working
+// install while the final-stage body downloads nothing, so it also has to build
+// with a configured build CA, which is where the retired offered RUN block
+// needed Debian's node.
+//
+//nolint:tparallel // mutates the process-global docker.Get; sibling tests must not overlap
+func TestRenderDockerfileNodeMarkerRunsInImage(t *testing.T) {
+	origGet := docker.Get
+	docker.Get = docker.RealClient
+	t.Cleanup(func() { docker.Get = origGet })
+
+	a := agentOpencode(t)
+	version := integrationAgentVersion(t, a)
+	project := []byte("FROM agents-sandbox/runner-base:latest\n" + NodeMarker + "\n")
+	rendered := renderBytesVersion(t, a, version, project, dockerOff)
+
+	for name, buildWithConfiguredCA := range map[string]bool{
+		"managed":          false,
+		"managed-build-ca": true,
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			tag := "agents-sandbox/it-node-marker-" + name
+			t.Cleanup(func() { removeTestImage(t, tag) })
+			if buildWithConfiguredCA {
+				bundle, err := assembleBuildCACertificates([]string{
+					writeCertificatePEM(t, t.TempDir(), "configured-build-ca.pem", "node-marker-build-ca"),
+				}, t.TempDir(), productionBuildCASourcePaths())
+				if err != nil {
+					t.Fatalf("assemble build CA certificates: %v", err)
+				}
+				buildDockerfileTagWithBuildCACertificates(t, a, rendered, version, tag, bundle)
+			} else {
+				buildDockerfileTag(t, a, rendered, version, false, tag)
+			}
+			for _, command := range []string{"node --version", "npm --version", "npx --version"} {
+				result := runDockerCLI(t, "run", "--rm", tag, "bash", "-lc", command)
+				if result.err != nil {
+					t.Errorf("%q failed in the built image: %v\n%s", command, result.err, result.combinedOutput())
+				}
+			}
+		})
+	}
+}
+
 // requireLibraryAbsent fails the test when the image's dynamic linker cache
 // lists library, so a guard that depends on its absence cannot silently pass
 // against a base that provides it.
@@ -829,6 +876,38 @@ func buildDockerfileTagSetting(
 ) {
 	t.Helper()
 	buildDockerfileTagSettingOutput(t, a, dockerfile, agentVersion, dockerSetting, tag, nil)
+}
+
+// buildDockerfileTagWithBuildCACertificates builds like buildDockerfileTag does,
+// with an explicit build-CA bundle in place of the discovered one, so a test can
+// exercise a configured CA without the host publishing one.
+func buildDockerfileTagWithBuildCACertificates(
+	t *testing.T,
+	a agent.Agent,
+	dockerfile []byte,
+	agentVersion string,
+	tag string,
+	buildCACertificates string,
+) {
+	t.Helper()
+	ctx := imageBuildContext(t)
+	requireDockerDaemon(t, ctx)
+
+	req := testBuildRequest(dockerfile, agentVersion, "", "", imageIdentity{})
+	req.plan.rendered, req.plan.dockerfileID = withTestImageLabel(req.plan.rendered, agentVersion)
+	req.buildCACertificates = buildCACertificates
+	req.cacheFrom, req.cacheTo = imageCacheEnv(sanitizeTag(tag))
+	if err := buildImage(
+		ctx,
+		docker.Get(),
+		a,
+		req,
+		tag,
+		false,
+		func(string) {},
+	); err != nil {
+		t.Fatalf("docker image build failed: %v", err)
+	}
 }
 
 func buildDockerfileTagSettingOutput(

@@ -22,7 +22,7 @@ during [step 9](SKILL.md#9-post-release).
 | plantuml | `1.2026.10` | `.agents-sandbox/Dockerfile`, `.github/workflows/pages.yml` |
 | ast-grep-cli | `0.51.4` | `.agents-sandbox/Dockerfile` (`ARG AST_GREP_VERSION`) |
 | operator-helper | `1.14.1` | `.agents-sandbox/Dockerfile` (`ARG OPERATOR_HELPER_VERSION`) |
-| Node | `v24.24.0` | `internal/sandbox/image/dockerfile.go` (`nodeVersion`), `docs/runner-image.md`, `.operator-shared/specs/runner-image/image-composition.md` — see below |
+| Node | `v24.24.0` | `internal/sandbox/image/dockerfile.go` (`nodeVersion`), `docs/runner-image.md`, `docs/recipes/opencode-plugin-dependencies.md`, `.operator-shared/specs/runner-image/image-composition.md` — see below |
 | Docker Engine (in-VM) | `29.10.2` | `internal/sandbox/image/dockerfile.go` (`dockerVersion`), asserted in `internal/sandbox/image/build_test.go` and `dockerfile_test.go` |
 | Docker Buildx | `v0.39.1` | `internal/sandbox/image/dockerfile.go` (`buildxVersion`), asserted in `internal/sandbox/image/dockerfile_test.go` |
 | Docker Compose | `v5.8.1` | `internal/sandbox/image/dockerfile.go` (`composeVersion`), asserted in `internal/sandbox/image/dockerfile_test.go` |

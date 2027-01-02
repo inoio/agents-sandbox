@@ -175,10 +175,6 @@ func reportBaseResolveError(stderr io.Writer, err error) int {
 		)
 		return 1
 	}
-	if resolveErr, ok := errors.AsType[*basefetch.ResolveError](err); ok {
-		fmt.Fprintf(stderr, "check-base-merge: cannot resolve base ref: %s\n", resolveErr.Base)
-		return 1
-	}
 	return fail(stderr, err)
 }
 

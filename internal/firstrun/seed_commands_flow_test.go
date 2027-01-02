@@ -3,8 +3,10 @@ package firstrun
 import (
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
+	"github.com/google/go-cmp/cmp"
 	"github.com/stretchr/testify/require"
 
 	"github.com/inoio/agents-sandbox/internal/configpaths"
@@ -19,6 +21,71 @@ const (
 	commandDeclined   = `"declined":{"type":"local","command":["echo","no"]}`
 	commandRemote     = `"context7":{"type":"remote","url":"https://mcp.context7.com/mcp","oauth":false}`
 )
+
+// The command dry run keeps the plugin answer already given, so the commands
+// offer and the summary are reached whichever way the plugin question was
+// answered.
+func TestSeedReachesCommandsAndSummaryAfterThePluginQuestion(t *testing.T) {
+	const plugin = "@nearnorth/opencode-lint@1.2.0"
+	document := `{"share":"manual","plugin":["` + plugin + `"],` +
+		`"mcp":{"servers":{"local":{"type":"local","command":["echo","hi"]}}}}`
+
+	for _, testCase := range []struct {
+		name     string
+		decision PluginDecision
+		leftOut  []string
+	}{
+		{name: "left out", decision: PluginLeaveOut, leftOut: []string{plugin}},
+		{name: "imported", decision: PluginImport, leftOut: nil},
+	} {
+		t.Run(testCase.name, func(t *testing.T) {
+			var askedPlugins []string
+			commandOffers, summaries := 0, 0
+			slugDir, result, err := opencode2Seed(t, map[string]string{"opencode.jsonc": document}, SeedOptions{
+				SelectPlugin: decidePlugins(&askedPlugins, map[string]PluginDecision{plugin: testCase.decision}),
+				SelectCommands: func(offer CommandOffer) ([]transfer.Command, bool) {
+					commandOffers++
+					return offer.Runnable, true
+				},
+				ChooseSettings: func(offer SummaryOffer) SummaryAnswer {
+					summaries++
+					return takeEverySetting(offer)
+				},
+			})
+
+			require.NoError(t, err)
+			observed := struct {
+				AskedPlugins   []string
+				CommandOffers  int
+				Summaries      int
+				LeftOutPlugins []string
+			}{
+				AskedPlugins:   askedPlugins,
+				CommandOffers:  commandOffers,
+				Summaries:      summaries,
+				LeftOutPlugins: result.LeftOutPlugins,
+			}
+			want := struct {
+				AskedPlugins   []string
+				CommandOffers  int
+				Summaries      int
+				LeftOutPlugins []string
+			}{
+				AskedPlugins:   []string{plugin},
+				CommandOffers:  1,
+				Summaries:      1,
+				LeftOutPlugins: testCase.leftOut,
+			}
+			if diff := cmp.Diff(want, observed); diff != "" {
+				t.Fatalf("unexpected offers (-want +got):\n%s", diff)
+			}
+			managed, ok := managedOpencode2(slugDir, "opencode.jsonc")
+			require.True(t, ok)
+			require.Contains(t, managed, "echo")
+			require.Equal(t, testCase.decision == PluginImport, strings.Contains(managed, plugin))
+		})
+	}
+}
 
 func TestSeedOffersCommandsBeforeTheLockAndKeepsDeclinedAndBlockedOut(t *testing.T) {
 	restore := acquireSeedLock

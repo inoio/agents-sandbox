@@ -71,18 +71,17 @@ func TestChoosePluginAsksToImportOrLeaveOutNamingTheLostCheck(t *testing.T) {
 	}
 }
 
+// The question about an entry that cannot be imported names its cause and the
+// cost of leaving it out, and nothing else: how to use it anyway stays with the
+// left-out report and the docs.
 func TestChoosePluginSaysWhyAPluginCannotBeImported(t *testing.T) {
-	const learnRefuses = "learn mode then refuses to save changes to that file"
 	for _, refused := range []struct {
 		kind  transfer.PluginKind
-		wants []string
+		cause string
 	}{
-		{transfer.PluginLocalPath, []string{"it is a local path", "copy the plugin file or directory into `/s/opencode2/plugins/`"}},
-		{transfer.PluginWithOptions, []string{"it carries options", "add it to `/s/opencode2/opencode.json` yourself after the import", learnRefuses}},
-		{transfer.PluginOtherSource, []string{
-			"an exact version", "add it to `/s/opencode2/opencode.json` yourself after the import", learnRefuses,
-			"a plain package name needs `plugins.**` in `learn.safe-key-patterns`",
-		}},
+		{transfer.PluginLocalPath, "it is a local path"},
+		{transfer.PluginWithOptions, "it carries options"},
+		{transfer.PluginOtherSource, "an exact version"},
 	} {
 		offer := firstrun.PluginOffer{
 			Agent: "opencode2", HostPath: "/h/opencode.json", ScopeDir: "/s/opencode2",
@@ -94,9 +93,38 @@ func TestChoosePluginSaysWhyAPluginCannotBeImported(t *testing.T) {
 			if got := choosePlugin(ui, offer); got != want {
 				t.Errorf("kind %v answer %v decided %v, want %v", refused.kind, answer, got, want)
 			}
-			requireInPrompt(t, ui.ConfirmCalls[0], append(refused.wants,
+			requireInPrompt(t, ui.ConfirmCalls[0], append([]string{refused.cause},
 				"the plugin `p` cannot be imported", "Import the rest without it?",
 				"such as before a tool call, is then missing")...)
+			for _, gone := range []string{
+				"To use it, ", "learn mode then refuses to save", "learn.safe-key-patterns",
+			} {
+				if strings.Contains(ui.ConfirmCalls[0], gone) {
+					t.Errorf("kind %v prompt = %q, want no %q", refused.kind, ui.ConfirmCalls[0], gone)
+				}
+			}
+		}
+	}
+}
+
+// An entry that cannot be imported defaults to going on without it: Enter keeps
+// the rest of the import, and only an explicit no, like a prompt that fails,
+// ends it. The importable entry keeps its no default, since accepting it runs
+// unreviewed code.
+func TestChoosePluginDefaultsToKeepingTheRestWhenTheEntryCannotBeImported(t *testing.T) {
+	for _, kind := range []transfer.PluginKind{
+		transfer.PluginLocalPath, transfer.PluginWithOptions, transfer.PluginOtherSource,
+	} {
+		ui := &defaultRecorder{Mock: &termiotest.Mock{IsInteractiveResult: true, ConfirmResult: true}, defaults: nil}
+
+		if got := choosePlugin(ui, firstrun.PluginOffer{
+			Agent: "opencode2", HostPath: "/h/opencode.json", ScopeDir: "/s/opencode2",
+			Plugin: transfer.Plugin{List: "plugins", Index: 0, Shown: "p", Kind: kind},
+		}); got != firstrun.PluginLeaveOut {
+			t.Errorf("kind %v decided %v, want leave out", kind, got)
+		}
+		if !slices.Equal(ui.defaults, []bool{true}) {
+			t.Errorf("kind %v defaults = %v, want the rest question to default to yes", kind, ui.defaults)
 		}
 	}
 }
@@ -610,15 +638,24 @@ func TestRunFirstRunMenuSeedsPiSettingsAndStartsLearning(t *testing.T) {
 		}
 	}
 
+	report := "  " + seeded + "\n    packages: "
 	wantInfos := []string{
-		"first-run setup: left out packages of your host config; it is not part of the import",
-		"first-run setup: left out httpProxy of your host config; it is not part of the import",
 		"first-run setup: left out what pi recorded about its own use on your host: lastChangelogVersion",
 	}
 	for _, want := range wantInfos {
 		if !slices.Contains(ui.InfoCalls, want) {
 			t.Errorf("info messages = %q, want %q", ui.InfoCalls, want)
 		}
+	}
+	var reports []string
+	for _, info := range ui.InfoCalls {
+		if strings.Contains(info, report) && strings.Contains(info, "\n    httpProxy: ") {
+			reports = append(reports, info)
+		}
+	}
+	// Once at the end of setup and once more after the session.
+	if len(reports) != 2 || reports[0] != reports[1] {
+		t.Errorf("info messages = %q, want the not-imported list twice", ui.InfoCalls)
 	}
 	if !captured().Learn {
 		t.Error("session.Run did not see opts.Learn for the host-seed choice")
@@ -959,8 +996,8 @@ func TestRunSeedAsksPerSkillWithScripts(t *testing.T) {
 			if _, err := os.Stat(filepath.Join(skillsDir, "release")); !errors.Is(err, os.ErrNotExist) {
 				t.Errorf("the declined skill was copied: %v", err)
 			}
-			leftOut := "first-run setup: left out the skill `skills/release`; it stays on your host"
-			if !slices.Contains(ui.InfoCalls, leftOut) {
+			leftOut := "  " + filepath.Join(skillsDir, "release") + "\n    skill `skills/release`: you left it out"
+			if infos := strings.Join(ui.InfoCalls, "\n"); !strings.Contains(infos, leftOut) {
 				t.Errorf("info messages = %q, want %q", ui.InfoCalls, leftOut)
 			}
 		})
@@ -1441,14 +1478,15 @@ func TestRunFirstRunSeedShowsTheImportSummary(t *testing.T) {
 		"accept": {
 			answers:     []string{"a", "l", "l"},
 			wantManaged: []string{"share"}, wantAbsent: []string{"jira", "srv", "theme"},
-			wantInfo: []string{"left out mcp.servers.jira of your host config", "left out mcp.servers.srv"},
+			wantInfo: []string{"    mcp.servers.jira: ", "    mcp.servers.srv: "},
 		},
 		"take everything": {
 			answers:     []string{"c", "a"},
 			numbers:     "2-4",
 			wantManaged: []string{"theme", "docs", "npx"}, wantAbsent: []string{"jira", "tok-AAAAAAAAAAAA"},
 			wantSaved: []string{"theme", "mcp.servers.srv.**"},
-			wantInfo:  []string{"stored the token of mcp.servers.docs.headers.Authorization as a secret for mcp.example.com"},
+			wantInfo: []string{"stored the token of mcp.servers.docs.headers.Authorization as a secret for " +
+				"mcp.example.com (authorization header only)"},
 		},
 		"nothing": {
 			answers:  []string{"n"},
@@ -2039,6 +2077,80 @@ func TestCreateReferencedSecretsNamesTheHeaderAFieldLimitsAndNeverAValue(t *test
 		!strings.Contains(prompt, "  KEY_B -> b.example.com (Authorization header only)\n") ||
 		!strings.Contains(prompt, "  KEY_C -> c.example.com (authentication headers only)\n") {
 		t.Errorf("prompt = %q, want each variable with its host and only the header-limited one marked", prompt)
+	}
+}
+
+// defaultRecorder keeps the default answer each Confirm offers.
+type defaultRecorder struct {
+	*termiotest.Mock
+
+	defaults []bool
+}
+
+func (r *defaultRecorder) Confirm(prompt string, defaultYes bool) (bool, error) {
+	r.defaults = append(r.defaults, defaultYes)
+	return r.Mock.Confirm(prompt, defaultYes)
+}
+
+// The offer's explanation reads as one point per line: the tables above it list
+// the secrets, and the sentences below answer one thing each.
+func TestCreateReferencedSecretsSplitsItsExplanationIntoLines(t *testing.T) {
+	ui := &termiotest.Mock{IsInteractiveResult: true, ConfirmResult: true}
+
+	createReferencedSecrets(ui, firstrun.SecretOffer{Agent: "opencode2", Secrets: []transfer.MissingSecret{
+		{EnvVar: "KEY_A", Host: "a.example.com", HeaderFields: nil, Path: nil},
+	}})
+
+	if diff := cmp.Diff([]string{
+		"opencode2's host config references secrets that nothing declares:",
+		"  KEY_A -> a.example.com",
+		"Create them from the environment variables of the same name?",
+		"They are stored as secrets for this repository and sent only to the named host; the value is never " +
+			"copied into the VM.",
+		"A variable of that name exists there holding a placeholder, so other tools reading it see the placeholder.",
+		"Declining stores nothing; a setting that needs one of them is then left out, or the import is refused.",
+	}, strings.Split(ui.ConfirmCalls[0], "\n")); diff != "" {
+		t.Errorf("lines (-want +got):\n%s", diff)
+	}
+}
+
+func TestCreateReferencedSecretsDefaultsToYes(t *testing.T) {
+	ui := &defaultRecorder{Mock: &termiotest.Mock{IsInteractiveResult: true, ConfirmResult: true}, defaults: nil}
+
+	createReferencedSecrets(ui, firstrun.SecretOffer{Agent: "opencode2", Secrets: nil})
+
+	if !slices.Equal(ui.defaults, []bool{true}) {
+		t.Errorf("defaults = %v, want the offer to default to yes", ui.defaults)
+	}
+}
+
+// Only the secret offer defaults to yes: the plugin offer does for an entry it
+// cannot import, which keeps the rest without running it. Each question below
+// lets the host's code or an unreviewed file into the sandbox.
+func TestImportQuestionsAboutCodeDefaultToNo(t *testing.T) {
+	var commands firstrun.CommandOffer
+	var hooks firstrun.HookOffer
+	oneCommand, oneHook := commands, hooks
+	oneCommand.Runnable = make([]transfer.Command, 1)
+	oneHook.Runnable = make([]transfer.Hook, 1)
+	questions := map[string]func(ui *defaultRecorder){
+		"skill":               func(ui *defaultRecorder) { importSkill(ui, firstrun.SkillOffer{}) },
+		"plugin":              func(ui *defaultRecorder) { choosePlugin(ui, firstrun.PluginOffer{}) },
+		"no runnable command": func(ui *defaultRecorder) { selectRunnableCommands(ui, commands) },
+		"one command":         func(ui *defaultRecorder) { chooseEachCommand(ui, oneCommand) },
+		"no runnable hook":    func(ui *defaultRecorder) { selectRunnableHooks(ui, hooks) },
+		"one hook":            func(ui *defaultRecorder) { chooseEachHook(ui, oneHook) },
+	}
+	for name, ask := range questions {
+		t.Run(name, func(t *testing.T) {
+			ui := &defaultRecorder{Mock: &termiotest.Mock{IsInteractiveResult: true}, defaults: nil}
+
+			ask(ui)
+
+			if !slices.Equal(ui.defaults, []bool{false}) {
+				t.Errorf("defaults = %v, want one question defaulting to no", ui.defaults)
+			}
+		})
 	}
 }
 
@@ -2655,8 +2767,8 @@ func TestRunFirstRunSeedReportsEveryHookItLeftOut(t *testing.T) {
 
 	infos := strings.Join(ui.InfoCalls, "\n")
 	for _, want := range []string{
-		"left out the Stop hook `say done`: say drives the host desktop",
-		"left out the Notification hook `osascript -e 1`: osascript drives the host desktop",
+		"    Stop hook: say drives the host desktop",
+		"    Notification hook: osascript drives the host desktop",
 	} {
 		if !strings.Contains(infos, want) {
 			t.Errorf("info lines = %q, want %q", infos, want)
@@ -2684,15 +2796,19 @@ func TestRunFirstRunSeedAsksPerPluginAndReportsTheOnesLeftOut(t *testing.T) {
 	testutil.WriteFile(t, hostConfigDir, "opencode.jsonc", `{"share":"disabled","plugins":["a"]}`)
 	ui.IsInteractiveResult = true
 	ui.ConfirmFn = func(prompt string) bool { return !strings.Contains(prompt, "import the plugin") }
-	ui.SelectFn = func(string, []termio.Choice, string) (string, error) {
-		return string(firstrun.ChoiceLearnFromHost), nil
+	ui.SelectFn = func(_ string, choices []termio.Choice, defaultKey string) (string, error) {
+		learn := string(firstrun.ChoiceLearnFromHost)
+		if slices.ContainsFunc(choices, func(choice termio.Choice) bool { return choice.Key == learn }) {
+			return learn, nil
+		}
+		return defaultKey, nil
 	}
 
 	if err := root.Execute(); err != nil {
 		t.Fatalf("run: %v", err)
 	}
 
-	const want = "first-run setup: left out the plugin `a`"
+	const want = "    plugin `a`: you left it out"
 	if infos := strings.Join(ui.InfoCalls, "\n"); !strings.Contains(infos, want) {
 		t.Errorf("info lines = %q, want %q", infos, want)
 	}

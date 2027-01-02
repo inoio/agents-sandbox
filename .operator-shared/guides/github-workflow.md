@@ -121,9 +121,10 @@ Two labels gate review behaviour, both repo-scoped and created once by a maintai
 
 1. Wait for the seven required checks: `lint`, `test`, `race`, `deadcode`, `changelog`, `hermetic`, and
    `integration (docker build)`. On a harness-sensitive change (an agent profile, the launcher run path, the runner
-   image, the SDK adapter, the harness suites, or the module pin) the `msb (smoke) / msb (nested)` and
-   `msb (journeys) / msb (nested)` checks are required too; on any other change that workflow's gate skips them and the
-   skipped checks count as satisfied.
+   image, the SDK adapter, the harness suites, or the module pin) the `msb (smoke) / msb (nested)`,
+   `msb (journeys, group-a) / msb (nested)`, and `msb (journeys, group-b) / msb (nested)` checks are required too;
+   they replace the old single `msb (journeys) / msb (nested)` context. On any other change that workflow's gate
+   skips them and the skipped checks count as satisfied.
 2. Enqueue it once they pass, through the REST async merge pinned to the head SHA (it fails until
    the required checks pass), or the maintainer's "Merge when ready" button:
 

@@ -2,7 +2,6 @@ package ciguards
 
 import (
 	"fmt"
-	"os"
 	"regexp"
 	"strings"
 )
@@ -38,12 +37,9 @@ func (c *checker) checkExemptSites() {
 		sortedUnique(c.globsFromChangesRegex(classifyRules)),
 	)
 	c.assertPathsIgnoreBlocks("mutation.yml", mutationYML, 1)
-	c.assertPathsIgnoreBlocks("codeql.yml", codeqlYML, 2)
+	c.assertPathsIgnoreBlocks("codeql.yml", codeqlYML, 1)
 
-	docsPattern, ok := rawConstant(classifyRules, "DocsPattern")
-	if !ok {
-		docsPattern = ""
-	}
+	docsPattern, _ := rawConstant(classifyRules, "DocsPattern")
 	if docsPattern != "^docs/" {
 		c.reportf(
 			"internal/devtool/classify/rules.go: DocsPattern must be '^docs/' (found '%s')",
@@ -100,11 +96,7 @@ func dirPrefixGlobs(body string) []string {
 }
 
 func rawConstant(file, name string) (string, bool) {
-	data, err := os.ReadFile(file)
-	if err != nil {
-		return "", false
-	}
-	for _, line := range splitLines(string(data)) {
+	for _, line := range splitLines(readText(file)) {
 		if !strings.Contains(line, name+" = ") {
 			continue
 		}
@@ -119,11 +111,7 @@ func rawConstant(file, name string) (string, bool) {
 }
 
 func containsTrimmedLine(file, wanted string) bool {
-	data, err := os.ReadFile(file)
-	if err != nil {
-		return false
-	}
-	for _, line := range splitLines(string(data)) {
+	for _, line := range splitLines(readText(file)) {
 		if strings.TrimSpace(line) == wanted {
 			return true
 		}
@@ -132,14 +120,10 @@ func containsTrimmedLine(file, wanted string) bool {
 }
 
 func globsFromPathsIgnore(file string) []string {
-	data, err := os.ReadFile(file)
-	if err != nil {
-		return nil
-	}
 	var output []string
 	seen := false
 	inBlock := false
-	for _, line := range splitLines(string(data)) {
+	for _, line := range splitLines(readText(file)) {
 		if pathsIgnoreLinePattern.MatchString(line) {
 			if seen {
 				output = append(output, "--block--")

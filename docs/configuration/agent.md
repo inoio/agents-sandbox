@@ -212,6 +212,42 @@ it in a snippet, or let [learn mode]({% link learn-your-setup.md %}) propose it.
 
 See the [permissions example](#example-permissions) for a concrete snippet.
 
+### Claude Code MCP servers
+
+Claude Code reads its user-scope MCP servers from `mcpServers` in `~/.claude.json`. Put a `{"mcpServers": {...}}` file
+at `claude/mcp.json` in any launcher config dir — `~/.config/agents-sandbox/claude/`,
+`~/.config/agents-sandbox/<slug>/claude/`, or `.agents-sandbox/claude/`. Later scopes win whole server entries by name.
+Each start merges the result into user-scope `mcpServers` of the VM's `~/.claude.json`, beside claude-code's state
+defaults. The launcher owns only the server entries it writes, each as a whole: every other key and every server added
+in the VM under another name stays, a changed entry is replaced whole, and a server dropped from `mcp.json` is removed
+on the next start using a base recorded on the home volume. `mcp.json` is not mirrored to `~/.claude/mcp.json`. A
+missing `mcp.json` is ignored. A valid JSON object without an `mcpServers` key, such as `{}`, contributes no entries
+and is not a warning; a server it no longer supplies is removed unless another scope still supplies it. A `mcp.json`
+that cannot be read or whose `mcpServers` value is not a JSON object is named in a warning. On such a start the servers
+and the recorded base stay as they are: the launcher replaces or removes server entries only once every `mcp.json`
+that exists was read and decoded, so a broken file cannot drop servers an earlier start wrote.
+The VM file is written only when the result differs, preserving exact numbers; a `~/.claude.json` that cannot be read
+or is not a JSON object is left alone with a warning. A change that a running Claude Code writes to `~/.claude.json` at
+the very moment the launcher rewrites it can be lost (the launcher writes only when the merged file changed, whether a
+server entry changed or a state default the launcher fills in was missing).
+
+To add a server by hand inside the sandbox instead, run
+`claude mcp add --scope user --transport http <name> <url>`; servers under names the launcher does not own stay in the
+file. Keep credentials out of `mcp.json` as for every file in these config directories — see
+the warning in [Config snippet merge](#config-snippet-merge) — and reference them through the environment or
+[Secrets]({% link configuration/secrets.md %}).
+
+```json
+{
+  "mcpServers": {
+    "docs": {
+      "type": "http",
+      "url": "https://mcp.example.com/mcp"
+    }
+  }
+}
+```
+
 ## Verbatim config directory mirror
 
 Beyond the snippet merge, the `<agent>` config directories (`~/.config/agents-sandbox/<agent>/`,
@@ -272,7 +308,10 @@ The drop-in copy is scoped to the agent's settings and, for opencode2, its crede
   directories (runtime state and the machine-managed `.credentials.json` are not copied). `settings.json` can hold keys
   and tokens in its `env` block, which are copied with it.
 - **codex** — from `~/.codex`: `config.toml`, `AGENTS.md`, `AGENTS.override.md`, and the `skills/` directory
-  (sessions, logs, and the `auth.json` login cache are not copied). `config.toml` can hold a provider's
+  (sessions, logs, and the `auth.json` login cache are not copied). `~/.codex/prompts/` is not copied either:
+  Codex removed custom prompts in version 0.118.0 (openai/codex
+  [#16115](https://github.com/openai/codex/pull/16115), March 2026), and 0.118.0 and newer read nothing in that
+  directory. `config.toml` can hold a provider's
   `experimental_bearer_token` and MCP servers' `env` and `http_headers`, which are copied with it.
 - **hermes** — `~/.hermes/config.yaml` (the rest of `~/.hermes` — `state.db`, `sessions/`, `memories/`, `skills/` — is
   runtime state and is not copied; credentials in `~/.hermes/.env` are never copied). `config.yaml` can hold a
@@ -376,8 +415,13 @@ codex logs in inside the VM, and kimi-code, qwen-code, grok-build, and mistral-v
   stores are machine-managed and not hand-provisioned, so env vars are the supported channel here. Don't sign in to a
   Console account with `/login` inside the VM: claude-code keeps that login's OAuth tokens in plain text in
   `~/.config/anthropic/credentials/default.json` on the home volume. Declare a Console API key as an
-  `ANTHROPIC_API_KEY` env secret for `api.anthropic.com` instead; `/logout` removes a login `/login` stored. claude-code asks once whether to use an `ANTHROPIC_API_KEY` from its environment: answer **Yes**,
-  since its preselected **No** leaves the key unused. It remembers the answer in the home volume.
+  `ANTHROPIC_API_KEY` env secret for `api.anthropic.com` instead; `/logout` removes a login `/login` stored. claude-code
+  asks once whether to use an `ANTHROPIC_API_KEY` from its environment, preselecting **No**, and remembers the answer in
+  the home volume; agents-sandbox therefore pre-approves the `${ANTHROPIC_API_KEY}` placeholder in `~/.claude.json`
+  (`customApiKeyResponses`): the placeholder is the only value that variable takes in the VM and no real key can match
+  it, so an injected key is taken without asking. The approval is written only while `~/.claude.json` holds no
+  `customApiKeyResponses` yet, so an answer you already stored there — a stored **No** included — stays as it is, and a
+  key you set another way still asks.
 - **codex** — the interactive Codex CLI reads its login from `~/.codex/auth.json`, not from an env var, so you log in
   once inside the VM (see [Codex login](#codex-login)). The host `auth.json` is not copied because a ChatGPT login
   rotates its refresh token, and a second copy using it would sign the host out.
@@ -448,7 +492,8 @@ key from the variable, and the VM only sees its placeholder. Codex does not expa
 literal `experimental_bearer_token` cannot take a placeholder. When the first-run "Learn from my host setup" or learn
 mode finds one, it moves the key into `env.secret.yaml` and rewrites the entry to `env_key` naming a variable derived
 from the provider id (`corp` becomes `CORP_API_KEY`). With the strict transfer, the first-run import also
-[offers to create the secret]({% link learn-your-setup.md %}#codex-config) for an `env_key` nothing declares. With
+[offers to create the secret]({% link learn-your-setup.md %}#codex-config) for an `env_key` or an MCP server's
+`bearer_token_env_var` nothing declares. With
 [`experimental.strict-config-transfer`]({% link learn-your-setup.md %}#codex-config), a learning session saves only its
 reviewed plain settings; provider entries and keys stay fixed, and changing either refuses the save. Learn mode still
 offers a literal key as a secret, but set `env_key` in your own `config.toml`.

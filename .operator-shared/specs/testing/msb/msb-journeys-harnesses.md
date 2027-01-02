@@ -24,7 +24,10 @@ The per-harness adapter facts and per-journey sections of the journeys design; t
   session.
 - **codex:** a Responses provider in a `config*.toml` snippet (it ignores `OPENAI_BASE_URL`, and `-c` switches it
   to embedded mode), a dummy `auth.json` past its sign-in screen; `exec_command` with a quoted shell line;
-  `resume --last`; its title is a tool-less main-model request. Its logins are the login journey's (below).
+  `resume --last`; its title is a tool-less main-model request. Its startup draft paints a provisional composer
+  before the live status line appears; an Enter there only records a submission intent and keeps the text,
+  which blocks Ctrl-D, so `Drive.ReadyMarker` waits for the status line's `· /workspace` item before a journey
+  types a prompt. Its logins are the login journey's (below).
 - **pi:** a `models.json` provider through `home:`, `--model stub/stub`, `write` with `path`, `--continue`.
   A `settings-journeys.json` launcher snippet sets `radiusIntroShown`, so pi 1.9.1's one-time full-screen Pi → Radius
   intro does not take the keyboard on a fresh home and hide the stub's reply. Its screen is up before its startup ends, and a prompt submitted then gets "Startup is still in progress"
@@ -143,8 +146,10 @@ at the provider. opencode2 imports a literal `provider.anthropic` key and claude
   observation proxy replaces the configured outbound proxy, so the journey quits it, stops the VM, and runs again
   under the `public` profile.
 - **The harness's state is seeded once.** The startup smoke's seeds are `home:` files, which the launcher writes again
-  for every client that attaches. Before the later run the journey drops them: otherwise a `shell` beside claude-code
-  overwrites `~/.claude.json`, and with it the approval of the key, and the turn answers `Not logged in`.
+  for every client that attaches. Before the later run the journey drops them, so the launcher's provisioning cannot
+  overwrite what the harness recorded in its own state file since. The key's approval does not ride on those seeds:
+  the launcher pre-approves the placeholder unconditionally in its own provisioning of claude-code's state file, and
+  it never rewrites an answer claude-code stored there.
 - **Evidence.** The VM's variable does not hold the key; the managed config the harness reads names it by reference
   (the placeholder, for codex the variable's name), and the post-turn closing check finds no raw host key in the VM's
   home volume or environment. The earlier config check also covers the VM's system config. Credential-bearing shell
@@ -195,8 +200,9 @@ adapters provide the shell command that stores a login, a status command, and a 
 gateway (disjoint from `public`), so no connection reaches a real provider (DNS queries still resolve upstream):
 
 - **A full OAuth login.** A stub authorization server on the host (`StubOAuthServer`) guards a stub MCP server
-  the harness's way declares (`MCP.HomeFiles`, `MCP.Snippets`, or `MCP.ProjectFiles`; claude-code reads its servers
-  from the project's `.mcp.json`). The harness's sign-in runs the whole flow: the MCP endpoint's 401 names the
+  the harness's way declares (`MCP.HomeFiles`, `MCP.Snippets`, `MCP.LauncherFiles`, or `MCP.ProjectFiles`;
+  claude-code reads its servers from its launcher `claude/mcp.json`, merged into the VM's user-scope
+  `~/.claude.json`, and its cell checks that `claude mcp list` shows the server). The harness's sign-in runs the whole flow: the MCP endpoint's 401 names the
   protected-resource metadata, the harness registers a client, the opener hands the authorize link to the fake
   browser, which follows the server's redirect to the callback on the host loopback, the forwarder replays it
   into the VM, and the harness exchanges the code with its PKCE verifier (the stub issues a token only for a

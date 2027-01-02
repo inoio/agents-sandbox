@@ -144,6 +144,13 @@ func (r policyRow) saved() policyRow {
 	return r
 }
 
+// uncompared returns the row with a decision the write-back does not compare at
+// its own path; the rows below carry their comparisons.
+func (r policyRow) uncompared() policyRow {
+	r.rule = saveUnreviewed
+	return r
+}
+
 // leftOut returns the row with a value the write-back holds at no baseline.
 func (r policyRow) leftOut() policyRow {
 	r.rule = saveLeftOut

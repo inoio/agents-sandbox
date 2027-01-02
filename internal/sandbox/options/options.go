@@ -64,6 +64,9 @@ type RunOptions struct {
 	// on the resolved config; it is not a config key or a CLI flag, mirroring
 	// ResolvedAgent.
 	ConfigSlug string
+	// NotImportedReport is the first-run setup's list of what stayed on the
+	// host, shown again when the session ends. Never set from config or flags.
+	NotImportedReport string
 	// WorkspaceBind, when non-nil, is the preflight's sensitive-bind assessment.
 	// prepare re-resolves the identity and refuses a bind root that moved after
 	// preflight (for example a .git change during runtime preparation), so an

@@ -121,19 +121,20 @@ func TestPiConfigUnitNamesItsSettingsFile(t *testing.T) {
 
 	require.True(t, declared)
 	require.Equal(t, ".pi/agent", unit.Dir)
-	require.Equal(t, []string{".pi/agent/settings.json"}, unit.HomePaths())
+	require.Equal(t,
+		[]string{".pi/agent/settings.json", ".pi/agent/models.json", ".pi/agent/mcp.json"}, unit.HomePaths())
 	require.Equal(t, "settings.json", unit.Managed)
 	require.Equal(t, ".pi/agent/settings.json", unit.ManagedPath())
 	require.Equal(t, "providers", unit.ProviderKey)
 	require.Equal(t, []string{".pi/agent/auth.json"}, unit.CredentialStores)
-	require.False(t, unit.Reads("models.json"), "models.json joins the unit in the next PR")
-	require.False(t, unit.Reads("mcp.json"), "mcp.json joins the unit in a later PR")
+	require.True(t, unit.Reads("models.json"), "models.json carries the providers the unit reads beside them")
+	require.True(t, unit.Reads("mcp.json"), "mcp.json carries the servers the unit reads beside them")
 	require.False(t, unit.Reads("auth.json"), "the login store is never part of the unit")
 
 	for _, home := range unit.HomePaths() {
 		require.True(t, readBackCovers(profile, home), "read back covers %s", home)
-		require.True(t, provisionCovers(profile, home), "provisioning covers %s", home)
 	}
+	require.True(t, provisionCovers(profile, ".pi/agent/settings.json"), "the drop-in copies settings")
 	// The login store stays on the host: pi signs in inside the sandbox, so
 	// provisioning never copies it.
 	require.True(t,
@@ -145,8 +146,9 @@ func TestPiConfigUnitNamesItsSettingsFile(t *testing.T) {
 		provisionCovers(profile, unit.CredentialStores[0]),
 		"provisioning keeps the login store on the host",
 	)
-	// models.json and mcp.json stay on the host until they join the unit; the
-	// read-back covers them beside settings, provisioning does not.
+	// models.json and mcp.json are unit members the drop-in rules leave on the
+	// host, because their raw copies can carry keys or headers; the strict seed
+	// reads them directly.
 	for _, covered := range []string{".pi/agent/models.json", ".pi/agent/mcp.json"} {
 		require.True(t, readBackCovers(profile, covered), "read back covers %s", covered)
 		require.False(t, provisionCovers(profile, covered), "raw provisioning keeps %s on the host", covered)

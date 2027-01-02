@@ -27,17 +27,23 @@ func headerSecretsOf(files ...transferredFile) []transfer.HeaderSecret {
 	var secrets []transfer.HeaderSecret
 	for _, file := range files {
 		for _, credential := range file.result.Credentials {
-			if credential.Field != "" {
-				secrets = append(secrets, transfer.HeaderSecret{Path: credential.Path, Host: credential.Hosts[0]})
+			if credential.Field == "" {
+				continue
 			}
+			secrets = append(secrets, transfer.HeaderSecret{
+				Path:         credential.Path,
+				Host:         credential.Hosts[0],
+				HeaderFields: slices.Clone(credential.HeaderFields),
+			})
 		}
 	}
 	return secrets
 }
 
 // SecretOffer asks the user to create secrets the host config references, by
-// {env:NAME} or codex's env_key, and nothing declares: each is named with the host it would be sent
-// to and the headers it is limited to. Values are never part of the offer.
+// {env:NAME} or codex's env_key or bearer_token_env_var, and nothing declares:
+// each is named with the host it would be sent to and the headers it is limited
+// to. Values are never part of the offer.
 type SecretOffer struct {
 	Agent   string
 	Secrets []transfer.MissingSecret

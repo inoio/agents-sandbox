@@ -42,7 +42,7 @@ pending session keeps the first-run setup menu from opening during recovery.
 Use this path when the agent you want already runs on this machine and you want its host configuration in the sandbox.
 
 One experimental setting, off by default, is all you need to set. `experimental.strict-config-transfer` makes the import
-of opencode2, Claude Code, and Codex follow a reviewed list of what may be copied instead of the default copy:
+of opencode2, Claude Code, Codex, and pi follow a reviewed list of what may be copied instead of the default copy:
 
 ```console
 export AGENTS_SANDBOX_EXPERIMENTAL_STRICT_CONFIG_TRANSFER=true
@@ -86,6 +86,7 @@ value. Logins are not imported — sign in inside the sandbox.
 | opencode2 | `opencode.json` and `opencode.jsonc` together or not at all; `config.json` is ignored | The settings the session changed in `opencode.jsonc`; a key the session added or changed becomes a secret |
 | Claude Code | The reviewed rows of `~/.claude/settings.json`; the hooks you choose; an `ANTHROPIC_API_KEY` or `ANTHROPIC_AUTH_TOKEN` becomes a secret | The settings the session changed in `settings.json` |
 | Codex | `~/.codex/config.toml` whole or not at all; the hooks you choose from it and from `~/.codex/hooks.json` | What the session changed in the model and reasoning settings, `file_opener`, the reviewed TUI settings, and `features.shell_tool`; the security settings you switch on; and a new provider with its key |
+| pi | The reviewed rows of `~/.pi/agent/settings.json` and the reviewed providers of `~/.pi/agent/models.json` | Nothing: the reviewed save for pi has not landed, so a session's changed pi setting is reported instead. What pi records about itself (its changelog version, its `deviceId` and `trackingId`) is not a change |
 | Every other agent | The default copy of the config files the agent's merge reads | A managed copy of each config file the session created or changed |
 
 The reviewed rows apply when `experimental.strict-config-transfer` is `true`. With it off, and for every other agent,
@@ -128,7 +129,9 @@ document: member and element order survive, but comments and the original format
 
 With `experimental.strict-config-transfer` set to `true` (off by default), the opencode2 copy follows a reviewed
 transfer policy (checked against opencode2 v2.2.5). The setting covers the first-run copy and the configuration saved
-after a learning session. claude-code and [codex](#codex-config) have policies of their own; every other agent uses the default copy in both cases. `opencode.json` and
+after a learning session. claude-code and [codex](#codex-config) have policies of their own. pi imports a reviewed list
+too, but saves nothing, because its reviewed save has not landed; the after-run reports a session's changed pi setting
+instead. Every other agent uses the default copy in both cases. `opencode.json` and
 `opencode.jsonc` are copied together or not at all. `config.json` is not copied: opencode2 no longer reads it (verified
 on v2.6.6), so the import ignores it even when it is malformed. Any other `opencode*` file is reported and not copied.
 
@@ -140,8 +143,15 @@ and other `settings` keys (such as `resourceName` or `region`) are unreviewed: y
 The second form is copied only: a learning session saves no change under `providers`, nor a model of a provider listed
 there. A changed or added native provider `settings.baseURL` still refuses the whole save against the launch baseline.
 `identities` is left out and never saved: a `command` identity runs a program that prints a token, and an `oidc`
-identity holds a client secret. The `identity` settings of a native provider or a remote MCP server, and any
+identity holds a client secret. The `identity` settings of a provider in either spelling or a remote MCP server, and any
 header or key value carrying the `{identity:<id>}` placeholder, refuse all the same.
+
+The reviewed permission action names include the ones opencode2 v2.7.0 adds (`artifact_publish`, `handoff`,
+`generate_image`, `generate_video`, `machine_forward`, `opencode_api`, `opencode_list_mcp_events`, the
+`opencode_session_*` actions and `opencode_watch_mcp_event`) in both `permissions` and `permission`. `automations: false`
+switches automations off and is taken over; `automations: true` runs prompts, shell commands or code on timers or MCP
+events and is left out unless you switch it on in the import summary, and a learning session never saves a change to
+`automations`.
 
 In either form, a model that is newer than the model list built into agents-sandbox is copied when the list knows its
 provider. A `baseURL` on another host than the provider's, or with a path the list does not have, is
@@ -170,9 +180,11 @@ taken over and saved: `editorMode`, `tui`, `effortLevel`, the effort level and a
 `modelSettings`, `preferredNotifChannel`, and the on/off preferences such as `fastMode`, `autoCompactEnabled`,
 `promptSuggestionEnabled`, `respectGitignore`, `awaySummaryEnabled`, `idleCompaction`, `precomputeCompactionEnabled` or
 `spinnerTipsEnabled`.
-`hooks`, `statusLine`, `mcpServers` and any other entry are yours to decide in the
-[import summary](#choosing-what-to-import). The reviewed rows were checked against claude-code 2.1.358 (the mutable
-settings reference and SchemaStore schema checked 2026-12-30; no immutable 2.1.358 schema snapshot is published).
+`hooks`, `statusLine` and any other entry are yours to decide in the
+[import summary](#choosing-what-to-import) — except the `mcpServers` table: Claude Code does not read servers from
+settings.json, so the import never offers it and lists it as not imported. The reviewed rows were checked against
+claude-code 2.1.358 (the mutable settings reference and SchemaStore schema checked 2026-12-30; no immutable 2.1.358
+schema snapshot is published).
 
 ### Choosing what to import
 
@@ -195,7 +207,7 @@ Leave out:
 
 You decide:
    10  spinnerTips              true or false, line 14                    not reviewed
-   11  fooPolicy                a table with 1 entry, line 15             not reviewed
+   11  fooPolicy                a table with 1 entry: `a`, line 15        not reviewed
 
 Taking over a setting that is `not reviewed` also saves its name to learn.safe-key-patterns for this repository.
 
@@ -239,6 +251,41 @@ repeated in the summary. Your host files are never edited.
 A setting that loosens the agent or runs a program is not preselected just because a saved `learn.safe-key-patterns`
 entry allows it. Accepting one MCP server does not allow the others. The first-run setup, and so the import, needs a terminal.
 
+### What was not imported
+
+When the import finishes, one list shows the host-config parts that stay on your host, each with its reason; after your
+session ends, it is shown again, because the session scrolled the setup away. It covers settings you left out or that
+cannot be taken over (MCP servers and plugins among them), hooks, and skills:
+
+```text
+These parts of your host config were not imported:
+  /home/you/.config/agents-sandbox/<repo-slug>/claude/settings.json
+    apiKeyHelper: cannot be taken over: it holds a credential
+    statusLine: you left it out (runs a program; agents-sandbox has not reviewed it)
+    Stop hook: say drives the host desktop
+To add one, edit the file it is listed under, unless its line already says how; for a skill or local plugin, copy it into the listed directory.
+Keep keys in `env.secret.yaml`. To choose again, delete what this import wrote, then run `agents-sandbox run --agent claude-code --setup`.
+```
+
+Hooks are listed by event and reason, without their commands; several hooks of one event and one reason share a counted
+line (`Notification hooks (2)`). Each file is the managed copy in the
+[per-slug config]({% link configuration/launcher.md %}#per-slug-configuration). `<repo-slug>` is this checkout's repo
+slug; `agents-sandbox config paths` prints the concrete directory. Create the file if it does not exist; the launcher
+copies this directory into the VM, so a file you add there is what the agent uses. For a skill, the path the item is
+listed under is the directory to copy the host skill into, and for a local plugin it is the `plugins/` directory to copy its file
+into. A line that already says how to add its part stands for that instruction, and the footer's edit applies where a
+line names none. A long list is cut off per file. The list is not saved to a file.
+
+claude-code: the list also covers the MCP servers of `~/.claude.json`, the file a host `CLAUDE_CONFIG_DIR` moves; a
+relative one resolves against the directory you start agents-sandbox in. One line names each server Claude Code holds
+there in user scope, and the ones it holds for this checkout in local scope; a name that looks like a secret is
+withheld, and such a server's line names no server. To add one in the sandbox, run
+`claude mcp add --scope user --transport http <name> <url>` there, or put it in a launcher `claude/mcp.json` (see
+[Claude Code MCP servers]({% link configuration/agent.md %}#claude-code-mcp-servers)).
+Only the server names are read out of the file; a file agents-sandbox cannot read — unreadable, over its size
+bound, or not JSON — adds only a line that says that, with no names, and an import that reports an error adds no
+line.
+
 ### Settings that run a program
 
 A status line, a Claude Code `subagentStatusLine` or `fileSuggestion`, an MCP server's command or codex's `notify` is listed under "Leave out" and imported only when you switch
@@ -251,8 +298,11 @@ are missing. Define needed values in the launcher's `env` or secret files; see
 [Secrets]({% link configuration/secrets.md %}).
 
 - A program the default image lacks is named. For Node (`node`, `nodejs`, `npm`, `npx`) the import offers to add it, the same way
-  as [for hooks](#claude-code-hooks). Answer no and the settings that need Node stay out. If the
-  import asked you about Node for your hooks, that answer applies and you are not asked again.
+  as [for hooks](#claude-code-hooks): the offered Dockerfile carries the `# agents-sandbox:node` marker, which copies the
+  Node 24 the launcher's tool stage builds into the image at its place. The copy downloads nothing, and no separate CA
+  handling is needed in the project Dockerfile: the download happens in the tool stage, which trusts the configured build
+  certificates (see [Runner Image]({% link runner-image.md %})). Answer no and the settings that need Node stay out. If
+  the import asked you about Node for your hooks, that answer applies and you are not asked again.
 - A file of your host, such as `~/bin/status.sh`, is not copied, and the command fails in the sandbox if the file is not
   there.
 - A Claude Code `statusLine` that calls one script under `~/.claude/hooks/` takes that script with it, after the checks
@@ -354,21 +404,24 @@ A warning never leaves a hook out. The check reads the text and covers common ca
 sourced files or other programs, and it does not look into Python and Node scripts at all, so a hook without a warning
 can still fail.
 
-The default sandbox image has no Node.js. Hooks that call a Node script are listed with the others and marked. If
-your project has no `.agents-sandbox/Dockerfile` and you choose such a hook, the import asks whether to create one
-that installs Node, and records your answer as
+The default sandbox image has no Node.js. Hooks that call a Node script or a Node program (`node`, `nodejs`, `npm`,
+`npx`) are listed with the others and marked; with agents whose image installs Node itself (`pi`) none is marked. If
+your project has no `.agents-sandbox/Dockerfile` and you choose such a hook, the import asks whether to create one with
+the `# agents-sandbox:node` marker, and records your answer as
 [approval]({% link configuration/launcher.md %}#approving-project-config-changes) of that file. The file is part of your
-project, so if you commit it, your team gets Node in the image too. The next build installs Node; with `--no-rebuild`
-the hooks fail until you rebuild. Answer no and those hooks stay out, while the other chosen hooks are imported.
+project, so if you commit it, your team gets Node in the image too. The next build copies Node 24 from the
+`agents-sandbox-node` tool stage into the image at the marker; with `--no-rebuild` the hooks fail until you rebuild. Answer
+no and those hooks stay out, while the other chosen hooks are imported.
 
 The launcher never changes a Dockerfile that exists. With one, and when you run the import from a subdirectory of the
 checkout, the chosen Node hooks are imported without a question, and the launcher shows what installs Node. If you have
-a Dockerfile and your image lacks Node, add the lines to its final stage, before a non-root `USER` instruction since
-they need root, and rebuild. If you have none, the launcher shows the whole file, with its `FROM` line, and where to
-create it.
+a Dockerfile and your image lacks Node, add the `# agents-sandbox:node` line to its final stage, before the steps that
+need node, and rebuild. If you have none, the launcher shows the whole file, with its `FROM` line, and where to create
+it. A Dockerfile an earlier version of the import wrote with a `RUN` install keeps building; replacing that block with
+the marker line is how it takes the pinned release.
 Without Node these hooks do not work, and a `PreToolUse` check among them does not block.
 
-Left out are, with the reason shown: other scripts, programs the image lacks such as `npx`, host desktop tools such as
+Left out are, with the reason shown: other scripts, programs the image lacks such as `deno`, host desktop tools such as
 `osascript` or `afplay`, `http` and `mcp_tool` hooks, hooks with settings other than the command or prompt, `args`,
 `timeout`, `statusMessage`, `if`, and `async`, hooks with an `if` on an event other than a tool event (Claude Code never
 runs those), and anything too long to show or holding what looks like a secret or a webhook URL. Also a hook whose
@@ -416,9 +469,16 @@ then follows a policy reviewed against codex 0.180.0, and the file is copied who
   reviewed.
 - What codex recorded about its own use (`[projects]`, `[notice]`, `[tui.model_availability_nux]`, `tui.screen_reader_detection_done`) is left out, and the
   import says so. Your `hooks` have [their own import](#codex-hooks).
-- Each MCP server, `notify`, `plugins`, `marketplaces` and `otel` is left out unless you switch it on in the
-  [import summary](#choosing-what-to-import), which copies it unchanged. An MCP server taken over that way and reading a token from a variable (`bearer_token_env_var`) needs that variable as an
-  [env secret]({% link configuration/secrets.md %}), which you add by hand.
+- A remote MCP server with exactly a fixed `url` and `bearer_token_env_var` is reviewed and shown in the
+  [import summary](#choosing-what-to-import) with its `url`, recommended for taking over; you can leave it out there.
+  The `url` must be `https` with a plain host named literally (no variable or `${…}` expansion, userinfo, query or
+  fragment); the variable must be declared as an [env secret]({% link configuration/secrets.md %}) for the URL's host,
+  with no `header_fields` or one that includes `authorization`. An undeclared variable set on your host is offered as a
+  secret like a provider's `env_key`, scoped to that host and the `authorization` header; a local host, the host
+  gateway (`host.microsandbox.internal`), or a port other than 443 refuses. Every
+  other MCP server (whatever its `url`), `notify`, `plugins`, `marketplaces` and `otel` is left out unless you switch it on in the
+  [import summary](#choosing-what-to-import), which copies it unchanged. An MCP server's `http_headers`,
+  `env_http_headers` and `env` stay refused.
 - Any other setting, `approval_policy = "never"` included, is yours to decide in the summary. A non-string
   `approval_policy`, including a `granular` table, refuses the import.
 - `approval_policy = "untrusted"` cannot be taken over: codex no longer accepts it and does not start with it.
@@ -435,7 +495,7 @@ A provider needs a `base_url` with `https` and a host name, or one that points t
   with no `header_fields` or a list that includes `authorization`. A declaration in the project's
   `.agents-sandbox/env.secret.yaml` does not count.
 - If nothing declares the variable and it is set on your host, an interactive import offers to create the secret from
-  it. The prompt names the variable and the provider's host, never the value. The secret goes into the
+  it. The prompt names the variable and the provider's host, never the value, and Enter accepts it. The secret goes into the
   `env.secret.yaml` your user config keeps for this project, is sent only to that host in the `authorization` header,
   and the sandbox sees a placeholder. The name must be upper-case words joined by `_`, such as `CORP_API_KEY`, and the
   provider must use port 443.
@@ -582,8 +642,8 @@ file would otherwise import, an interactive run asks about each entry, by name:
 
 - A package name or `name@1.2.3` can be imported unchanged. agents-sandbox has not reviewed it, and opencode2 downloads
   and runs it in the sandbox. The reviewed plugin is kept without a question.
-- A local path, an entry with options, or any other form cannot be imported; the question says why and how to use it
-  anyway. For a local plugin, copy the plugin file or directory into
+- A local path, an entry with options, or any other form cannot be imported; the question says why. For a local plugin,
+  copy the plugin file or directory into
   `~/.config/agents-sandbox/<slug>/opencode2/plugins/`; that directory is copied into the sandbox, where opencode2 loads
   it. If the plugin imports npm packages, they must also be installed in the sandbox: see
   [Install Opencode Plugin Dependencies]({% link recipes/opencode-plugin-dependencies.md %}).
@@ -592,7 +652,8 @@ file would otherwise import, an interactive run asks about each entry, by name:
 
 An entry you add to the managed config by hand with options, or with a selector such as `name@latest`, makes learn mode
 refuse to save changes to that file; a plain package name needs `plugins.**` (or `plugin.**` for the `plugin` list) in
-`learn.safe-key-patterns`. Declining to leave out a plugin that cannot be imported stops the import.
+`learn.safe-key-patterns`. The question about a plugin that cannot be imported defaults to going on without it, so Enter
+leaves it out and the rest of the import goes on; answering `n`, like a prompt that fails, stops the import.
 
 **A check a left-out plugin performs, such as before a tool call, is missing in the sandbox**; the question says so.
 The entry stays in your host config. A list with a `-name` entry (which switches a plugin off) or an `{env:…}` or
@@ -664,7 +725,7 @@ skill with a file other than Markdown that is not text, such as an image, becaus
 use a skipped skill, copy it yourself or use
 [drop-in provisioning]({% link configuration/agent.md %}#drop-in-provisioning-opt-in). For opencode2, Claude Code, and Codex, a file or
 hook script is also left out when it holds the value of a host variable your config names (`{env:NAME}`, `${NAME}`,
-Codex's `env_key`) or of a credential written in the config, and agents-sandbox names the file and the variable. Values
+Codex's `env_key` or `bearer_token_env_var`) or of a credential written in the config, and agents-sandbox names the file and the variable. Values
 shorter than eight bytes and variables that hold the path of a directory are not searched. A symlink into your home, such as a dotfiles
 checkout, is followed for Markdown files and for a skill's directory; one pointing outside it is skipped. If the path to
 the per-repository agent config directory goes through a symlink, the host import is refused before its import
@@ -991,8 +1052,11 @@ startup, so the placeholder store is not written. The report then tells you to a
 no other client is attached, so the next VM applies it; in that VM, set `OPENAI_API_KEY` in `~/.codex/auth.json` to the
 output of `printenv OPENAI_API_KEY`, keep its other fields, and start again. The current VM may predate the secret, so
 its `OPENAI_API_KEY` can still be empty; removing the field instead would leave nothing for the secret to replace. claude-code reads the key from the secret; run `/logout` in it once
-so it drops the stored key. On its next start claude-code asks whether to use the `ANTHROPIC_API_KEY` it found: answer
-**Yes**. Its preselected **No** leaves the secret unused.
+so it drops the stored key. On its next start claude-code takes the key without asking: agents-sandbox pre-approves the
+`${ANTHROPIC_API_KEY}` placeholder in `~/.claude.json` (`customApiKeyResponses`), because the placeholder is the only
+value that variable takes in the VM and no real key can match it. The approval is written only while `~/.claude.json`
+holds no `customApiKeyResponses` yet, so an answer you already stored there — a stored **No** included — stays as it
+is, and a key you set another way still asks.
 
 pi's `/login` stores a pasted API key in `~/.pi/agent/auth.json`, which names no endpoint. agents-sandbox doesn't guess
 the provider's host. It learns the host from the session: when the session sent the key to exactly one host in one

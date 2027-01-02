@@ -69,20 +69,27 @@ jobs:
           echo "required=$required" >> "$GITHUB_OUTPUT"
 
   msb:
-    name: msb
+    name: msb (${{ matrix.suite }}${{ matrix.shard && format(', {0}', matrix.shard) || '' }})
     needs: [harness]
     if: ${{ github.event_name != 'merge_group' && needs.harness.outputs.required == 'true' }}
-    # Run smoke and journeys as sibling jobs: fail-fast off keeps one suite's
-    # failure from cancelling the other.
+    # Run smoke and the two journeys harness-group shards as sibling jobs:
+    # fail-fast off keeps one job's failure from cancelling the others.
     strategy:
       fail-fast: false
       matrix:
-        suite: [smoke, journeys]
+        include:
+          - suite: smoke
+            shard: ""
+          - suite: journeys
+            shard: group-a
+          - suite: journeys
+            shard: group-b
     permissions:
       contents: read
       packages: read
     uses: ./.github/workflows/msb-suite.yml
     with:
       suite: ${{ matrix.suite }}
+      shard: ${{ matrix.shard }}
       cache-ref: ${{ github.event.pull_request.head.repo.full_name == github.repository && 'ghcr.io/inoio/agents-sandbox:msb-buildcache' || '' }}
       cache-write: false

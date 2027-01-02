@@ -44,7 +44,6 @@ var unreviewedParentExceptions = map[string]string{
 	"claude-code:mcpServers.*.headersHelper":                                                   "Refuse credential-producing helpers inside an otherwise unreviewed MCP server.",
 	"claude-code:extraKnownMarketplaces|additionalMarketplaces.*.source.headersHelper":         "Refuse credential-producing helpers inside an otherwise unreviewed marketplace source.",
 	"claude-code:extraKnownMarketplaces|additionalMarketplaces.*.source.plugins.headersHelper": "Refuse credential-producing helpers inside an otherwise unreviewed marketplace plugin list.",
-	"codex:mcp_servers.*.headers_helper|http_headers_helper":                                   "Refuse credential-producing helpers inside an otherwise unreviewed MCP server.",
 	"codex:otel.headers_helper|http_headers_helper":                                            "Refuse telemetry helpers that can produce credentials.",
 }
 

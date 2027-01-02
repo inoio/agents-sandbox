@@ -29,7 +29,16 @@ type Report struct {
 	Suite       Suite
 	Wall        *float64
 	WallText    string
+	Builds      []Build
+	FirstCell   string
 	Cells       []Cell
+}
+
+// Build is one runner image prebuild the suite logged.
+type Build struct {
+	Agent    string
+	Project  string
+	Duration string
 }
 
 // Suite is the package or suite-root verdict and its outside-cell output.
@@ -69,6 +78,8 @@ var (
 	journeyLine      = regexp.MustCompile(`journey "([^"]*)": (.*)`)
 	goFilePrefix     = regexp.MustCompile(`^    (?:[A-Za-z0-9_./-]+\.go:[0-9]+: )?`)
 	cellDurationLine = regexp.MustCompile(`journey cell duration: (\S+)`)
+	prebuiltLine     = regexp.MustCompile(`prebuilt (\S+) image for project (\S+) in (\S+)`)
+	firstCellLine    = regexp.MustCompile(`first journey cell started (\S+) after suite start`)
 )
 
 type cellGroup struct {
@@ -136,6 +147,8 @@ type aggregatedEvents struct {
 	outsideEvents         []event
 	cellOrder             []string
 	groups                map[string]*cellGroup
+	builds                []Build
+	firstCell             string
 	lastPackageIndex      int
 	lastSuiteIndex        int
 	lastRootPassFailIndex int
@@ -147,6 +160,8 @@ func collectEvents(events []event) aggregatedEvents {
 		outsideEvents: nil,
 		cellOrder:     nil,
 		groups:        map[string]*cellGroup{},
+		builds:        nil,
+		firstCell:     "",
 		// gomutants:disable-next-line INTEGER_INCREMENT reason="-1 and -2 are both negative sentinels; every check is >= 0 or < 0"
 		lastPackageIndex: -1,
 		// gomutants:disable-next-line INTEGER_INCREMENT reason="-1 and -2 are both negative sentinels; every check is >= 0 or < 0"
@@ -159,10 +174,27 @@ func collectEvents(events []event) aggregatedEvents {
 		if current.Action == "build-output" {
 			collected.buildOutput = append(collected.buildOutput, current.Output)
 		}
+		collectBuildTiming(&collected, current)
 		collectCellEvent(&collected, current)
 		collected.recordVerdict(index, current)
 	}
 	return collected
+}
+
+// collectBuildTiming reads the suite root's prebuild and first-cell timings,
+// which t.Logf records for passing runs too.
+func collectBuildTiming(collected *aggregatedEvents, current event) {
+	if current.Action != actionOutput || current.Test == nil || *current.Test != suiteRoot {
+		return
+	}
+	if match := prebuiltLine.FindStringSubmatch(current.Output); match != nil {
+		collected.builds = append(collected.builds, Build{
+			Agent: match[1], Project: match[2], Duration: match[3],
+		})
+	}
+	if match := firstCellLine.FindStringSubmatch(current.Output); match != nil {
+		collected.firstCell = match[1]
+	}
 }
 
 func collectCellEvent(collected *aggregatedEvents, current event) {
@@ -206,6 +238,12 @@ func aggregate(events []event) Report {
 			events[collected.lastPackageIndex].Action == actionFail &&
 			collected.lastSuiteIndex < 0)
 
+	slices.SortFunc(collected.builds, func(left, right Build) int {
+		if order := strings.Compare(left.Agent, right.Agent); order != 0 {
+			return order
+		}
+		return strings.Compare(left.Project, right.Project)
+	})
 	return Report{
 		Incomplete:  incomplete,
 		BuildOutput: collected.buildOutput,
@@ -213,9 +251,11 @@ func aggregate(events []event) Report {
 			Action: action,
 			Body:   body(collected.outsideEvents),
 		},
-		Wall:     wall,
-		WallText: formatDuration(wall),
-		Cells:    cells,
+		Wall:      wall,
+		WallText:  formatDuration(wall),
+		Builds:    collected.builds,
+		FirstCell: collected.firstCell,
+		Cells:     cells,
 	}
 }
 

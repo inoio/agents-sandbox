@@ -93,13 +93,24 @@ func TestEnvironment(t *testing.T) {
 	}
 	t.Cleanup(func() { environ = previous })
 
-	got := Environment(map[string]string{
+	extra := map[string]string{
 		"GIT_OPTIONAL_LOCKS": "0",
 		"KEEP":               "over",
-	})
-	want := []string{"KEEP=over", "TRACK=1", "GIT_OPTIONAL_LOCKS=0"}
-	if diff := cmp.Diff(want, got); diff != "" {
-		t.Fatalf("Environment = %v, want %v (-want +got):\n%s", got, want, diff)
+		"ALPHA":              "first",
+		"ZETA":               "last",
+	}
+	want := []string{
+		"KEEP=over",
+		"TRACK=1",
+		"ALPHA=first",
+		"GIT_OPTIONAL_LOCKS=0",
+		"ZETA=last",
+	}
+	for range 20 {
+		got := Environment(extra)
+		if diff := cmp.Diff(want, got); diff != "" {
+			t.Fatalf("Environment = %v, want %v (-want +got):\n%s", got, want, diff)
+		}
 	}
 
 	if diff := cmp.Diff([]string{"KEEP=yes", "TRACK=1"}, Environment(nil)); diff != "" {
@@ -176,6 +187,9 @@ func TestFetch(t *testing.T) {
 				info, err := os.Stat(hooksPath)
 				if err != nil || !info.IsDir() {
 					t.Fatalf("hooks path %q is not a directory during fetch: %v", hooksPath, err)
+				}
+				if perm := info.Mode().Perm(); perm != 0o700 {
+					t.Fatalf("hooks path mode = %o, want 700", perm)
 				}
 				entries, err := os.ReadDir(hooksPath)
 				if err != nil || len(entries) != 0 {
@@ -418,6 +432,23 @@ func TestResolve(t *testing.T) {
 			},
 		},
 		{
+			name:      "empty remote line does not match a leading-slash base",
+			base:      "/topic",
+			skipFetch: true,
+			responses: []fakeResponse{
+				okOutput("origin-url\n"),
+				okOutput("\n"),
+				okOutput("tip\n"),
+			},
+			wantBase: "origin//topic",
+			wantTip:  "tip",
+			wantCalls: [][]string{
+				{"remote", "get-url", "origin"},
+				{"remote"},
+				{"rev-parse", "--verify", "--quiet", "origin//topic^{commit}"},
+			},
+		},
+		{
 			name: "remote listing failure still normalizes under origin",
 			base: "main",
 			responses: []fakeResponse{
@@ -535,6 +566,9 @@ func TestResolve(t *testing.T) {
 			runner := &fakeRunner{responses: tc.responses}
 			resolved, err := Resolve(context.Background(), runner, "repo", tc.base, tc.skipFetch)
 			if tc.wantErr != nil {
+				if resolved.Base != tc.wantBase || resolved.Tip != tc.wantTip {
+					t.Fatalf("Resolve = %+v, want Base %q Tip %q", resolved, tc.wantBase, tc.wantTip)
+				}
 				assertResolveError(t, err, tc.wantErr, tc.wantBase)
 				if len(runner.calls) == 0 {
 					t.Fatal("expected git calls for the error path")
@@ -573,16 +607,23 @@ func normalizeHooksPaths(calls [][]string) {
 }
 
 func TestIsCommitSHA(t *testing.T) {
-	cases := []struct {
+	type testCase struct {
 		value string
 		want  bool
-	}{
+	}
+	cases := []testCase{
 		{strings.Repeat("a", 40), true},
 		{strings.Repeat("F", 64), true},
 		{strings.Repeat("a", 39), false},
 		{strings.Repeat("a", 41), false},
 		{strings.Repeat("g", 40), false},
 		{"", false},
+	}
+	for _, character := range []string{"0", "9", "a", "f", "A", "F"} {
+		cases = append(cases, testCase{strings.Repeat("a", 39) + character, true})
+	}
+	for _, character := range []string{"/", ":", "`", "g", "@", "G"} {
+		cases = append(cases, testCase{strings.Repeat("a", 39) + character, false})
 	}
 	for _, tc := range cases {
 		if got := isCommitSHA(tc.value); got != tc.want {

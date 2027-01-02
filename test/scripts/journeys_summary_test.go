@@ -305,9 +305,10 @@ func TestJourneysSummary(t *testing.T) {
 					"journeys: fail uc1-learn-by-using/oh-my-pi: Then the learned scope holds the key\n",
 			},
 			{
-				name:     "single cell",
-				fixture:  "single-cell-run.jsonl",
-				expected: "journeys: 1 cell: 1 passed, 0 failed, 0 skipped in 34s\n",
+				name:    "single cell",
+				fixture: "single-cell-run.jsonl",
+				expected: "journeys: 1 cell: 1 passed, 0 failed, 0 skipped in 34s\n" +
+					"journeys: build opencode2 image for project opencode2 in 21.133s\n",
 			},
 			{
 				name:    "interrupted",
@@ -528,6 +529,13 @@ journey "uc1-learn-by-using": Then the learned scope holds the key: the scope ha
 const singleCellReport = `## Harness journeys
 
 **1 cell: 1 passed, 0 failed, 0 skipped** in 34s
+
+
+### Build timings
+
+| Harness | Project | Duration |
+| --- | --- | --- |
+| opencode2 | opencode2 | 21.133s |
 
 
 ### uc1-learn-by-using

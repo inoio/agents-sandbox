@@ -353,10 +353,16 @@ func TestRunMergeAndCompileSuccess(t *testing.T) {
 		return proc.Output{Stdout: "compile out\n", Stderr: "compile err\n"}, nil
 	})
 	var worktree string
+	var hooksInfo os.FileInfo
+	var hooksStatErr error
 	runner := &fakeGitRunner{responses: mergeResponses()}
 	runner.observe = func(call gitCall) {
 		if len(call.args) > 3 && call.args[2] == "worktree" && call.args[3] == "add" {
 			worktree = call.args[6]
+			hooksPath, found := strings.CutPrefix(call.args[1], "core.hooksPath=")
+			if found {
+				hooksInfo, hooksStatErr = os.Stat(hooksPath)
+			}
 		}
 	}
 	var stdout, stderr bytes.Buffer
@@ -370,6 +376,18 @@ func TestRunMergeAndCompileSuccess(t *testing.T) {
 	)
 	if status != 0 {
 		t.Fatalf("status = %d, want 0; stderr: %s", status, stderr.String())
+	}
+	if hooksStatErr != nil {
+		t.Fatalf("stat hooks dir: %v", hooksStatErr)
+	}
+	if hooksInfo == nil {
+		t.Fatal("hooks directory was not observed during worktree add")
+	}
+	if !hooksInfo.IsDir() {
+		t.Fatalf("hooks path mode = %v, want directory", hooksInfo.Mode())
+	}
+	if hooksInfo.Mode().Perm()&^0o700 != 0 {
+		t.Fatalf("hooks dir mode = %o, want no wider than 0700", hooksInfo.Mode().Perm())
 	}
 	if !strings.Contains(stdout.String(), "compile out\n") {
 		t.Fatalf("stdout = %q, want compile output", stdout.String())
@@ -527,17 +545,27 @@ func TestRunTextualConflict(t *testing.T) {
 		okGit(""),
 	)
 	runner := &fakeGitRunner{responses: responses}
+	repo := t.TempDir()
 	var stdout, stderr bytes.Buffer
 	status := Run(
 		context.Background(),
 		runner,
-		t.TempDir(),
+		repo,
 		Options{Base: testBaseCommit},
 		&stdout,
 		&stderr,
 	)
 	if status != 1 {
 		t.Fatalf("status = %d, want 1", status)
+	}
+	if len(runner.calls) != 8 {
+		t.Fatalf("calls = %d, want 8", len(runner.calls))
+	}
+	worktree := runner.calls[4].args[6]
+	removeCall := runner.calls[7]
+	if removeCall.repo != repo ||
+		!slices.Equal(removeCall.args, []string{"worktree", "remove", "--force", worktree}) {
+		t.Fatalf("cleanup call = %+v, want worktree remove in repo", removeCall)
 	}
 	want := "check-base-merge: merge conflict between HEAD (222222222222) and " + testBaseCommit +
 		" (111111111111):\n" +
@@ -705,16 +733,38 @@ func TestCleanup(t *testing.T) {
 			if status != wantStatus {
 				t.Fatalf("status = %d, want %d", status, wantStatus)
 			}
-			retry := "check-base-merge: retry with: git -C '/repo'\\''dir' worktree remove --force --force '" +
+			wantStderr := "check-base-merge: failed to remove temporary worktree: " + scratch + "/tree\n" +
+				"check-base-merge: retry with: git -C '/repo'\\''dir' worktree remove --force --force '" +
 				scratch + "/tree'\n"
-			if !strings.Contains(stderr.String(), retry) {
-				t.Fatalf("stderr = %q, want %q", stderr.String(), retry)
+			if stderr.String() != wantStderr {
+				t.Fatalf("stderr = %q, want %q", stderr.String(), wantStderr)
 			}
 			if _, err := os.Stat(scratch); err != nil {
 				t.Fatalf("scratch was not preserved: %v", err)
 			}
 		}
 	})
+}
+
+func TestResolveBaseSuccess(t *testing.T) {
+	runner := &fakeGitRunner{responses: []gitResponse{okGit(testBaseCommit + "\n")}}
+	var stderr bytes.Buffer
+	resolved, status, ok := resolveBase(
+		context.Background(),
+		runner,
+		"/repo",
+		Options{Base: testBaseCommit},
+		&stderr,
+	)
+	if !ok || status != 0 {
+		t.Fatalf("resolveBase = (%+v, %d, %t), want success status 0", resolved, status, ok)
+	}
+	if resolved.Base != testBaseCommit || resolved.Tip != testBaseCommit {
+		t.Fatalf("resolved = %+v, want base and tip %s", resolved, testBaseCommit)
+	}
+	if stderr.Len() != 0 {
+		t.Fatalf("stderr = %q, want empty", stderr.String())
+	}
 }
 
 func TestReportBaseResolveGenericError(t *testing.T) {

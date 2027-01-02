@@ -200,7 +200,7 @@ func HomeKeyStamp(home, agentName string) string {
 // storeStamp is the size and modification time of the file one store's read
 // decodes, or empty when it is absent, unreadable, or outside the home.
 func storeStamp(home, source string) string {
-	info, err := statInHome(home, source)
+	info, err := StatInHome(home, source)
 	if err != nil {
 		return ""
 	}

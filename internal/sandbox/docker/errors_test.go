@@ -20,3 +20,15 @@ func TestIsNotFound(t *testing.T) {
 		t.Error("a plain error must not classify as not-found")
 	}
 }
+
+func TestIsConflict(t *testing.T) {
+	if IsConflict(nil) {
+		t.Error("nil must not be a conflict")
+	}
+	if !IsConflict(cerrdefs.ErrConflict.WithMessage("image is being used")) {
+		t.Error("a containerd conflict error must classify as a conflict")
+	}
+	if IsConflict(errors.New("conflict: image is being used")) {
+		t.Error("a plain error must not classify as a conflict")
+	}
+}

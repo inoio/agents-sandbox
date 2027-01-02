@@ -90,6 +90,21 @@ func TestRunFetchBaseUsageErrors(t *testing.T) {
 			wantStderr: "fetch-base: --repo requires a directory\n",
 		},
 		{
+			name:       "repo option value leaves no positionals",
+			args:       []string{"--repo", "dir"},
+			wantStderr: "fetch-base: expected <remote> <branch>\n",
+		},
+		{
+			name:       "single dash is positional",
+			args:       []string{"-"},
+			wantStderr: "fetch-base: expected <remote> <branch>\n",
+		},
+		{
+			name:       "two-character option is unknown",
+			args:       []string{"-x"},
+			wantStderr: "fetch-base: unknown option: -x\n",
+		},
+		{
 			name:       "no arguments",
 			args:       nil,
 			wantStderr: "fetch-base: expected <remote> <branch>\n",

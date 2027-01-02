@@ -130,6 +130,30 @@ func markdownTotal(report Report) string {
 	return total
 }
 
+func hasBuildTimings(report Report) bool {
+	return len(report.Builds) > 0 || report.FirstCell != ""
+}
+
+func writeMarkdownBuilds(builder *strings.Builder, report Report) {
+	if !hasBuildTimings(report) {
+		return
+	}
+	appendOutput(builder, "\n### Build timings")
+	if report.FirstCell != "" {
+		appendOutput(builder, "\nFirst journey cell started "+report.FirstCell+" after suite start.\n")
+	}
+	if len(report.Builds) > 0 {
+		appendOutput(builder, "\n| Harness | Project | Duration |\n| --- | --- | --- |")
+		for _, build := range report.Builds {
+			appendOutput(
+				builder,
+				"| "+cellEscape(build.Agent)+" | "+cellEscape(build.Project)+" | "+cellEscape(build.Duration)+" |",
+			)
+		}
+		appendOutput(builder, "")
+	}
+}
+
 func writeMarkdownJourneys(builder *strings.Builder, report Report) {
 	for _, journey := range uniqueJourneys(report) {
 		appendOutput(
@@ -198,6 +222,7 @@ func RenderMarkdown(report Report, note string) string {
 				report.Suite.Body+"~~~~\n\n</details>",
 		)
 	}
+	writeMarkdownBuilds(&builder, report)
 	writeMarkdownJourneys(&builder, report)
 	writeMarkdownFailures(&builder, report)
 	return builder.String()
@@ -234,6 +259,31 @@ func htmlCountLine(report Report) string {
 		line += fmt.Sprintf(", %d with no result", counts.pending)
 	}
 	return line
+}
+
+func writeHTMLBuilds(builder *strings.Builder, report Report) {
+	if !hasBuildTimings(report) {
+		return
+	}
+	appendOutput(builder, "\n<section>\n<h2>Build timings</h2>")
+	if report.FirstCell != "" {
+		appendOutput(
+			builder,
+			"<p>First journey cell started "+escapeHTML(report.FirstCell)+" after suite start.</p>",
+		)
+	}
+	if len(report.Builds) > 0 {
+		appendOutput(builder, "<table>\n<tr><th>Harness</th><th>Project</th><th>Duration</th></tr>")
+		for _, build := range report.Builds {
+			appendOutput(
+				builder,
+				"<tr><td>"+escapeHTML(build.Agent)+"</td><td>"+escapeHTML(build.Project)+
+					"</td><td>"+escapeHTML(build.Duration)+"</td></tr>",
+			)
+		}
+		appendOutput(builder, "</table>")
+	}
+	appendOutput(builder, "</section>")
 }
 
 func writeHTMLJourneys(builder *strings.Builder, report Report) {
@@ -324,6 +374,7 @@ func RenderHTML(report Report, note string) string {
 				)+"</pre>\n</details>\n</section>",
 		)
 	}
+	writeHTMLBuilds(&builder, report)
 	writeHTMLJourneys(&builder, report)
 	writeHTMLFailures(&builder, report)
 	appendOutput(
@@ -366,6 +417,15 @@ func RenderSummary(report Report, note string) string {
 	}
 	if suiteFailure(report) && len(report.Suite.Body) > 0 {
 		appendOutput(&builder, "journeys: the run failed outside the cells")
+	}
+	for _, build := range report.Builds {
+		appendOutput(
+			&builder,
+			"journeys: build "+build.Agent+" image for project "+build.Project+" in "+build.Duration,
+		)
+	}
+	if report.FirstCell != "" {
+		appendOutput(&builder, "journeys: first cell "+report.FirstCell+" after suite start")
 	}
 	for _, cell := range brokenCells(report) {
 		switch {

@@ -4,6 +4,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"testing"
 )
 
@@ -19,6 +20,7 @@ func TestAlternationParts(t *testing.T) {
 		},
 		{body: `docs/|\.operator-shared/|Formula/`, want: []string{"docs/", `\.operator-shared/`, "Formula/"}},
 		{body: `a`, want: []string{"a"}},
+		{body: `a|`, want: []string{"a"}},
 	}
 	for _, tc := range cases {
 		if got := alternationParts(tc.body); !slices.Equal(got, tc.want) {
@@ -93,5 +95,44 @@ func TestGlobsFromPathsIgnore(t *testing.T) {
 	}
 	if got := globsFromPathsIgnore(filepath.Join(filepath.Dir(path), "missing.yml")); got != nil {
 		t.Fatalf("globsFromPathsIgnore missing = %q, want nil", got)
+	}
+}
+
+func TestAssertPathsIgnoreBlocks(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	empty := filepath.Join(dir, "empty.yml")
+	if err := os.WriteFile(empty, []byte("on:\n  push:\n"), 0o600); err != nil {
+		t.Fatalf("write empty: %v", err)
+	}
+	emptyChecker := checker{root: dir, violations: nil}
+	emptyChecker.assertPathsIgnoreBlocks("empty.yml", empty, 0)
+	if len(emptyChecker.violations) != 0 {
+		t.Fatalf("empty violations = %q, want none", emptyChecker.violations)
+	}
+	one := filepath.Join(dir, "one.yml")
+	if err := os.WriteFile(one, []byte("on:\n  push:\n    paths-ignore:\n      - '**.md'\n"), 0o600); err != nil {
+		t.Fatalf("write one: %v", err)
+	}
+	oneChecker := checker{root: dir, violations: nil}
+	oneChecker.assertPathsIgnoreBlocks("one.yml", one, 1)
+	if len(oneChecker.violations) != 1 ||
+		!strings.HasPrefix(
+			oneChecker.violations[0],
+			"one.yml block 1: the non-code path set differs from the canonical set",
+		) {
+		t.Fatalf("one violations = %q", oneChecker.violations)
+	}
+}
+
+func TestCanonicalDifference(t *testing.T) {
+	t.Parallel()
+	got := canonicalDifference([]string{"a", "b", "c"}, []string{"b", "d", "e"})
+	want := "    - a\n    - c\n    + d\n    + e"
+	if got != want {
+		t.Fatalf("canonicalDifference = %q, want %q", got, want)
+	}
+	if got := canonicalDifference([]string{"a", "b"}, []string{"a", "b"}); got != "" {
+		t.Fatalf("canonicalDifference equal = %q, want empty", got)
 	}
 }
