@@ -527,22 +527,21 @@ func TestParseRejectsUnsafePath(t *testing.T) {
 // TestWalkSkipsUnsupportedEntryTypes pins that runtime leftovers the manifest
 // cannot describe (FIFOs, sockets, devices) do not fail the image-build walk.
 func TestWalkSkipsUnsupportedEntryTypes(t *testing.T) {
-	root := t.TempDir()
+	//nolint:usetesting // t.TempDir() is too long for the macOS Unix socket path limit
+	root, err := os.MkdirTemp("/tmp", "homemanifest-sock-")
+	if err != nil {
+		t.Fatalf("create short fixture root: %v", err)
+	}
+	t.Cleanup(func() { _ = os.RemoveAll(root) })
 	if err := os.WriteFile(filepath.Join(root, "keep.txt"), []byte("x"), 0o600); err != nil {
 		t.Fatalf("write keep.txt: %v", err)
 	}
 	if err := syscall.Mkfifo(filepath.Join(root, "pipe"), 0o600); err != nil {
 		t.Skipf("mkfifo unsupported: %v", err)
 	}
-	//nolint:usetesting // t.TempDir() is too long for the macOS Unix socket path limit
-	socketDir, err := os.MkdirTemp("/tmp", "homemanifest-sock-")
-	if err != nil {
-		t.Fatalf("create short socket dir: %v", err)
-	}
-	t.Cleanup(func() { _ = os.RemoveAll(socketDir) })
 	listener, err := net.Listen(
 		"unix",
-		filepath.Join(socketDir, "agent.sock"),
+		filepath.Join(root, "agent.sock"),
 	) //testenv:allow creates the socket fixture under a short temp root
 	if err != nil {
 		t.Fatalf("listen unix socket: %v", err)

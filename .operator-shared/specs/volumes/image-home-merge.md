@@ -74,7 +74,9 @@ path is not revived to hold a new image child. A symlink or other non-directory 
 instead of being followed. Pre-manifest mode does not report blocked children as conflicts; they count as kept.
 
 A filesystem type change at a path (file, directory, or symlink) against a volume entry equal to base is a conflict:
-the merge keeps the user's entry and reports the path once, consistent with the changed-in-both row. The merge never
+the merge keeps the user's entry and reports the path once, consistent with the changed-in-both row. When the image
+replaces a base directory with a file or symlink, the kept directory retains its contents: planned file and directory
+removals beneath that path are skipped, including when the user also changed the directory's mode. The merge never
 replaces one filesystem type with another, and it leaves a user file whose name merely resembles a merge artifact
 untouched.
 
@@ -136,14 +138,15 @@ recorded baseline belongs to the old volume; an unchanged recovered volume keeps
 `HomeState.RetainedHomeVolumeManifests`; when a retried `volume edit` reuses it, the commit records that seed manifest
 (not the current image's manifest), and when the seed baseline is unknown it records an empty manifest. A rebuilt
 image's files are therefore not marked synchronized, and the commit sets `HomeState.PendingHomeSync` so the next normal
-launch applies the configured home policy even when the recorded image digest already matches: a `keep` merge compares
-against the seed baseline (or takes the pre-manifest rule when empty), copies the new image's files, and clears the
-pending flag when a merge, equal-manifest fast path, or missing-manifest record succeeds. If the image changes again
-before the next launch, `resolveReconfigDecision` asks the configured home policy, which need not be `keep`; a
-successful `reset` or `migrate` also clears the pending flag because it records a new home volume. The pending sync
-forces a recreate of an existing project VM with the same safety checks as an image change, so the mounted home can be
-merged under the project-VM lock. A failed merge leaves the pending flag and seed manifest untouched for the next
-launch to retry.
+launch runs the keep action even when the recorded image digest already matches: `ResolveHomeAction` returns `keep`
+before checking the configured policy when the recorded and current image digests match, so configured `reset`,
+`migrate`, or `ask` applies only when the image changes again. The `keep` merge compares against the seed baseline (or
+takes the pre-manifest rule when empty), copies the new image's files, and clears the pending flag when a merge,
+equal-manifest fast path, or missing-manifest record succeeds. If the image changes again before the next launch,
+`resolveReconfigDecision` asks the configured home policy, which need not be `keep`; a successful `reset` or `migrate`
+also clears the pending flag because it records a new home volume. The pending sync forces a recreate of an existing
+project VM with the same safety checks as an image change, so the mounted home can be merged under the project-VM
+lock. A failed merge leaves the pending flag and seed manifest untouched for the next launch to retry.
 
 ## Documentation contract
 

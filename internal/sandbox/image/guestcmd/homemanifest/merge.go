@@ -155,6 +155,15 @@ func planMerge(
 	paths []string,
 	plan *mergePlan,
 ) error {
+	kindChangedDirs := map[string]struct{}{}
+	for relative, baseEntry := range baseEntries {
+		if baseEntry.Kind != KindDir {
+			continue
+		}
+		if theirEntry, hasTheirs := theirsEntries[relative]; hasTheirs && theirEntry.Kind != KindDir {
+			kindChangedDirs[relative] = struct{}{}
+		}
+	}
 	for _, relative := range paths {
 		baseEntry, hasBase := baseEntries[relative]
 		theirEntry, hasTheirs := theirsEntries[relative]
@@ -182,6 +191,20 @@ func planMerge(
 		}
 	}
 	plan.writes = writes
+	removals := plan.removals[:0]
+	for _, relative := range plan.removals {
+		if !hasAncestorIn(relative, kindChangedDirs) {
+			removals = append(removals, relative)
+		}
+	}
+	plan.removals = removals
+	dirRemovals := plan.dirRemovals[:0]
+	for _, relative := range plan.dirRemovals {
+		if !hasAncestorIn(relative, kindChangedDirs) {
+			dirRemovals = append(dirRemovals, relative)
+		}
+	}
+	plan.dirRemovals = dirRemovals
 	return nil
 }
 

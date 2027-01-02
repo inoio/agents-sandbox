@@ -524,6 +524,84 @@ func TestMergeBaseKindChangeConflictsKeepOurs(t *testing.T) {
 	})
 }
 
+func TestMergeBaseKindChangeKeepsDirectoryContents(t *testing.T) {
+	baseTree := t.TempDir()
+	makeMergeDir(t, baseTree, "tool", 0o755)
+	writeMergeFile(t, baseTree, "tool/run", "base run", 0o755)
+	makeMergeDir(t, baseTree, "tool/sub", 0o755)
+	base := walkMergeTree(t, baseTree)
+
+	cases := []struct {
+		name        string
+		volumeMode  fs.FileMode
+		buildTheirs func(t *testing.T, source string)
+	}{
+		{
+			name:       "directory replaced by file",
+			volumeMode: 0o755,
+			buildTheirs: func(t *testing.T, source string) {
+				writeMergeFile(t, source, "tool", "now a file", 0o600)
+			},
+		},
+		{
+			name:       "directory replaced by symlink",
+			volumeMode: 0o755,
+			buildTheirs: func(t *testing.T, source string) {
+				makeMergeSymlink(t, source, "tool", "/opt/tool")
+			},
+		},
+		{
+			name:       "directory mode changed and replaced by file",
+			volumeMode: 0o700,
+			buildTheirs: func(t *testing.T, source string) {
+				writeMergeFile(t, source, "tool", "now a file", 0o600)
+			},
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			volume := t.TempDir()
+			makeMergeDir(t, volume, "tool", tc.volumeMode)
+			writeMergeFile(t, volume, "tool/run", "base run", 0o755)
+			makeMergeDir(t, volume, "tool/sub", 0o755)
+
+			source := t.TempDir()
+			tc.buildTheirs(t, source)
+			theirs := walkMergeTree(t, source)
+			withMergeImageHome(t, source)
+
+			result, err := Merge(volume, MergeRequest{Base: &base, Theirs: theirs})
+			if err != nil {
+				t.Fatalf("Merge: %v", err)
+			}
+			if want := []string{"tool"}; !reflect.DeepEqual(result.Conflicts, want) {
+				t.Fatalf("Conflicts = %v, want %v", result.Conflicts, want)
+			}
+			info, err := os.Lstat(filepath.Join(volume, "tool"))
+			if err != nil {
+				t.Fatalf("lstat tool: %v", err)
+			}
+			if !info.IsDir() {
+				t.Fatalf("tool mode = %v, want kept directory", info.Mode())
+			}
+			if got := mergePathMode(t, volume, "tool"); got != tc.volumeMode {
+				t.Fatalf("tool mode = %#o, want kept %#o", got, tc.volumeMode)
+			}
+			if got := readMergeFile(t, volume, "tool/run"); got != "base run" {
+				t.Fatalf("tool/run = %q, want kept base run", got)
+			}
+			subInfo, err := os.Lstat(filepath.Join(volume, "tool", "sub"))
+			if err != nil {
+				t.Fatalf("lstat tool/sub: %v", err)
+			}
+			if !subInfo.IsDir() {
+				t.Fatalf("tool/sub mode = %v, want kept directory", subInfo.Mode())
+			}
+			assertNoMergeMetaEntries(t, volume)
+		})
+	}
+}
+
 func TestMergeSymlinkTypeChangeConflictsKeepOurs(t *testing.T) {
 	t.Run("keeps base file over image symlink", func(t *testing.T) {
 		base := mergeManifest(mergeFileEntry("link", "base file", 0o644))
