@@ -5,6 +5,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/google/go-cmp/cmp"
 	"github.com/stretchr/testify/require"
 
 	"github.com/inoio/agents-sandbox/internal/configpaths"
@@ -210,6 +211,32 @@ func TestEgressLockPromptTitlesTheDialogAndClosesWithABlank(t *testing.T) {
 	require.NotContains(t, prompt, "per-slug user config")
 	require.NotContains(t, prompt, "TLS interception")
 	require.NotContains(t, prompt, "takes effect the next time the VM is created")
+}
+
+// TestEgressLockPromptCarriesTheReachabilityNote pins the dialog's standing
+// note: what the lock means and how more destinations get learned — only these
+// destinations will be reachable, several providers can be learned by using
+// them in one learn session, and a learn session with `--network public`
+// learns another provider later. The note follows the plan notes and precedes
+// the question.
+func TestEgressLockPromptCarriesTheReachabilityNote(t *testing.T) {
+	finding := excludableLockFinding()
+	finding.Evidence.Summary = "lock codex's egress to the destinations this session used"
+	allow, ok := egressAllowWriteOf(finding)
+	require.True(t, ok)
+	_, entryLines := numberedDestinations(finding.Evidence, allow)
+	planNote := notAdmittedNote([]string{"login.example"})
+
+	prompt := egressLockPrompt(finding.Evidence, entryLines, []string{planNote})
+
+	note := "Only these destinations stay reachable. For more providers, use them in one learn session, or learn again with `--network public`."
+	require.Contains(t, prompt, note)
+	promptLines := strings.Split(prompt, "\n")
+	wantTail := []string{planNote, note, "", "Apply this change?"}
+	gotTail := promptLines[len(promptLines)-len(wantTail):]
+	if diff := cmp.Diff(wantTail, gotTail); diff != "" {
+		t.Errorf("the dialog tail after the entries (-want +got):\n%s", diff)
+	}
 }
 
 // TestAskEgressLockOffersApplyModifyAndSkip pins the choice list of the lock
