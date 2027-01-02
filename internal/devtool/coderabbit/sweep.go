@@ -389,8 +389,6 @@ func (r *sweepRun) evaluateCandidate(candidate *sweepCandidate) (bool, int) {
 	if code != 0 {
 		return false, code
 	}
-	lastReviewedHead, reviewedEpoch := latestReviewedHead(reviews, comments)
-	candidate.lastReviewedHead = lastReviewedHead
 	if summarizedAtHead(comments, candidate.head) {
 		return false, 0
 	}
@@ -406,6 +404,8 @@ func (r *sweepRun) evaluateCandidate(candidate *sweepCandidate) (bool, int) {
 		return false, code
 	}
 	timeline, timelineRead := r.readTimeline(*candidate)
+	lastReviewedHead, reviewedEpoch := latestReviewedHead(reviews, comments, timeline)
+	candidate.lastReviewedHead = lastReviewedHead
 	baseChanged := !timelineRead ||
 		baseChangedSince(events, reviewedEpoch) ||
 		baseChangedSince(timeline, reviewedEpoch)
@@ -767,6 +767,7 @@ func (r *sweepRun) classification(candidate *sweepCandidate) (bool, bool, int) {
 func latestReviewedHead(
 	reviews []gh.Review,
 	comments []gh.IssueComment,
+	timeline []gh.IssueEvent,
 ) (string, int64) {
 	latestOrder := int64(-1)
 	reviewEpoch := int64(-1)
@@ -805,20 +806,55 @@ func latestReviewedHead(
 		if at.Unix() > latestOrder {
 			latestOrder = at.Unix()
 			head = commit
-			reviewEpoch = summaryReviewEpoch(comment)
+			reviewEpoch = summaryReviewEpoch(reviews, timeline, commit)
 		}
 	}
 	return head, reviewEpoch
 }
 
-func summaryReviewEpoch(comment gh.IssueComment) int64 {
-	created, err := parseTimestamp(comment.CreatedAt)
-	if err != nil {
-		// Without a creation time, any base change counts as after the review
-		// so the comparison stays neutral.
-		return -1
+// summaryReviewEpoch dates a summary comment's review from the latest matching
+// CodeRabbit review, or from the covered commit when the review object is
+// absent. A summary comment can be created early and edited in place later, so
+// its own timestamps are not a reliable review epoch.
+func summaryReviewEpoch(
+	reviews []gh.Review,
+	timeline []gh.IssueEvent,
+	commit string,
+) int64 {
+	epoch := int64(-1)
+	for _, review := range reviews {
+		if review.Login() != sweepCodeRabbitLogin || review.CommitID != commit {
+			continue
+		}
+		if strings.TrimSpace(review.Body) == "" && review.State != sweepApprovedState {
+			continue
+		}
+		at, err := parseTimestamp(review.SubmittedAt)
+		if err != nil {
+			continue
+		}
+		if at.Unix() > epoch {
+			epoch = at.Unix()
+		}
 	}
-	return created.Unix()
+	if epoch >= 0 {
+		return epoch
+	}
+	for _, event := range timeline {
+		if event.Event != committedEvent || event.SHA != commit {
+			continue
+		}
+		at, err := parseTimestamp(event.Committer.Date)
+		if err != nil {
+			continue
+		}
+		if at.Unix() > epoch {
+			epoch = at.Unix()
+		}
+	}
+	// Without review evidence, any base change counts as after the review so
+	// the comparison stays neutral.
+	return epoch
 }
 
 func baseChangeEvent(event string) bool {

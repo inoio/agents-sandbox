@@ -30,6 +30,7 @@ const (
 	unknownHead            = "unknown"
 	commentsListing        = "repos/{owner}/{repo}/issues/comments?sort=created&direction=desc"
 	eventsListing          = "repos/{owner}/{repo}/issues/events"
+	committedEvent         = "committed"
 	freeLine               = "coderabbit-allowance: free - request CodeRabbit"
 	spentLineFormat        = "coderabbit-allowance: spent until %s (%s) - request Greptile with @greptileai or run a delegated round"
 )
@@ -719,7 +720,7 @@ func pullRequestMoveEvents(timeline []timelineEvent) ([]pullRequestEvent, error)
 		head := ""
 		changesHead := false
 		switch event.Event {
-		case "committed":
+		case committedEvent:
 			head = event.SHA
 			changesHead = true
 		case "head_ref_force_pushed":
@@ -968,7 +969,7 @@ func chargeReviewedNotice(
 
 func moveEvent(event string) bool {
 	switch event {
-	case "committed", "head_ref_force_pushed", "base_ref_changed", "base_ref_force_pushed":
+	case committedEvent, "head_ref_force_pushed", "base_ref_changed", "base_ref_force_pushed":
 		return true
 	default:
 		return false

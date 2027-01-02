@@ -216,7 +216,11 @@ type IssueEvent struct {
 	Label     Label  `json:"label"`
 	Actor     User   `json:"actor"`
 	CreatedAt string `json:"created_at"`
-	Issue     struct {
+	SHA       string `json:"sha"`
+	Committer struct {
+		Date string `json:"date"`
+	} `json:"committer"`
+	Issue struct {
 		HTMLURL     string `json:"html_url"`
 		PullRequest *struct {
 			URL string `json:"url"`

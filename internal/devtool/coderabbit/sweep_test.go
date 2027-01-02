@@ -2972,6 +2972,48 @@ func TestRequestCoderabbitReviewPreferenceSemanticAndDiff(t *testing.T) {
 		}
 	})
 
+	t.Run("review after base change still scores summary-covered changes", func(t *testing.T) {
+		h := newSweepHarness(t)
+		h.addPR(sweepPRFixture{number: 42, head: "new", files: []string{"internal/child.go"}})
+		oldCommit := strings.Repeat("b", 40)
+		reviewAt := sweepNow.Add(-30 * time.Minute)
+		h.setReviews(42, gh.Review{
+			User:        gh.User{Login: "coderabbitai[bot]"},
+			Body:        "findings",
+			State:       "COMMENTED",
+			CommitID:    oldCommit,
+			SubmittedAt: reviewAt.Format(time.RFC3339),
+		})
+		summary := sweepSummaryComment(
+			"coderabbitai[bot]",
+			sweepSummaryForCommit(oldCommit),
+			sweepNow.Add(-120*time.Minute),
+		)
+		summary.UpdatedAt = sweepNow.Add(-10 * time.Minute).Format(time.RFC3339)
+		h.setComments(summary)
+		h.setEvents(gh.IssueEvent{
+			Event:     "base_ref_changed",
+			CreatedAt: sweepNow.Add(-60 * time.Minute).Format(time.RFC3339),
+		})
+		h.setCompare(
+			"main",
+			oldCommit,
+			sweepComparePayload(10, "@@ -0,0 +1,10 @@\n"+strings.Repeat("+same\n", 10)),
+		)
+		h.setCompare(
+			"main",
+			"new",
+			sweepComparePayload(7, "@@ -0,0 +1,7 @@\n"+strings.Repeat("+same\n", 7)),
+		)
+
+		score := evaluateCandidateScore(t, h)
+
+		want := sweepScore{stack: 0, functional: 4, semantic: 3, diff: 1}
+		if score != want {
+			t.Fatalf("score = %+v, want %+v", score, want)
+		}
+	})
+
 	t.Run("summary edited after base change still neutralizes since-review scores", func(t *testing.T) {
 		h := newSweepHarness(t)
 		h.addPR(sweepPRFixture{number: 42, head: "new", files: []string{"internal/child.go"}})
@@ -3262,17 +3304,18 @@ func TestRequestCoderabbitReviewPreferenceLatestReviewedHead(t *testing.T) {
 	got, epoch := latestReviewedHead(
 		[]gh.Review{olderReview, humanReview},
 		[]gh.IssueComment{summaryComment},
+		nil,
 	)
 	if got != reviewedCommit {
 		t.Fatalf("latestReviewedHead() = %q, want summary commit %q", got, reviewedCommit)
 	}
-	if wantEpoch := sweepNow.Add(-10 * time.Minute).Unix(); epoch != wantEpoch {
-		t.Fatalf("latestReviewedHead() epoch = %d, want %d", epoch, wantEpoch)
+	if epoch != -1 {
+		t.Fatalf("latestReviewedHead() epoch = %d, want -1", epoch)
 	}
-	if got, _ := latestReviewedHead([]gh.Review{olderReview, humanReview}, nil); got != "reviewcommit" {
+	if got, _ := latestReviewedHead([]gh.Review{olderReview, humanReview}, nil, nil); got != "reviewcommit" {
 		t.Fatalf("latestReviewedHead() without summary = %q, want reviewcommit", got)
 	}
-	if got, _ := latestReviewedHead([]gh.Review{humanReview}, nil); got != "" {
+	if got, _ := latestReviewedHead([]gh.Review{humanReview}, nil, nil); got != "" {
 		t.Fatalf("latestReviewedHead() with only human review = %q, want empty", got)
 	}
 	unparseableSummary := gh.IssueComment{
@@ -3283,6 +3326,7 @@ func TestRequestCoderabbitReviewPreferenceLatestReviewedHead(t *testing.T) {
 	if got, _ := latestReviewedHead(
 		[]gh.Review{humanReview},
 		[]gh.IssueComment{summaryComment, unparseableSummary},
+		nil,
 	); got != reviewedCommit {
 		t.Fatalf("latestReviewedHead() with unparseable summary = %q, want %q", got, reviewedCommit)
 	}
@@ -3323,7 +3367,8 @@ func TestLatestReviewedHeadSelection(t *testing.T) {
 		return review("coderabbitai[bot]", "findings", "COMMENTED", commit, at)
 	}
 
-	t.Run("edited summary is ordered by its update time but keeps creation epoch", func(t *testing.T) {
+	t.Run("edited summary matching a review uses the review submission epoch", func(t *testing.T) {
+		reviewAt := sweepNow.Add(-30 * time.Minute)
 		edited := gh.IssueComment{
 			User:      gh.User{Login: "coderabbitai[bot]"},
 			Body:      sweepSummaryForCommit(commitID("summarycommit")),
@@ -3331,14 +3376,62 @@ func TestLatestReviewedHeadSelection(t *testing.T) {
 			UpdatedAt: sweepNow.Add(-5 * time.Minute).UTC().Format(time.RFC3339),
 		}
 		got, epoch := latestReviewedHead(
-			[]gh.Review{validReview("reviewcommit", sweepNow.Add(-30*time.Minute))},
+			[]gh.Review{validReview("summarycommit", reviewAt)},
 			[]gh.IssueComment{edited},
+			nil,
 		)
 		if got != commitID("summarycommit") {
 			t.Fatalf("latestReviewedHead() = %q, want summarycommit", got)
 		}
-		if wantEpoch := sweepNow.Add(-2 * time.Hour).Unix(); epoch != wantEpoch {
+		if wantEpoch := reviewAt.Unix(); epoch != wantEpoch {
 			t.Fatalf("latestReviewedHead() epoch = %d, want %d", epoch, wantEpoch)
+		}
+	})
+
+	t.Run("summary-only uses the committed timeline event epoch", func(t *testing.T) {
+		commit := commitID("summarycommit")
+		commitAt := sweepNow.Add(-40 * time.Minute)
+		committed := gh.IssueEvent{Event: "committed", SHA: commit}
+		committed.Committer.Date = commitAt.UTC().Format(time.RFC3339)
+		edited := gh.IssueComment{
+			User:      gh.User{Login: "coderabbitai[bot]"},
+			Body:      sweepSummaryForCommit(commit),
+			CreatedAt: sweepNow.Add(-2 * time.Hour).UTC().Format(time.RFC3339),
+			UpdatedAt: sweepNow.Add(-5 * time.Minute).UTC().Format(time.RFC3339),
+		}
+		got, epoch := latestReviewedHead(
+			nil,
+			[]gh.IssueComment{edited},
+			[]gh.IssueEvent{committed},
+		)
+		if got != commit {
+			t.Fatalf("latestReviewedHead() = %q, want summarycommit", got)
+		}
+		if wantEpoch := commitAt.Unix(); epoch != wantEpoch {
+			t.Fatalf("latestReviewedHead() epoch = %d, want %d", epoch, wantEpoch)
+		}
+	})
+
+	t.Run("summary-only without matching source returns conservative epoch", func(t *testing.T) {
+		commit := commitID("summarycommit")
+		otherCommit := gh.IssueEvent{Event: "committed", SHA: commitID("othercommit")}
+		otherCommit.Committer.Date = sweepNow.Add(-40 * time.Minute).UTC().Format(time.RFC3339)
+		edited := gh.IssueComment{
+			User:      gh.User{Login: "coderabbitai[bot]"},
+			Body:      sweepSummaryForCommit(commit),
+			CreatedAt: sweepNow.Add(-2 * time.Hour).UTC().Format(time.RFC3339),
+			UpdatedAt: sweepNow.Add(-5 * time.Minute).UTC().Format(time.RFC3339),
+		}
+		got, epoch := latestReviewedHead(
+			nil,
+			[]gh.IssueComment{edited},
+			[]gh.IssueEvent{otherCommit},
+		)
+		if got != commit {
+			t.Fatalf("latestReviewedHead() = %q, want summarycommit", got)
+		}
+		if epoch != -1 {
+			t.Fatalf("latestReviewedHead() epoch = %d, want -1", epoch)
 		}
 	})
 
@@ -3349,7 +3442,7 @@ func TestLatestReviewedHeadSelection(t *testing.T) {
 			CreatedAt: "not-a-time",
 			UpdatedAt: sweepNow.Add(-5 * time.Minute).UTC().Format(time.RFC3339),
 		}
-		got, epoch := latestReviewedHead(nil, []gh.IssueComment{edited})
+		got, epoch := latestReviewedHead(nil, []gh.IssueComment{edited}, nil)
 		if got != commitID("summarycommit") {
 			t.Fatalf("latestReviewedHead() = %q, want summarycommit", got)
 		}
@@ -3375,6 +3468,7 @@ func TestLatestReviewedHeadSelection(t *testing.T) {
 		got, _ := latestReviewedHead(
 			[]gh.Review{validReview("older", sweepNow.Add(-30*time.Minute))},
 			[]gh.IssueComment{notice},
+			nil,
 		)
 		if got != commitID("noticecommit") {
 			t.Fatalf("latestReviewedHead() = %q, want noticecommit", got)
@@ -3385,6 +3479,7 @@ func TestLatestReviewedHeadSelection(t *testing.T) {
 		got, epoch := latestReviewedHead(
 			[]gh.Review{validReview("epochhead", time.Unix(0, 0))},
 			nil,
+			nil,
 		)
 		if got != commitID("epochhead") || epoch != 0 {
 			t.Fatalf("latestReviewedHead() = %q/%d, want epochhead/0", got, epoch)
@@ -3394,6 +3489,7 @@ func TestLatestReviewedHeadSelection(t *testing.T) {
 	t.Run("timestamp just before epoch is not selected", func(t *testing.T) {
 		got, epoch := latestReviewedHead(
 			[]gh.Review{validReview("beforeepoch", time.Unix(-1, 0))},
+			nil,
 			nil,
 		)
 		if got != "" || epoch != -1 {
@@ -3409,6 +3505,7 @@ func TestLatestReviewedHeadSelection(t *testing.T) {
 				validReview("second", at),
 			},
 			nil,
+			nil,
 		)
 		if got != commitID("first") {
 			t.Fatalf("latestReviewedHead() = %q, want first", got)
@@ -3423,6 +3520,7 @@ func TestLatestReviewedHeadSelection(t *testing.T) {
 				comment("coderabbitai[bot]", "firstcomment", at, time.Time{}),
 				comment("coderabbitai[bot]", "secondcomment", at, time.Time{}),
 			},
+			nil,
 		)
 		if got != commitID("firstcomment") {
 			t.Fatalf("latestReviewedHead() = %q, want firstcomment", got)
@@ -3435,6 +3533,7 @@ func TestLatestReviewedHeadSelection(t *testing.T) {
 				validReview("new", sweepNow.Add(-10*time.Minute)),
 				validReview("old", sweepNow.Add(-30*time.Minute)),
 			},
+			nil,
 			nil,
 		)
 		if got != commitID("new") {
@@ -3449,6 +3548,7 @@ func TestLatestReviewedHeadSelection(t *testing.T) {
 				comment("coderabbitai[bot]", "newcomment", sweepNow.Add(-10*time.Minute), time.Time{}),
 				comment("coderabbitai[bot]", "oldcomment", sweepNow.Add(-30*time.Minute), time.Time{}),
 			},
+			nil,
 		)
 		if got != commitID("newcomment") {
 			t.Fatalf("latestReviewedHead() = %q, want newcomment", got)
@@ -3486,7 +3586,7 @@ func TestLatestReviewedHeadSelection(t *testing.T) {
 		}
 		for _, testCase := range cases {
 			t.Run(testCase.name, func(t *testing.T) {
-				got, _ := latestReviewedHead([]gh.Review{testCase.first, kept}, nil)
+				got, _ := latestReviewedHead([]gh.Review{testCase.first, kept}, nil, nil)
 				if got != commitID("kept") {
 					t.Fatalf("latestReviewedHead() = %q, want kept", got)
 				}
@@ -3500,6 +3600,7 @@ func TestLatestReviewedHeadSelection(t *testing.T) {
 				review("coderabbitai[bot]", "", "APPROVED", "approved", sweepNow.Add(-10*time.Minute)),
 			},
 			nil,
+			nil,
 		)
 		if got != commitID("approved") {
 			t.Fatalf("latestReviewedHead() = %q, want approved", got)
@@ -3512,6 +3613,7 @@ func TestLatestReviewedHeadSelection(t *testing.T) {
 				validReview("kept", sweepNow.Add(-30*time.Minute)),
 				review("coderabbitai[bot]", "findings", "COMMENTED", "", sweepNow.Add(-5*time.Minute)),
 			},
+			nil,
 			nil,
 		)
 		if got != commitID("kept") {
@@ -3544,7 +3646,7 @@ func TestLatestReviewedHeadSelection(t *testing.T) {
 		}
 		for _, testCase := range cases {
 			t.Run(testCase.name, func(t *testing.T) {
-				got, _ := latestReviewedHead(nil, []gh.IssueComment{testCase.first, kept})
+				got, _ := latestReviewedHead(nil, []gh.IssueComment{testCase.first, kept}, nil)
 				if got != commitID("kept") {
 					t.Fatalf("latestReviewedHead() = %q, want kept", got)
 				}
