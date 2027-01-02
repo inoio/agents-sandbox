@@ -335,9 +335,8 @@ switch (claude-code 2.1.358 verified) to skip its own installation checks, so `/
 install problems for the pinned build; see
 [Claude Code's own setup and install state]({% link configuration/agent.md %}#claude-codes-own-setup-and-install-state).
 Never run `claude install` or `claude update` inside the sandbox: both download or move a Claude Code the launcher did
-not pin. Older claude-code versions may still print install warnings, and whether the switch silences them there is an
-open question (verified is 2.1.358) — pin 2.1.358 or newer (`--agent-version`) to get the launcher's documented
-behavior.
+not pin. This is verified with claude-code 2.1.358 only; other versions may still print install
+warnings.
 
 ## Opencode plugins do not load in the sandbox
 

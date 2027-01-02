@@ -140,8 +140,8 @@ setup lives in `~/.claude.json` — a login store that agents-sandbox never copi
 therefore pre-answers what it can, and keeps every value Claude Code itself recorded:
 
 - `hasCompletedOnboarding: true` in `~/.claude.json` — Claude Code goes straight to its prompt on a fresh sandbox
-  instead of repeating the text-style and security setup. If you set this key to `false` inside the sandbox,
-  agents-sandbox keeps your value and the setup asks again.
+  instead of repeating the text-style and security setup. It is set whenever the key is missing, on an existing home
+  volume too. If you set it to `false` inside the sandbox, agents-sandbox keeps your value and the setup asks again.
 - `DISABLE_INSTALLATION_CHECKS=1` in the runner image's environment, Claude Code's own switch (claude-code 2.1.358
   verified) to skip its installation checks: without it, its `/status` and `claude doctor` report the `claude`
   command at `~/.local/bin/claude` as missing or broken and the state file's install method as not matching the
