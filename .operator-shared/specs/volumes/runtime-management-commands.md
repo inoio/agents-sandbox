@@ -99,7 +99,10 @@ portability features.
   lock for its whole run, including the interactive session, rechecking that no project VM is active under the
   project-VM lock before waiting for the volume lock; a concurrent keep merge or edit waits for the edit to finish
   instead of racing saves in `/src`, and a keep merge that recreated or started the project VM while the edit waited
-  is refused rather than mutating a mounted home. `--dry-run` takes no lock. The refusal
+  is refused rather than mutating a mounted home. A non-dry-run `volume migrate` or `volume reset` also holds the key's
+  exclusive project-VM lock from before its active-VM check through the commit, so a concurrent keep merge or VM
+  creation serializes with it instead of letting it commit a different home volume while the launch works on the old
+  one; `replaceHome` already holds the lock when it calls the reset. `--dry-run` takes no lock. The refusal
   comes before any preparation that changes state — the retirement of a legacy VM or the agent-version record — so
   it leaves project identity and VM ownership untouched. `volume edit --dry-run` points
   the same command at the dry-run path, which creates nothing, writes no state, and needs no terminal; when a retained

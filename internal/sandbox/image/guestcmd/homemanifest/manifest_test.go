@@ -534,10 +534,16 @@ func TestWalkSkipsUnsupportedEntryTypes(t *testing.T) {
 	if err := syscall.Mkfifo(filepath.Join(root, "pipe"), 0o600); err != nil {
 		t.Skipf("mkfifo unsupported: %v", err)
 	}
+	//nolint:usetesting // t.TempDir() is too long for the macOS Unix socket path limit
+	socketDir, err := os.MkdirTemp("/tmp", "homemanifest-sock-")
+	if err != nil {
+		t.Fatalf("create short socket dir: %v", err)
+	}
+	t.Cleanup(func() { _ = os.RemoveAll(socketDir) })
 	listener, err := net.Listen(
 		"unix",
-		filepath.Join(root, "agent.sock"),
-	) //testenv:allow creates the socket fixture under the test's temp root
+		filepath.Join(socketDir, "agent.sock"),
+	) //testenv:allow creates the socket fixture under a short temp root
 	if err != nil {
 		t.Fatalf("listen unix socket: %v", err)
 	}

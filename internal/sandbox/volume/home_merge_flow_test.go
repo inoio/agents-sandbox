@@ -16,6 +16,7 @@ import (
 	"github.com/inoio/agents-sandbox/internal/configpaths"
 	"github.com/inoio/agents-sandbox/internal/configpaths/configpathstest"
 	"github.com/inoio/agents-sandbox/internal/sandbox/docker"
+	"github.com/inoio/agents-sandbox/internal/sandbox/docker/dockertest"
 	"github.com/inoio/agents-sandbox/internal/sandbox/guest"
 	"github.com/inoio/agents-sandbox/internal/sandbox/image/guestcmd/homemanifest"
 	"github.com/inoio/agents-sandbox/internal/sandbox/msb"
@@ -858,6 +859,109 @@ func TestSyncHomeManifestOnKeep_TransportErrorWarnsAndLeavesStateUnchanged(t *te
 	require.Equal(t, mergeTestOldDigest, st.ImageDigest)
 	require.Equal(t, baseEncoded, st.HomeManifest)
 	require.Equal(t, mergeTestOldVolume, st.HomeVolume)
+}
+
+func TestSyncHomeManifestOnKeep_FallbacksRejectConcurrentHomeVolumeChange(t *testing.T) {
+	const otherVolume = "agents-sandbox-home-mergeproj-other"
+	for name, readErr := range map[string]error{
+		"missing manifest": cerrdefs.ErrNotFound.WithMessage("no home manifest"),
+		"read failure":     errors.New("daemon unavailable"),
+	} {
+		t.Run(name, func(t *testing.T) {
+			configpathstest.WithMockConfigPaths(t)
+			k := mergeTestKey()
+			baseEncoded := encodedMergeManifest(t, mergeManifest(t, "a"))
+			require.NoError(t, seedHomeState(k, state.HomeState{
+				HomeVolume:      mergeTestOldVolume,
+				ImageDigest:     mergeTestOldDigest,
+				HomeManifest:    baseEncoded,
+				PendingHomeSync: true,
+			}))
+			dockertest.WithDockerMock(t, &dockertest.MockDockerClient{
+				ReadImageFileFn: func(context.Context, string, string) ([]byte, error) {
+					require.NoError(t, state.WithHomeState(k, func(cur *state.HomeState, _ bool) (bool, error) {
+						cur.HomeVolume = otherVolume
+						return true, nil
+					}))
+					return nil, readErr
+				},
+			})
+			mock := newMergeMock(nil)
+			forbidVolumeOperations(t, mock)
+			forbidSandboxCreation(t, mock)
+			ui := &termiotest.Mock{}
+
+			vol, err := applyKeep(t, k, mock, ui, false)
+
+			require.ErrorIs(t, err, errHomeStateChangedConcurrently)
+			require.ErrorContains(t, err, "before merge")
+			require.Empty(t, vol)
+			require.Empty(t, mock.CreatedSandboxes)
+			st, readErrState := state.ReadState(k)
+			require.NoError(t, readErrState)
+			require.Equal(t, otherVolume, st.HomeVolume)
+			require.Equal(t, mergeTestOldDigest, st.ImageDigest)
+			require.Equal(t, baseEncoded, st.HomeManifest)
+			require.True(t, st.PendingHomeSync)
+		})
+	}
+}
+
+func TestSyncHomeManifestOnKeep_FallbackStateErrors(t *testing.T) {
+	for _, testCase := range []struct {
+		name    string
+		mutate  func(t *testing.T, statePath string)
+		wantErr string
+	}{
+		{
+			name: "missing state is a no-op",
+			mutate: func(t *testing.T, statePath string) {
+				require.NoError(t, os.Remove(statePath))
+			},
+		},
+		{
+			name: "unreadable state surfaces",
+			mutate: func(t *testing.T, statePath string) {
+				require.NoError(t, os.Remove(statePath))
+				require.NoError(t, os.Mkdir(statePath, 0o700))
+			},
+			wantErr: "read home state",
+		},
+	} {
+		t.Run(testCase.name, func(t *testing.T) {
+			configpathstest.WithMockConfigPaths(t)
+			k := mergeTestKey()
+			baseEncoded := encodedMergeManifest(t, mergeManifest(t, "a"))
+			require.NoError(t, seedHomeState(k, state.HomeState{
+				HomeVolume:   mergeTestOldVolume,
+				ImageDigest:  mergeTestOldDigest,
+				HomeManifest: baseEncoded,
+			}))
+			statePath := filepath.Join(configpaths.Get().UserStateDir(), k.Slug, k.Agent, "state.yaml")
+			dockertest.WithDockerMock(t, &dockertest.MockDockerClient{
+				ReadImageFileFn: func(context.Context, string, string) ([]byte, error) {
+					testCase.mutate(t, statePath)
+					return nil, errors.New("daemon unavailable")
+				},
+			})
+			mock := newMergeMock(nil)
+			forbidVolumeOperations(t, mock)
+			forbidSandboxCreation(t, mock)
+			ui := &termiotest.Mock{}
+
+			vol, err := applyKeep(t, k, mock, ui, false)
+
+			if testCase.wantErr != "" {
+				require.ErrorContains(t, err, testCase.wantErr)
+				require.Empty(t, vol)
+				return
+			}
+			require.NoError(t, err)
+			require.Equal(t, mergeTestOldVolume, vol)
+			_, readErr := state.ReadState(k)
+			require.ErrorIs(t, readErr, state.ErrStateNotFound)
+		})
+	}
 }
 
 func TestSyncHomeManifestOnKeep_MissingImageWarnsAndLeavesStateUnchanged(t *testing.T) {

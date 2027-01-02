@@ -1072,6 +1072,10 @@ Create a new home volume from the image contents only (fresh, no copy).
   - `--dry-run` — show what would be done
   - `--agent` — coding-agent profile to provision; without it, the configured `agent` (or `AGENTS_SANDBOX_AGENT`), else `opencode2`
 
+A non-dry-run `volume migrate` or `volume reset` holds the project's exclusive VM lifecycle lock from before its
+active-VM check through the commit, so a launch cannot merge into or create the project VM meanwhile; `--dry-run` takes
+no lock.
+
 #### `agents-sandbox volume edit [volume-name]`
 
 Create a new volume alongside the previously recorded one, for manual data transfer. The session mounts the selected
@@ -1123,9 +1127,10 @@ that still exists, with stale records naming gone volumes cleared on the real ed
 replacement is never prefilled or chowned over, so the files already in it stay byte for byte unchanged, and the edit
 tells you so; its next successful commit records it as the home and clears only that record. It keeps the home
 manifest of the image it was originally built from, so the next launch still merges changes from a newer image even
-when its digest already matches the recorded one; the pending sync clears only after that merge succeeds. When that
-seed baseline is unknown, the recorded manifest is left empty instead of marking the newer image's files as already
-synced. A retained volume is
+when its digest already matches the recorded one; the pending sync clears once that launch merges the new image's
+files, finds the manifests already equal, or records an image with no manifest to merge. A successful `volume reset`
+or `volume migrate` also clears the pending sync by recording a new home volume. When that seed baseline is unknown,
+the recorded manifest is left empty instead of marking the newer image's files as already synced. A retained volume is
 never reused when it is the edit's source or the recorded home: that edit creates a fresh replacement. Only
 `volume edit` reuses a retained replacement; `volume migrate` and `volume reset` always create a fresh replacement and
 leave the retained records protecting their volumes. `--rm` removes the selected source (releasing its retained record)

@@ -59,21 +59,12 @@ func (vm *Manager) syncHomeManifestOnKeep(
 		)
 	}
 	imageRef := imageRefFor(info)
-	theirs, err := image.ReadHomeManifest(ctx, vm.dclient, imageRef)
+	theirs, fallback, err := vm.readHomeManifestForKeep(ctx, k, imageRef, oldVolume, info.Digest, ui)
 	if err != nil {
-		switch {
-		case errors.Is(err, image.ErrNoHomeManifest):
-			return vm.RecordHomeImage(k, info.Digest, ui)
-		case errors.Is(err, image.ErrMalformedHomeManifest):
-			return err
-		default:
-			ui.Warnf(
-				"failed to read home manifest from image %s: %v; leaving the home volume unchanged (retrying next run)",
-				imageRef,
-				err,
-			)
-			return nil
-		}
+		return err
+	}
+	if fallback {
+		return nil
 	}
 	// ReadHomeManifest already validated the manifest, so it encodes.
 	encodedTheirs, _ := theirs.Encode()
@@ -171,7 +162,64 @@ func handPartialMergedHomeToUser(ctx context.Context, sb msb.Sandbox) error {
 	return nil
 }
 
+// readHomeManifestForKeep reads the image's home manifest and applies the
+// no-manifest and read-failure fallbacks, reporting fallback=true when no merge
+// should run. Both fallbacks reject a concurrent change of the recorded home
+// volume instead of letting the launch proceed on the old volume.
+func (vm *Manager) readHomeManifestForKeep(
+	ctx context.Context,
+	k state.Key,
+	imageRef, oldVolume, digest string,
+	ui OpsUI,
+) (homemanifest.Manifest, bool, error) {
+	theirs, err := image.ReadHomeManifest(ctx, vm.dclient, imageRef)
+	if err == nil {
+		return theirs, false, nil
+	}
+	switch {
+	case errors.Is(err, image.ErrNoHomeManifest):
+		if checkErr := checkHomeVolumeUnchanged(k, oldVolume); checkErr != nil {
+			return homemanifest.Manifest{}, false, checkErr
+		}
+		return homemanifest.Manifest{}, true, vm.RecordHomeImage(k, digest, ui)
+	case errors.Is(err, image.ErrMalformedHomeManifest):
+		return homemanifest.Manifest{}, false, err
+	default:
+		if checkErr := checkHomeVolumeUnchanged(k, oldVolume); checkErr != nil {
+			return homemanifest.Manifest{}, false, checkErr
+		}
+		ui.Warnf(
+			"failed to read home manifest from image %s: %v; leaving the home volume unchanged (retrying next run)",
+			imageRef,
+			err,
+		)
+		return homemanifest.Manifest{}, true, nil
+	}
+}
+
 var errHomeStateChangedConcurrently = errors.New("home state changed concurrently; retry the run")
+
+// checkHomeVolumeUnchanged rejects a merge fallback when another operation
+// recorded a different home volume while the image manifest was being read, so
+// the launch does not proceed on the old volume.
+func checkHomeVolumeUnchanged(k state.Key, oldVolume string) error {
+	cur, err := state.ReadState(k)
+	if err != nil {
+		if errors.Is(err, state.ErrStateNotFound) {
+			return nil
+		}
+		return fmt.Errorf("read home state: %w", err)
+	}
+	if cur.HomeVolume != oldVolume {
+		return fmt.Errorf(
+			"home volume changed concurrently before merge (planned %q, recorded %q): %w",
+			oldVolume,
+			cur.HomeVolume,
+			errHomeStateChangedConcurrently,
+		)
+	}
+	return nil
+}
 
 // recordHomeImageAndManifest updates the stored image digest and home manifest
 // for a project, preserving every other state field, only when the volume and

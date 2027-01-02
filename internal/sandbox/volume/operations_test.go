@@ -451,6 +451,122 @@ func TestCmdMigrate_NonDryRun_Success(t *testing.T) {
 	}
 }
 
+func TestVolumeMigrateAndResetHoldProjectVMLockBeforeActiveVMCheck(t *testing.T) {
+	for _, testCase := range []struct {
+		name string
+		run  func(context.Context, docker.Client, state.Key, string, image.ImageInfo, bool, bool, OpsUI) error
+	}{
+		{name: "migrate", run: CmdMigrate},
+		{name: "reset", run: CmdReset},
+	} {
+		t.Run(testCase.name, func(t *testing.T) {
+			mock, ui := setupVolumeOpsFixtures(t)
+			k := state.Key{Slug: "testproj-lock-" + testCase.name, Agent: "opencode"}
+			seedHomeState(k, state.HomeState{HomeVolume: "old-vol", ImageDigest: "sha256:abc"})
+			lockHeldAtCheck := false
+			mock.ListSandboxesFn = func(context.Context, map[string]string) ([]msb.SandboxHandle, error) {
+				release, ok, err := state.TryProjectVMLock(k)
+				switch {
+				case err != nil:
+					t.Errorf("probe project-VM lock: %v", err)
+				case ok:
+					release()
+					t.Error("active-VM check ran without holding the project-VM lifecycle lock")
+				default:
+					lockHeldAtCheck = true
+				}
+				return nil, nil
+			}
+
+			err := testCase.run(context.Background(), docker.Get(), k, "",
+				image.ImageInfo{DockerTag: "img-tag", Ref: "img-tag", Digest: "sha256:new"},
+				false, false, ui)
+			if err != nil {
+				t.Fatalf("%s: %v", testCase.name, err)
+			}
+			if !lockHeldAtCheck {
+				t.Error("active-VM check did not observe the project-VM lifecycle lock")
+			}
+			release, ok, probeErr := state.TryProjectVMLock(k)
+			if probeErr != nil {
+				t.Fatalf("project-VM lock probe after %s: %v", testCase.name, probeErr)
+			}
+			if !ok {
+				t.Fatalf("project-VM lifecycle lock still held after %s", testCase.name)
+			}
+			release()
+		})
+	}
+}
+
+func TestVolumeMigrateAndResetReportProjectVMLockFailure(t *testing.T) {
+	for _, testCase := range []struct {
+		name string
+		run  func(context.Context, docker.Client, state.Key, string, image.ImageInfo, bool, bool, OpsUI) error
+	}{
+		{name: "migrate", run: CmdMigrate},
+		{name: "reset", run: CmdReset},
+	} {
+		t.Run(testCase.name, func(t *testing.T) {
+			mock, ui := setupVolumeOpsFixtures(t)
+			k := state.Key{Slug: "testproj-lockfail-" + testCase.name, Agent: "opencode"}
+			seedHomeState(k, state.HomeState{HomeVolume: "old-vol", ImageDigest: "sha256:abc"})
+			var createdVolumes []string
+			mock.CreateVolumeFn = func(_ context.Context, name string, _ msb.VolumeSpec) (msb.VolumeHandle, error) {
+				createdVolumes = append(createdVolumes, name)
+				return &msbtest.MockVolumeHandle{Name_: name}, nil
+			}
+			original := acquireProjectVMLock
+			t.Cleanup(func() { acquireProjectVMLock = original })
+			acquireProjectVMLock = func(context.Context, state.Key) (func(), error) {
+				return nil, errors.New("project lock busy")
+			}
+
+			err := testCase.run(context.Background(), docker.Get(), k, "",
+				image.ImageInfo{DockerTag: "img-tag", Ref: "img-tag", Digest: "sha256:new"},
+				false, false, ui)
+			if err == nil || !strings.Contains(err.Error(), "project lock busy") {
+				t.Fatalf("%s error = %v, want project-VM lock failure", testCase.name, err)
+			}
+			if len(mock.CreatedSandboxes) != 0 {
+				t.Errorf("created sandboxes = %v, want none after project-VM lock failure", mock.CreatedSandboxes)
+			}
+			if len(createdVolumes) != 0 {
+				t.Errorf("created volumes = %v, want none after project-VM lock failure", createdVolumes)
+			}
+		})
+	}
+}
+
+func TestVolumeMigrateAndResetDryRunTakesNoProjectVMLock(t *testing.T) {
+	for _, testCase := range []struct {
+		name string
+		run  func(context.Context, docker.Client, state.Key, string, image.ImageInfo, bool, bool, OpsUI) error
+	}{
+		{name: "migrate", run: CmdMigrate},
+		{name: "reset", run: CmdReset},
+	} {
+		t.Run(testCase.name, func(t *testing.T) {
+			_, ui := setupVolumeOpsFixtures(t)
+			k := state.Key{Slug: "testproj-dryrunlock-" + testCase.name, Agent: "opencode"}
+			seedHomeState(k, state.HomeState{HomeVolume: "old-vol", ImageDigest: "sha256:abc"})
+			original := acquireProjectVMLock
+			t.Cleanup(func() { acquireProjectVMLock = original })
+			acquireProjectVMLock = func(context.Context, state.Key) (func(), error) {
+				t.Error("dry-run acquired the project-VM lock")
+				return func() {}, nil
+			}
+
+			err := testCase.run(context.Background(), docker.Get(), k, "",
+				image.ImageInfo{DockerTag: "img-tag", Ref: "img-tag", Digest: "sha256:new"},
+				false, true, ui)
+			if err != nil {
+				t.Fatalf("%s dry-run: %v", testCase.name, err)
+			}
+		})
+	}
+}
+
 // TestVolumeOpRefusesAnUnreadableState pins that a volume op on a project
 // whose state cannot be read stops before touching any volume.
 func TestVolumeOpRefusesAnUnreadableState(t *testing.T) {

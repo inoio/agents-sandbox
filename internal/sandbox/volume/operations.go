@@ -143,6 +143,11 @@ func CmdMigrate(
 	rmOld, dryRun bool,
 	ui OpsUI,
 ) error {
+	release, releaseErr := acquireProjectVMLockForVolumeOp(ctx, k, "migrate", dryRun)
+	if releaseErr != nil {
+		return releaseErr
+	}
+	defer release()
 	return volumeOp(ctx, dclient, k, volumeName, info, rmOld, dryRun, volCallbacks{
 		dryRun: func(oldVolume, replacement string, _ bool) string {
 			return fmt.Sprintf(
@@ -177,12 +182,40 @@ func CmdReset(
 	rmOld, dryRun bool,
 	ui OpsUI,
 ) error {
+	release, releaseErr := acquireProjectVMLockForVolumeOp(ctx, k, "reset", dryRun)
+	if releaseErr != nil {
+		return releaseErr
+	}
+	defer release()
 	return resetHome(ctx, dclient, k, volumeName, info, rmOld, dryRun, nil, nil, ui)
 }
 
-// resetHome creates a fresh image-only home volume. beforeCommit, if set, runs
-// after the prefill and before the state commit, outside the home-state lock; a
-// failure discards the replacement volume.
+// acquireProjectVMLockForVolumeOp takes the key's exclusive project-VM
+// lifecycle lock for a non-dry-run migrate or reset, before the active-VM
+// check. Otherwise a launch could stop the project VM and commit a different
+// home volume while this operation reads or copies the old one. Dry runs take
+// no lock; replaceHome already holds the lock and calls resetHome directly.
+func acquireProjectVMLockForVolumeOp(
+	ctx context.Context,
+	k state.Key,
+	operation string,
+	dryRun bool,
+) (func(), error) {
+	if dryRun {
+		return func() {}, nil
+	}
+	release, err := acquireProjectVMLock(ctx, k)
+	if err != nil {
+		return nil, fmt.Errorf("acquire project-VM lock for volume %s: %w", operation, err)
+	}
+	return release, nil
+}
+
+// resetHome creates a fresh image-only home volume. The caller must hold the
+// project-VM lock for a non-dry run: CmdReset takes it and replaceHome already
+// holds it. beforeCommit, if set, runs after the prefill and before the state
+// commit, outside the home-state lock; a failure discards the replacement
+// volume.
 func resetHome(
 	ctx context.Context,
 	dclient docker.Client,
