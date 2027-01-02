@@ -203,7 +203,6 @@ func orderedLineDifference(previous, current []string) int {
 	// gomutants:disable-next-line INTEGER_INCREMENT reason="the extra trailing slot is never read; DP indices cover 0..len(current)"
 	currentLCS := make([]int, len(current)+1)
 	for _, previousLine := range previous {
-		clear(currentLCS)
 		for index, currentLine := range current {
 			if previousLine == currentLine {
 				currentLCS[index+1] = previousLCS[index] + 1

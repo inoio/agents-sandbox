@@ -137,6 +137,9 @@ func TestOrderedLineDifference(t *testing.T) {
 	if got := orderedLineDifference(numberedLines("+same", 1000), numberedLines("+same", 1000)); got != 0 {
 		t.Fatalf("orderedLineDifference() = %d, want 0 for identical lines at the cell cap", got)
 	}
+	if got := orderedLineDifference(numberedLines("+old", 101), numberedLines("+new", 9901)); got != 0 {
+		t.Fatalf("orderedLineDifference() = %d, want 0 one cell above the cap", got)
+	}
 }
 
 func TestCompareContributionChangedSince(t *testing.T) {

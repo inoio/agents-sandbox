@@ -3518,6 +3518,195 @@ func TestSummaryReviewEpoch(t *testing.T) {
 			t.Fatalf("latestReviewedHead() epoch = %d, want -1", epoch)
 		}
 	})
+
+	t.Run("summary with unparseable timestamps and no evidence is skipped", func(t *testing.T) {
+		summary := gh.IssueComment{
+			User:      gh.User{Login: "coderabbitai[bot]"},
+			Body:      sweepSummaryForCommit(commitID("summarycommit")),
+			CreatedAt: "not-a-time",
+			UpdatedAt: "not-a-time",
+		}
+		got, epoch := latestReviewedHead(nil, []gh.IssueComment{summary}, nil)
+		if got != "" || epoch != -1 {
+			t.Fatalf("latestReviewedHead() = %q/%d, want empty/-1", got, epoch)
+		}
+	})
+}
+
+func TestSummaryReviewEpochSelection(t *testing.T) {
+	commit := strings.Repeat("a", 40)
+	otherCommit := strings.Repeat("b", 40)
+	reviewAt := sweepNow.Add(-30 * time.Minute)
+	review := func(login, body, state, commit, at string) gh.Review {
+		return gh.Review{
+			User:        gh.User{Login: login},
+			Body:        body,
+			State:       state,
+			CommitID:    commit,
+			SubmittedAt: at,
+		}
+	}
+	valid := func(login, body, state, commit string, at time.Time) gh.Review {
+		return review(login, body, state, commit, at.UTC().Format(time.RFC3339))
+	}
+	cases := []struct {
+		name    string
+		reviews []gh.Review
+		want    int64
+	}{
+		{
+			name: "no matching reviews",
+			want: -1,
+		},
+		{
+			name:    "ignores non-CodeRabbit review with matching commit",
+			reviews: []gh.Review{valid("human", "findings", "COMMENTED", commit, reviewAt)},
+			want:    -1,
+		},
+		{
+			name: "skips non-matching first review and finds later matching",
+			reviews: []gh.Review{
+				valid("coderabbitai[bot]", "findings", "COMMENTED", otherCommit, reviewAt),
+				valid("coderabbitai[bot]", "findings", "COMMENTED", commit, reviewAt.Add(time.Minute)),
+			},
+			want: reviewAt.Add(time.Minute).Unix(),
+		},
+		{
+			name:    "empty-bodied COMMENTED review ignored",
+			reviews: []gh.Review{valid("coderabbitai[bot]", "", "COMMENTED", commit, reviewAt)},
+			want:    -1,
+		},
+		{
+			name:    "empty-bodied APPROVED review accepted",
+			reviews: []gh.Review{valid("coderabbitai[bot]", "", "APPROVED", commit, reviewAt)},
+			want:    reviewAt.Unix(),
+		},
+		{
+			name: "unparseable first timestamp then valid matching review",
+			reviews: []gh.Review{
+				review("coderabbitai[bot]", "findings", "COMMENTED", commit, "not-a-time"),
+				valid("coderabbitai[bot]", "findings", "COMMENTED", commit, reviewAt),
+			},
+			want: reviewAt.Unix(),
+		},
+	}
+	for _, testCase := range cases {
+		t.Run(testCase.name, func(t *testing.T) {
+			if got := summaryReviewEpoch(testCase.reviews, commit); got != testCase.want {
+				t.Fatalf("summaryReviewEpoch() = %d, want %d", got, testCase.want)
+			}
+		})
+	}
+}
+
+func TestSummaryBaseChangeEpoch(t *testing.T) {
+	commit := strings.Repeat("a", 40)
+	commitAt := sweepNow.Add(-40 * time.Minute)
+	committed := func(sha, date string) gh.IssueEvent {
+		event := gh.IssueEvent{Event: committedEvent, SHA: sha}
+		event.Committer.Date = date
+		return event
+	}
+	other := func(event, sha, date string) gh.IssueEvent {
+		result := gh.IssueEvent{Event: event, SHA: sha}
+		result.Committer.Date = date
+		return result
+	}
+	cases := []struct {
+		name   string
+		events []gh.IssueEvent
+		want   int64
+	}{
+		{
+			name: "no events",
+			want: -1,
+		},
+		{
+			name:   "matching committed event returns committer date",
+			events: []gh.IssueEvent{committed(commit, commitAt.UTC().Format(time.RFC3339))},
+			want:   commitAt.Unix(),
+		},
+		{
+			name: "ignores non-committed event with matching SHA",
+			events: []gh.IssueEvent{
+				other("labeled", commit, commitAt.UTC().Format(time.RFC3339)),
+			},
+			want: -1,
+		},
+		{
+			name: "non-committed first then committed second",
+			events: []gh.IssueEvent{
+				other("labeled", commit, commitAt.Add(time.Minute).UTC().Format(time.RFC3339)),
+				committed(commit, commitAt.UTC().Format(time.RFC3339)),
+			},
+			want: commitAt.Unix(),
+		},
+		{
+			name: "unparseable date ignored and later valid matching found",
+			events: []gh.IssueEvent{
+				committed(commit, "not-a-time"),
+				committed(commit, commitAt.UTC().Format(time.RFC3339)),
+			},
+			want: commitAt.Unix(),
+		},
+	}
+	for _, testCase := range cases {
+		t.Run(testCase.name, func(t *testing.T) {
+			if got := summaryBaseChangeEpoch(testCase.events, commit); got != testCase.want {
+				t.Fatalf("summaryBaseChangeEpoch() = %d, want %d", got, testCase.want)
+			}
+		})
+	}
+}
+
+func TestSummaryOrder(t *testing.T) {
+	commentAt := sweepNow.Add(-15 * time.Minute)
+	cases := []struct {
+		name          string
+		comment       gh.IssueComment
+		evidenceEpoch int64
+		wantOrder     int64
+		wantOK        bool
+	}{
+		{
+			name:          "zero evidence epoch",
+			evidenceEpoch: 0,
+			wantOrder:     0,
+			wantOK:        true,
+		},
+		{
+			name:          "positive evidence epoch",
+			evidenceEpoch: 5,
+			wantOrder:     5,
+			wantOK:        true,
+		},
+		{
+			name: "negative evidence uses comment timestamp",
+			comment: gh.IssueComment{
+				CreatedAt: commentAt.UTC().Format(time.RFC3339),
+			},
+			evidenceEpoch: -1,
+			wantOrder:     commentAt.Unix(),
+			wantOK:        true,
+		},
+		{
+			name: "negative evidence with unparseable comment timestamp",
+			comment: gh.IssueComment{
+				CreatedAt: "not-a-time",
+			},
+			evidenceEpoch: -1,
+			wantOrder:     0,
+			wantOK:        false,
+		},
+	}
+	for _, testCase := range cases {
+		t.Run(testCase.name, func(t *testing.T) {
+			gotOrder, gotOK := summaryOrder(testCase.comment, testCase.evidenceEpoch)
+			if gotOrder != testCase.wantOrder || gotOK != testCase.wantOK {
+				t.Fatalf("summaryOrder() = %d/%v, want %d/%v", gotOrder, gotOK, testCase.wantOrder, testCase.wantOK)
+			}
+		})
+	}
 }
 
 func TestLatestReviewedHeadSelection(t *testing.T) {

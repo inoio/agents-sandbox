@@ -841,12 +841,11 @@ func summaryReviewEpoch(reviews []gh.Review, commit string) int64 {
 			continue
 		}
 		at, err := parseTimestamp(review.SubmittedAt)
+		// gomutants:disable-next-line BRANCH_IF reason="parseTimestamp returns the zero time on error, whose Unix epoch precedes the initial epoch of -1, so letting it fall through updates nothing"
 		if err != nil {
 			continue
 		}
-		if at.Unix() > epoch {
-			epoch = at.Unix()
-		}
+		epoch = max(epoch, at.Unix())
 	}
 	return epoch
 }
@@ -862,12 +861,11 @@ func summaryBaseChangeEpoch(timeline []gh.IssueEvent, commit string) int64 {
 			continue
 		}
 		at, err := parseTimestamp(event.Committer.Date)
+		// gomutants:disable-next-line BRANCH_IF reason="parseTimestamp returns the zero time on error, whose Unix epoch precedes the initial epoch of -1, so letting it fall through updates nothing"
 		if err != nil {
 			continue
 		}
-		if at.Unix() > epoch {
-			epoch = at.Unix()
-		}
+		epoch = max(epoch, at.Unix())
 	}
 	return epoch
 }
