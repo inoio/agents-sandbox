@@ -704,6 +704,22 @@ func TestPiModelRowsRefuseAnEntryPiComposesNothingFrom(t *testing.T) {
 		require.Contains(t, string(result.Content), `"X-Title": "journeys"`)
 	})
 
+	t.Run("an authHeader field alone composes the entry", func(t *testing.T) {
+		t.Parallel()
+		result := piModelSeed(t, piEntryDocument(`{"authHeader":false}`))
+
+		require.Empty(t, piRefusalTexts(result), piRefusalTexts(result))
+		require.Contains(t, string(result.Content), `"authHeader": false`)
+	})
+
+	t.Run("a header table beside an empty models list composes the entry", func(t *testing.T) {
+		t.Parallel()
+		result := piModelSeed(t, piEntryDocument(`{"headers":{"X-Title":"journeys"},"models":[]}`))
+
+		require.Empty(t, piRefusalTexts(result), piRefusalTexts(result))
+		require.Contains(t, string(result.Content), `"X-Title": "journeys"`)
+	})
+
 	t.Run("an empty override map composes nothing", func(t *testing.T) {
 		t.Parallel()
 		result := piModelSeed(t, piEntryDocument(`{"modelOverrides":{}}`))
@@ -736,6 +752,31 @@ func TestPiModelRowsRefuseChatModelsPiCannotCompose(t *testing.T) {
 		result := piModelSeed(t, piEntryDocument(`{"api":"openai-completions","models":[{"id":"acme-chat"}]}`))
 
 		require.Equal(t, []string{"providers.acme: value-outside-domain: " + piEntryUncomposeableModels},
+			piRefusalTexts(result))
+		require.Empty(t, result.Content)
+	})
+
+	t.Run("a chat model that names no api beside the endpoint", func(t *testing.T) {
+		t.Parallel()
+		// The endpoint alone composes nothing for a custom id: pi resolves its
+		// api from the entry or the model, and neither carries one.
+		result := piModelSeed(
+			t,
+			piEntryDocument(`{"baseUrl":"https://llm.example.net/v1","models":[{"id":"acme-chat"}]}`),
+		)
+
+		require.Equal(t, []string{"providers.acme: value-outside-domain: " + piEntryUncomposeableModels},
+			piRefusalTexts(result))
+		require.Empty(t, result.Content)
+	})
+
+	t.Run("an api beside an empty models list still composes nothing", func(t *testing.T) {
+		t.Parallel()
+		// An api is not among the members pi composes the entry beside, and the
+		// empty models list adds none.
+		result := piModelSeed(t, piEntryDocument(`{"api":"openai-completions","models":[]}`))
+
+		require.Equal(t, []string{"providers.acme: value-outside-domain: " + piEntryNothingToCompose},
 			piRefusalTexts(result))
 		require.Empty(t, result.Content)
 	})

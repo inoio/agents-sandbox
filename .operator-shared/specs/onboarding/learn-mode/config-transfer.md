@@ -410,18 +410,19 @@ A server two unit members both give a `type` or `url` refuses the unit (`split-m
 
 ### pi provider entry composition
 
-pi 1.12.0 composes a provider from its models.json entry only beside what it reads (its baseUrl, headers, a compat
-table, a non-empty model-override map, its chat models, a non-empty apiKey, the OAuth login, or an authHeader), and
-throws the whole provider's composition — pi warns `models.json error` about the file — when a chat model resolves
-neither its api nor its endpoint from the copy, or spells a non-positive contextWindow or maxTokens. An entry pi
+pi 1.12.0 composes a provider from its models.json entry only beside what it reads, and throws the whole provider's
+composition — pi warns `models.json error` about the file — when the copy hands it an entry it composes nothing from:
+the members pi composes beside are its baseUrl or apiKey as a non-empty value, its headers or authHeader as members
+at all, a non-empty model-override map, and a non-empty chat models list. A copied chat model composes only beside a
+positive contextWindow and maxTokens and an api with an endpoint: pi's own catalog supplies both for a built-in id,
+azure's catalog models spell a baseUrl of no value and typesafe's holds no chat models (pi-ai 1.12.0
+dist/providers/data/*.json), so a copied models list on those ids composes on nothing, and an id pi does not build in
+resolves neither, so its models need the entry's or the provider's api beside the provider's endpoint. An entry pi
 cannot load from what stays after the leave-outs is one the import leaves out whole, named by its parts with that
-reason, so no models.json carries an entry pi would warn about; the copy keeps the `providers` table pi's schema
-requires (schemas/models.schema.json) beside a file that holds nothing else. What a chat model resolves both from is
-pi's own catalog for a built-in id, the api alone where the catalog's models spell no endpoint (azure), and nothing
-for one whose catalog holds no chat models (typesafe); an id pi does not build in resolves neither, so its chat
-models need the entry's or the provider's api beside the provider's endpoint. The composition is judged past the
-members' rows, so a member's own refusal stands and the entry verdict is only told by what the copy hands the
-composer.
+reason, and an entry nothing is removed from stays untouched; the copy keeps the `providers` table
+pi's schema requires (schemas/models.schema.json) beside a file that holds nothing else. The composition is judged
+past the members' rows, so a member's own refusal stands and the entry verdict is only told by what the copy hands
+the composer.
 
 ### pi MCP servers
 
