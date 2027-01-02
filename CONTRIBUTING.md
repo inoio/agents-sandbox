@@ -151,22 +151,30 @@ This project defaults to **test-driven development**:
   at most ten), a sticky PR comment with the totals and the complete survivor list, and a `mutation-report` artifact.
   Because gomutants has no threshold, the job stays green on survivors; a red run means the sweep failed, and nothing is
   ever gated on it.
-- The `integration`-tagged docker-build suite is excluded from `make test` (~10 minutes). It runs on every code-affecting non-draft PR
-  as a **required** check, cached through a GHCR BuildKit cache (an image-affecting `main` push writes the `buildcache` tags and re-exports only
-  changed layers; PRs restore from it), and on releases; an image-affecting code merge to `main` runs only the cache-writer job
-  rather than re-running validation (a code-affecting non-image merge runs only `changes`). Run it locally with `make test-integration`. The nightly workflow runs the scheduled
-  cold (uncached) build (`integration-fresh`) and the podman engine build off the merge path. The same suite also runs
-  against rootless podman, kept opt-in behind the `run-integration-podman` label and run on the nightly schedule: podman
-  advertises only the classic builder, so it neither exercises the BuildKit path nor uses the cache, and it stays a tested
-  engine without adding the build to every PR.
+- The `integration`-tagged docker-build suite is excluded from `make test` (~10 minutes). It is a **required** check that
+  runs for real on the merge queue and on releases, and is label-only on a PR: applying the persistent `run-integration`
+  label pre-flights the cached build on the PR head after a queue failure (the label stays, so later pushes run it again;
+  remove it once the queue passes). It is cached through a GHCR BuildKit cache (an image-affecting `main` push writes the
+  `buildcache` tags and re-exports only changed layers; readers restore from it); an image-affecting code merge to `main`
+  runs only the cache-writer job rather than re-running validation (a code-affecting non-image merge runs only `changes`).
+  Run it locally with `make test-integration`. The nightly workflow runs the scheduled cold (uncached) build
+  (`integration-fresh`) and the podman engine build off the merge path. The same suite also runs against rootless podman,
+  kept opt-in behind the persistent `run-integration-podman` label and run on the nightly schedule: podman advertises only
+  the classic builder, so it neither exercises the BuildKit path nor uses the cache, and it stays a tested engine without
+  adding the build to every PR. Labels apply to drafts too: a label-triggered job may run on a draft while the label is
+  present.
 - The `msb`-tagged suites (`make test-msb`, `make test-msb-journeys`) start real microsandbox VMs, so they need a KVM
   host. `make compile-all` compiles them on every PR. A GitHub-hosted job
   (`.github/workflows/msb-suite.yml`, on x64 Linux only, as parallel smoke and two harness-group journeys shard jobs) runs them in two tiers:
   a nightly, manually dispatched best-effort acceptance run (`.github/workflows/msb.yml`), and a pull-request run
   (`.github/workflows/msb-pr.yml`)
-  gated on the `harness` classification: it runs the suite only when a change can affect a harness start (an agent
-  profile, the launcher run path, the runner image, the SDK adapter, the suite, or the module pin), and it is a required
-  check on those changes. The development VM is itself a nested-virt sandbox that opens `/dev/kvm`, so when the host supports nested
+  gated on the `harness` classification: smoke runs on a ready PR when a change can affect a harness start (an agent
+  profile, the launcher run path, the runner image, the SDK adapter, the suite, or the module pin), and journeys are an
+  opt-in preflight that runs on a PR when the persistent `run-msb-journeys` label is present (applied to a draft too).
+  The journeys shard contexts must not be added to the ruleset, and smoke is not safe to require directly because a
+  skipped reusable-workflow caller may not report its nested `… / msb (nested)` context; a required msb result needs a
+  non-matrix fixed-name job with `if: always()` checking the suite jobs' results, with only that job required.
+  The development VM is itself a nested-virt sandbox that opens `/dev/kvm`, so when the host supports nested
   virtualization the same `make test-msb` and `make test-msb-journeys` targets run there; the nested tuning comes from
   `AGENTS_SANDBOX_MSB_*` in its environment, not from a separate target. Every msb make target takes one per-checkout
   lock, so a host run and an in-sandbox run of the same checkout cannot contend; a direct `go test -tags msb` run is
@@ -200,21 +208,23 @@ If you change a CLI command or flag, update the relevant docs in the same PR.
 
 ### Merging
 
-`main` merges through a **merge queue**. Once a PR is approved and its required checks (`lint`, `test`, `race`,
-`deadcode`, `changelog`, `integration`, `hermetic`) pass, add it to the queue (a maintainer can, and anyone with write access can in the PR's merge box). The
-queue builds your branch on top of the current `main` **plus the PRs ahead of you**, re-runs the required checks on that
-combined tree, and merges it only if they pass. This is what stops two independently-green PRs from breaking `main`
-together, without anyone hand-rebasing before merging.
+`main` and `release/*` branches merge through a **merge queue**. Once a PR is approved and its required checks (`lint`,
+`test`, `race`, `deadcode`, `changelog`, `integration`, `hermetic`) pass, add it to the queue (a maintainer can, and
+anyone with write access can in the PR's merge box). The queue builds your branch on top of the current base branch
+**plus the PRs ahead of you**, re-runs the required checks on that combined tree, and merges it only if they pass. This is
+what stops two independently-green PRs from breaking the branch together, without anyone hand-rebasing before merging.
 
 If a required check fails on that combined build, the queue drops your PR and leaves the reason on the timeline; fix it
-and re-add the PR. `race`, `deadcode`, and `changelog` are required and run their job on every non-draft PR and
-merge-group event — a job-level skip would report success without running, so a docs-only change runs them too.
-`changelog` runs its whole body; the four Go jobs (`lint`, `test`, `race`, `deadcode`) skip only their heavy toolchain
-steps inside the job for an execution-inert changeset, but the check itself still runs (`test`, `race`, and `deadcode`
-skip draft PRs wholesale). `hermetic` is required and, like `integration`, skipped on the queue (a
-skipped required check reports success). The `integration` check is required but skipped on the queue
-(a skipped required check reports success), so the cached docker build runs on an image-affecting `main` push after the
-merge (and on releases) rather than in the queue; the podman suite is not in the queue either.
+and re-add the PR. Applying the persistent `run-integration` label pre-flights the cached docker build on the PR head
+before re-enqueueing; the label stays, so every later `synchronize` runs it again — remove it once the queue passes.
+`run-msb-journeys` and `run-integration-podman` work the same way for the journeys shards and the podman suite. `race`,
+`deadcode`, and `changelog` are required and run their job on every non-draft PR and merge-group event — a job-level skip
+would report success without running, so a docs-only change runs them too. `changelog` runs its whole body; the four Go
+jobs (`lint`, `test`, `race`, `deadcode`) skip only their heavy toolchain steps inside the job for an execution-inert
+changeset, but the check itself still runs (`test`, `race`, and `deadcode` skip draft PRs wholesale). `integration` is
+required and runs for real on the merge queue and on a `run-integration`-labeled PR; an unlabeled PR skips it (a skipped
+required check reports success). `hermetic` is required and skipped on the queue (a skipped required check reports
+success); the podman suite is not in the queue either.
 
 ## Changelog & versioning
 

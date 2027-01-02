@@ -146,18 +146,24 @@ query: enumerate what should be on the branch and verify each is.
 
 ## CI and protection
 
-- A `release/*` push runs the **same CI as `main`**: every required check (`lint`, `test`, `race`,
-  `deadcode`, `changelog`) plus the Docker `integration` build when the push is code-affecting, so a
-  backport merged onto the line is verified at the merge rather than only at the tag. The build is
-  import-only — the cache-reading `integration` reader runs, the single cache writer stays on `main`.
-- **Protecting the line is a manual admin step**: a `protect release/*` ruleset must require the same
-  six branch checks `protect main` does, without the merge queue. Until it exists, the branch runs CI
-  but does not enforce it. `race` and `deadcode` now gate a release tag through `release.needs`
-  (alongside `lint`/`test`/`integration`/`integration-podman`/`hermetic`), so a branch pushed without the
-  ruleset still cannot publish a tree that fails them.
-- **A `release/*` PR merges directly**, not through `main`'s queue: `gh pr merge <n> --merge` once the
-  ruleset's checks pass. A required check the changeset makes inert reports `SKIPPED` and still satisfies
-  the ruleset, so a wait loop must accept it.
+- A `release/*` branch merges through the **same merge queue as `main`**: the queue builds the landed
+  batch and runs the seven required checks (`lint`, `test`, `race`, `deadcode`, `changelog`,
+  `integration (docker build)`, `hermetic`) there, so a backport is verified before the line moves
+  rather than by a post-merge push. `integration` runs for real on the merge group; `hermetic` skips it
+  (the PR gate is the verdict). Release branches do not trigger `ci.yml` on push: the queue validated
+  the landed SHA, the cache writer is `main`-only, and tags validate the release chain.
+- **Protecting the line is a manual admin step**: `protect release branches` must add the `merge_queue`
+  rule (`MERGE` method, `ALLGREEN` grouping, up to 5 entries, no bypass actors), require the same seven
+  branch checks `protect main` does, and raise `check_response_timeout_minutes` to 120 on both rulesets.
+  The msb-shards subspec additionally adds the five `msb` contexts to both rulesets. `release.needs`
+  also gates a release tag through `race`, `deadcode`, `integration`, `integration-podman`, and
+  `hermetic`, so a tag still refuses a tree that fails them before the ruleset edit lands.
+- **A `release/*` PR merges through the queue** like a `main` PR; a direct `gh pr merge <n> --merge` is
+  no longer the path once the ruleset change is applied. A required check the changeset makes inert
+  reports `SKIPPED` and still satisfies the ruleset, so a wait loop must accept it. A queue failure is
+  inspectable from the merge-group run and the PR; applying the persistent `run-integration` and/or
+  `run-msb-journeys` label pre-flights the build/journeys on the PR head before re-enqueueing, and the
+  labels persist across later `synchronize` pushes until removed.
 
 ## Cutting a release
 

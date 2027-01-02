@@ -127,10 +127,11 @@ Hermes's config home is **not** XDG: it is `HERMES_HOME` (default `/home/dev/.he
   REPL.
 - `QuitKey: Ctrl-D`.
 - CI coverage: `TestRenderDockerfileBuildsEveryAgent` (integration) builds the runner image and runs `hermes --version`
-  on the managed and a custom non-Debian base. The `integration` job runs on every code-affecting pull request and is a
-  required check — plus every code-affecting `main` push, release tag, and manual dispatch; the `run-integration` label
-  is retired (`../ci/ci-pipeline.md`) — so hermes's install and its provisioned Python/Node runtime are exercised there
-  and end-to-end by this `msb` smoke (KVM host or nested-virt sandbox).
+  on the managed and a custom non-Debian base. The `integration` job is a required check that runs for real on the merge
+  queue and every release tag, label-only on pull requests via the persistent `run-integration` label, on manual
+  dispatch, and through the cache-writer job on image-affecting `main` pushes (`../ci/ci-pipeline.md`), so hermes's
+  install and its provisioned Python/Node runtime are exercised there and end-to-end by this `msb` smoke (KVM host or
+  nested-virt sandbox).
 
 ## Scope decisions
 

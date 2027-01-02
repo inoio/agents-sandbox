@@ -19,9 +19,10 @@
 # carries a `timeout-minutes`, so a job added to a sibling workflow cannot hang
 # against the 360-minute default unnoticed.
 #
-# Finally it pins the release invariants no other gate covers: the release/*
-# push trigger, the `tag-guard` job and its place in `release.needs`, and the
-# single main-push writer of the GHCR build cache.
+# Finally it pins the release invariants no other gate covers: release branches
+# validate in the merge queue (no post-merge release/* push), the `tag-guard`
+# job and its place in `release.needs`, and the single main-push writer of the
+# GHCR build cache.
 #
 # Usage: ci/check-ci-guards.sh [ROOT]
 #   ROOT defaults to the repository root; the test harness passes a fixture root.
@@ -507,15 +508,16 @@ assert_pull_request_types() {
     || report "$label: on.pull_request.types omits 'ready_for_review' (a draft marked ready would never run)"
   if [[ "$require_labeled" == yes ]]; then
     # `labeled` is not a pull_request default, but it is what opts a PR into the
-    # podman integration job, so declaring types: must keep it too.
+    # label-triggered jobs (integration, podman, msb journeys), so declaring
+    # types: must keep it too.
     block_matches "$types_block" '(^|[^a-z_])labeled([^a-z_]|$)' \
-      || report "$label: on.pull_request.types omits 'labeled', which opts a PR into the podman integration job"
+      || report "$label: on.pull_request.types omits 'labeled', which opts a PR into a label-triggered job"
   fi
 }
 assert_pull_request_types "$CI_YML" ci.yml yes
 assert_pull_request_types "$MUTATION_YML" mutation.yml no
 assert_pull_request_types "$CODEQL_YML" codeql.yml no
-assert_pull_request_types "$ROOT/.github/workflows/msb-pr.yml" msb-pr.yml no
+assert_pull_request_types "$ROOT/.github/workflows/msb-pr.yml" msb-pr.yml yes
 
 # --- Fast-path and fail-closed workflow invariants. ---------------------------
 #
@@ -723,6 +725,87 @@ if_has_positive_clause() {
   local expr="$1" clause="$2"
   [[ "$expr" == "$clause" ]] && return 0
   if_has_clause_conjunct "$expr" "$clause"
+}
+
+# if_offset_negated EXPR OFFSET: succeed when the expression position OFFSET
+# sits under an odd number of `!` operators, directly (`!predicate`) or through
+# an enclosing negated parenthesized group (`!(... predicate ...)`).
+if_offset_negated() {
+  local expr="$1" offset="$2" i char quote="" parity=0 run=0 depth=0
+  local -a parent_parity=()
+  for ((i = 0; i < offset; i++)); do
+    char="${expr:i:1}"
+    if [[ -n "$quote" ]]; then
+      [[ "$char" == "$quote" ]] && quote=""
+      continue
+    fi
+    case "$char" in
+      "'"|'"') quote="$char" ;;
+      '!') run=$((run + 1)) ;;
+      '(')
+        parent_parity[depth]="$parity"
+        parity=$((parity ^ (run % 2)))
+        depth=$((depth + 1))
+        run=0
+        ;;
+      ')')
+        if [[ "$depth" -gt 0 ]]; then
+          depth=$((depth - 1))
+          parity="${parent_parity[depth]}"
+        fi
+        run=0
+        ;;
+      ' '|$'\t') ;;
+      *) run=0 ;;
+    esac
+  done
+  [[ $((parity ^ (run % 2))) -ne 0 ]]
+}
+
+# if_has_unnegated_substring EXPR NEEDLE: succeed when NEEDLE occurs in EXPR
+# outside a negation, so `!(... NEEDLE ...)` does not count.
+if_has_unnegated_substring() {
+  local expr="$1" needle="$2" rest="$1" before offset=0
+  while [[ "$rest" == *"$needle"* ]]; do
+    before="${rest%%"$needle"*}"
+    offset=$((offset + ${#before}))
+    if ! if_offset_negated "$expr" "$offset"; then
+      return 0
+    fi
+    rest="${rest#*"$needle"}"
+    offset=$((offset + ${#needle}))
+  done
+  return 1
+}
+
+# if_has_positive_predicate EXPR PREDICATE: succeed when PREDICATE occurs in
+# EXPR outside a negation (`!predicate`, `!(... predicate ...)`) or a false
+# comparison (`== false` / `!= true`). Unlike if_has_clause_conjunct it also
+# finds a predicate inside a disjunction, so it can validate a positive arm of
+# a nested condition.
+if_has_positive_predicate() {
+  local expr="$1" predicate="$2" rest="$1" before after offset=0 trailing
+  while [[ "$rest" == *"$predicate"* ]]; do
+    before="${rest%%"$predicate"*}"
+    offset=$((offset + ${#before}))
+    after="${rest#*"$predicate"}"
+    trailing="$after"
+    while true; do
+      trailing="${trailing#"${trailing%%[![:space:]]*}"}"
+      if [[ "$trailing" == ')'* ]]; then
+        trailing="${trailing:1}"
+      else
+        break
+      fi
+    done
+    if ! if_offset_negated "$expr" "$offset" \
+      && [[ ! "$trailing" =~ ^(==[[:space:]]*false|!=[[:space:]]*true)([^[:alnum:]_]|$) ]]; then
+      return 0
+    fi
+    offset=$((offset + ${#predicate}))
+    rest="$after"
+  done
+  return 1
 }
 
 # active_login_step_ifs BLOCK: print `if:<value>` for every active step whose
@@ -1078,17 +1161,61 @@ for job in lint test race deadcode; do
     || report "ci.yml: '$job' body-step if: is missing merge_group on $((gate_count - group_count)) of $gate_count gated step(s) (the gate must keep the merge queue running)"
 done
 
-# The code-affecting integration jobs gate on code too.
-for job in integration integration-cache-writer vulncheck; do
+# The code-affecting cache writer and vulncheck gate on code too. The
+# integration reader is label-only on PRs and runs for real on the merge queue,
+# so it no longer consumes the changeset gate.
+for job in integration-cache-writer vulncheck; do
   has_token "$(job_block "$job")" "needs.changes.outputs.code != 'false'" \
     "ci.yml: '$job' if: is missing needs.changes.outputs.code != 'false'"
 done
 
-# Draft PRs run only the cheap trio (`changes`, `changelog`, `lint`); every
-# expensive PR job carries the shared draft gate so a pushed draft costs no
-# runner, and `ready_for_review` in the types list re-triggers the full set.
+# Label-triggered jobs use persistent labels: the condition checks the PR's
+# current labels (`contains(..., labels.*.name, ...)`), never an event-only
+# `github.event.action == 'labeled'`, so a later synchronize while the label is
+# still present runs the job again. Because the label is the opt-in, these jobs
+# also run on a draft when the label is applied.
 draft_gate="github.event_name != 'pull_request' || github.event.pull_request.draft != true"
-for job in test race deadcode hermetic vulncheck integration integration-podman; do
+assert_label_triggered_job() {
+  local label="$1" block="$2" job="$3" document="$4" job_if_normalized predicate
+  job_if_normalized="$(normalize_if_expression "$(job_if_expression "$block")")"
+  predicate="contains(github.event.pull_request.labels.*.name, '$label')"
+  if [[ "$job_if_normalized" == *"github.event.action"* ]]; then
+    report "$document '$job' if: restricts on github.event.action (the persistent $label label must re-run on later pull_request events)"
+  fi
+  if ! if_has_positive_predicate "$job_if_normalized" "$predicate"; then
+    report "$document '$job' if: is missing the persistent $label label gate"
+  elif [[ "$job_if_normalized" == *"github.event_name == 'pull_request'"* ]]; then
+    if ! if_has_unnegated_substring "$job_if_normalized" "github.event_name == 'pull_request' && $predicate"; then
+      report "$document '$job' if: is missing the persistent $label label gate (the PR arm must require the label positively)"
+    fi
+  elif ! if_has_positive_clause "$job_if_normalized" "$predicate"; then
+    report "$document '$job' if: is missing the persistent $label label gate"
+  fi
+  if [[ "$job_if_normalized" == *"github.event.pull_request.draft"* ]]; then
+    report "$document '$job' must let a label-triggered job run on a draft"
+  fi
+}
+assert_label_triggered_job run-integration "$(job_block integration)" integration "ci.yml:"
+assert_label_triggered_job run-integration-podman "$(job_block integration-podman)" integration-podman "ci.yml:"
+
+# The integration reader runs for real on the merge queue and is label-only on
+# a PR; it must stay off the changeset gate.
+integration_if_normalized="$(normalize_if_expression "$(job_if_expression "$(job_block integration)")")"
+if ! if_has_positive_predicate "$integration_if_normalized" "github.event_name == 'merge_group'"; then
+  report "ci.yml: 'integration' if: is missing github.event_name == 'merge_group' (the queue must run the build for real)"
+fi
+if [[ "$integration_if_normalized" == *"github.event_name != 'merge_group'"* ]]; then
+  report "ci.yml: 'integration' if: excludes merge_group (the queue must run the build for real)"
+fi
+if [[ "$integration_if_normalized" == *"needs.changes.outputs.code"* ]]; then
+  report "ci.yml: 'integration' if: still gates PR runs on the changeset (the PR reader is label-only)"
+fi
+
+# Draft PRs run only the cheap trio (`changes`, `changelog`, `lint`); every
+# other expensive PR job carries the shared draft gate so a pushed draft costs
+# no runner, and `ready_for_review` in the types list re-triggers the full set.
+# Label-triggered jobs (checked above) are the explicit exception.
+for job in test race deadcode hermetic vulncheck; do
   job_if_normalized="$(normalize_if_expression "$(job_if_expression "$(job_block "$job")")")"
   if ! if_has_positive_clause "$job_if_normalized" "$draft_gate"; then
     report "ci.yml: '$job' if: is missing the draft gate (drafts must skip expensive PR jobs; ready_for_review runs them)"
@@ -1110,7 +1237,11 @@ assert_workflow_draft_gate() {
 }
 assert_workflow_draft_gate mutation.yml "$MUTATION_YML" mutation
 assert_workflow_draft_gate codeql.yml "$CODEQL_YML" analyze
-assert_workflow_draft_gate msb-pr.yml "$ROOT/.github/workflows/msb-pr.yml" harness
+msb_pr_harness_draft_gate="github.event_name != 'pull_request' || github.event.pull_request.draft != true || contains(github.event.pull_request.labels.*.name, 'run-msb-journeys')"
+msb_pr_harness_if_normalized="$(normalize_if_expression "$(job_if_expression "$(workflow_job_block "$ROOT/.github/workflows/msb-pr.yml" harness)")")"
+if ! if_has_positive_clause "$msb_pr_harness_if_normalized" "$msb_pr_harness_draft_gate"; then
+  report "msb-pr.yml: 'harness' if: is missing the draft gate with the run-msb-journeys exception (a labeled draft must still classify)"
+fi
 
 # Every job in every workflow bounds itself with a timeout; a hung job otherwise
 # burns a runner for the default 360 minutes. Scanning every workflow, not just
@@ -1160,16 +1291,15 @@ done
 # `printf … | sort`/`sed` with no early exit, and the file-level `grep -q` with
 # no producer.
 #
-# Five facts keep the release pipeline honest, and no other gate pins them: a
-# push to a release branch triggers CI (so a patch reaches a tag only through a
-# checked ref), a `tag-guard` job gates a release tag on main or a release branch,
-# the release waits on the guard *and* the full check set (`tag-guard`, `lint`,
-# `test`, `race`, `deadcode`, `integration`, `integration-podman`, `hermetic`)
-# before publishing, and the GHCR
-# build cache keeps exactly one writer (a main push). A silent edit — dropping the
-# branch trigger, deleting the guard, unbundling the guard or a check from
-# `release.needs`, or widening the writer's ref — reopens the hole the design
-# closed. Each message names the job and the missing token.
+# Five facts keep the release pipeline honest, and no other gate pins them:
+# release branches validate in the merge queue (no post-merge release/* push),
+# a `tag-guard` job gates a release tag on main or a release branch, the release
+# waits on the guard *and* the full check set (`tag-guard`, `lint`, `test`,
+# `race`, `deadcode`, `integration`, `integration-podman`, `hermetic`) before
+# publishing, and the GHCR build cache keeps exactly one writer (a main push). A
+# silent edit — reintroducing a release push, dropping the guard, unbundling the
+# guard or a check from `release.needs`, or widening the writer's ref — reopens
+# the hole the design closed. Each message names the job and the missing token.
 
 # push_branches: the `on.push.branches` list, in flow (`branches: [a, b]`) or
 # block (`branches:` then indented `- a` lines) form.
@@ -1184,8 +1314,8 @@ push_branches() {
   ' "$CI_YML"
 }
 
-if ! block_matches_fixed "$(push_branches)" 'release/*'; then
-  report "ci.yml: on.push.branches does not include 'release/*' (a release-branch push must run the required checks)"
+if block_matches_fixed "$(push_branches)" 'release/*'; then
+  report "ci.yml: on.push.branches still includes 'release/*' (release branches validate in the merge queue, not post-merge)"
 fi
 
 # The guard job's own gate is what stops a tag on nothing/another branch. Scope
@@ -1195,6 +1325,9 @@ if contains_line "$(job_names)" 'tag-guard'; then
   tag_guard_if="$(matching_lines "$(job_block tag-guard)" '^    if:' || true)"
   if [[ "$tag_guard_if" != *"startsWith(github.ref, 'refs/tags/')"* ]]; then
     report "ci.yml: 'tag-guard' if: is missing startsWith(github.ref, 'refs/tags/') (the guard must run on a release tag)"
+  fi
+  if ! block_matches_fixed "$(job_block tag-guard)" "refs/remotes/origin/release/"; then
+    report "ci.yml: 'tag-guard' must accept release/* branches (a patch tags the release branch tip)"
   fi
 else
   report "ci.yml: the 'tag-guard' job is missing (a release tag must be gated on main or a release branch)"
@@ -1466,35 +1599,61 @@ if [[ -f "$MSB_PR_YML" ]]; then
   if ! block_matches_fixed "$msb_pr_yml" "ci/event-base.sh"; then
     report "msb-pr.yml: the harness gate does not call ci/event-base.sh (the merge-base must not be re-inlined)"
   fi
-  msb_pr_job_if="$(matching_lines "$(workflow_job_block "$MSB_PR_YML" msb)" '^    if:' || true)"
-  if [[ "$msb_pr_job_if" != *"needs.harness.outputs.required == 'true'"* ]]; then
-    report "msb-pr.yml: the msb job is not gated on needs.harness.outputs.required == 'true'"
+  msb_pr_harness_if="$(matching_lines "$msb_pr_harness_block" '^    if:' || true)"
+  if [[ "$msb_pr_harness_if" != *"github.event_name != 'merge_group'"* ]]; then
+    report "msb-pr.yml: the harness gate does not skip a merge_group "
   fi
-  if [[ "$msb_pr_job_if" != *"github.event_name != 'merge_group'"* ]]; then
-    report "msb-pr.yml: the msb job does not skip a merge_group (the queue must not run the suite)"
+  msb_pr_smoke_block="$(workflow_job_block "$MSB_PR_YML" smoke)"
+  msb_pr_smoke_if_normalized="$(normalize_if_expression "$(job_if_expression "$msb_pr_smoke_block")")"
+  if [[ "$msb_pr_smoke_if_normalized" != *"needs.harness.outputs.required == 'true'"* ]]; then
+    report "msb-pr.yml: the smoke job is not gated on needs.harness.outputs.required == 'true'"
   fi
-  contains_trimmed_line "$MSB_PR_YML" 'fail-fast: false' \
-    || report "msb-pr.yml: the suite matrix is missing fail-fast: false (one job's failure must not cancel the others)"
-  contains_trimmed_line "$MSB_PR_YML" 'shard: group-a' \
-    || report "msb-pr.yml: the suite matrix is missing the group-a journeys shard"
-  contains_trimmed_line "$MSB_PR_YML" 'shard: group-b' \
-    || report "msb-pr.yml: the suite matrix is missing the group-b journeys shard"
-  contains_trimmed_line "$MSB_PR_YML" '- suite: smoke' \
-    || report "msb-pr.yml: the suite matrix is missing the smoke entry (the PR signal must run the smoke suite as well)"
-  contains_trimmed_line "$MSB_PR_YML" 'shard: ""' \
-    || report "msb-pr.yml: the smoke entry must carry an empty shard (shard: \"\" is missing)"
-  contains_trimmed_line "$MSB_PR_YML" "suite: \${{ matrix.suite }}" \
-    || report "msb-pr.yml: does not forward the matrix suite (suite: \${{ matrix.suite }} is missing)"
-  contains_trimmed_line "$MSB_PR_YML" "shard: \${{ matrix.shard }}" \
-    || report "msb-pr.yml: does not forward the matrix shard (shard: \${{ matrix.shard }} is missing)"
+  if [[ "$msb_pr_smoke_if_normalized" != *"github.event_name != 'merge_group'"* ]]; then
+    report "msb-pr.yml: the smoke job does not skip a merge_group (the queue must not run the suite)"
+  fi
+  if ! if_has_positive_clause "$msb_pr_smoke_if_normalized" "$draft_gate"; then
+    report "msb-pr.yml: 'smoke' if: is missing the draft gate (drafts must skip expensive PR jobs; ready_for_review runs them)"
+  fi
+  contains_trimmed_block_line "$msb_pr_smoke_block" "suite: smoke" \
+    || report "msb-pr.yml: the smoke job must pass suite: smoke"
+  contains_trimmed_block_line "$msb_pr_smoke_block" 'shard: ""' \
+    || report "msb-pr.yml: the smoke job must carry an empty shard (shard: \"\" is missing)"
+  block_matches "$msb_pr_smoke_block" "$msb_suite_use" \
+    || report "msb-pr.yml: 'smoke' does not call the shared msb-suite.yml (the nightly and PR tiers must run identical steps)"
+
+  msb_pr_journeys_block="$(workflow_job_block "$MSB_PR_YML" journeys)"
+  msb_pr_journeys_if_normalized="$(normalize_if_expression "$(job_if_expression "$msb_pr_journeys_block")")"
+  if [[ "$msb_pr_journeys_if_normalized" != *"needs.harness.outputs.required == 'true'"* ]]; then
+    report "msb-pr.yml: the journeys job is not gated on needs.harness.outputs.required == 'true'"
+  fi
+  if [[ "$msb_pr_journeys_if_normalized" != *"github.event_name != 'merge_group'"* ]]; then
+    report "msb-pr.yml: the journeys job does not skip a merge_group (the queue must not run the suite)"
+  fi
+  assert_label_triggered_job run-msb-journeys "$msb_pr_journeys_block" journeys "msb-pr.yml:"
+  contains_trimmed_block_line "$msb_pr_journeys_block" 'fail-fast: false' \
+    || report "msb-pr.yml: the journeys matrix is missing fail-fast: false (one job's failure must not cancel the others)"
+  if ! contains_trimmed_block_line "$msb_pr_journeys_block" 'shard: group-a' \
+    && ! contains_trimmed_block_line "$msb_pr_journeys_block" '- shard: group-a'; then
+    report "msb-pr.yml: the journeys matrix is missing the group-a shard"
+  fi
+  if ! contains_trimmed_block_line "$msb_pr_journeys_block" 'shard: group-b' \
+    && ! contains_trimmed_block_line "$msb_pr_journeys_block" '- shard: group-b'; then
+    report "msb-pr.yml: the journeys matrix is missing the group-b shard"
+  fi
+  contains_trimmed_block_line "$msb_pr_journeys_block" "suite: journeys" \
+    || report "msb-pr.yml: the journeys job must pass suite: journeys"
+  contains_trimmed_block_line "$msb_pr_journeys_block" "shard: \${{ matrix.shard }}" \
+    || report "msb-pr.yml: the journeys job does not forward the matrix shard (shard: \${{ matrix.shard }} is missing)"
+  block_matches "$msb_pr_journeys_block" "$msb_suite_use" \
+    || report "msb-pr.yml: 'journeys' does not call the shared msb-suite.yml (the nightly and PR tiers must run identical steps)"
   if block_matches "$msb_pr_yml" '^[[:space:]]*[A-Za-z-]+:[[:space:]]*write[[:space:]]*$' \
     || block_matches "$msb_pr_yml" '^[[:space:]]*permissions:[[:space:]]*write-all[[:space:]]*$'; then
     report "msb-pr.yml: grants a write scope (the write token must not reach PR code)"
   fi
-  block_matches "$msb_pr_yml" "$msb_suite_use" \
-    || report "msb-pr.yml: does not call the shared msb-suite.yml (the nightly and PR tiers must run identical steps)"
-  block_matches "$msb_pr_yml" '^[[:space:]]*cache-write:[[:space:]]*false[[:space:]]*$' \
-    || report "msb-pr.yml: does not pass cache-write: false (a pull request must not export the msb build cache)"
+  if ! contains_trimmed_block_line "$msb_pr_smoke_block" 'cache-write: false' \
+    || ! contains_trimmed_block_line "$msb_pr_journeys_block" 'cache-write: false'; then
+    report "msb-pr.yml: does not pass cache-write: false (a pull request must not export the msb build cache)"
+  fi
 fi
 if [[ -f "$MSB_SUITE_YML" ]]; then
   if assert_block_on "$MSB_SUITE_YML" && ! on_has_trigger "$(top_level_on_block "$MSB_SUITE_YML")" workflow_call; then
@@ -1560,17 +1719,12 @@ has_token "$(job_block integration-cache-writer)" "github.ref == 'refs/heads/mai
 has_token "$(job_block integration-cache-writer)" "needs.changes.outputs.image == 'true'" \
   "ci.yml: 'integration-cache-writer' if: is missing needs.changes.outputs.image == 'true' (the build cache writes only image-affecting changes)"
 
-# The reader's release-push clause must carry the same `code` gate as the main
-# push's build, so a docs-only release push skips a build. The whole-block token
-# check above passes on the pull_request clause, so this must scope to the
-# release clause itself: the `if:` block as written, read with its expressions
-# intact, so `refs/heads/release/` in the `on.push.branches` list or a comment
-# cannot stand in for the clause.
+# Release-branch validation moved into the merge queue; a surviving release-push
+# clause on the integration reader would restore the post-merge build the queue
+# replaced.
 release_clause="$(lines_containing "$(job_block integration)" 'refs/heads/release/' || true)"
-if [[ -z "$release_clause" ]]; then
-  report "ci.yml: 'integration' if: is missing refs/heads/release/ (a release-branch push must run the build)"
-elif [[ "$release_clause" != *"needs.changes.outputs.code != 'false'"* ]]; then
-  report "ci.yml: 'integration' release-push clause is missing needs.changes.outputs.code != 'false'"
+if [[ -n "$release_clause" ]]; then
+  report "ci.yml: 'integration' must not run on a release-branch push (release validation moved to the merge queue)"
 fi
 
 violations=0
