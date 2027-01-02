@@ -68,6 +68,9 @@
 - `guides/learn-mode-verification.md`
   - Description: Procedure for verifying learn-mode home read-back in a real sandbox: produce a session, dump/sanitize the home, probe `readback.Read`, leak-check.
   - Read If: Repeating an S1-style read-back check; verifying a populated credential store; recovering the home-dump procedure.
+- `guides/manual-learn-session-verification.md`
+  - Description: Driving a real learn session by hand (isolated HOME/XDG, tmux, shell-client traffic) to check learn-mode behaviour end to end without the journey suites.
+  - Read If: Verifying a learn-mode dialog, proposal, or egress-lock behaviour in a real VM; reproducing a learn session outside the msb journey suites; cleaning up a manual run's VM, volume, and image.
 - `guides/msb-sdk-integration.md`
   - Description: Assessment of the microsandbox SDK integration: migration, unused capabilities, seam simplification, declined surfaces.
   - Read If: Changing `internal/sandbox/msb`; planning warm start, pause/resume, resize, drain, or metrics; looking for seam simplification.
