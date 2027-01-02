@@ -147,6 +147,29 @@ func buildMergeIndex(req MergeRequest) (map[string]Entry, map[string]Entry, []st
 	return baseEntries, theirsEntries, paths
 }
 
+func kindChangedDirs(baseEntries, theirsEntries map[string]Entry) map[string]struct{} {
+	dirs := map[string]struct{}{}
+	for relative, baseEntry := range baseEntries {
+		if baseEntry.Kind != KindDir {
+			continue
+		}
+		if theirEntry, hasTheirs := theirsEntries[relative]; hasTheirs && theirEntry.Kind != KindDir {
+			dirs[relative] = struct{}{}
+		}
+	}
+	return dirs
+}
+
+func filterPathsUnder(paths []string, ancestors map[string]struct{}) []string {
+	filtered := paths[:0]
+	for _, relative := range paths {
+		if !hasAncestorIn(relative, ancestors) {
+			filtered = append(filtered, relative)
+		}
+	}
+	return filtered
+}
+
 func planMerge(
 	root string,
 	manifestsPresent bool,
@@ -155,15 +178,7 @@ func planMerge(
 	paths []string,
 	plan *mergePlan,
 ) error {
-	kindChangedDirs := map[string]struct{}{}
-	for relative, baseEntry := range baseEntries {
-		if baseEntry.Kind != KindDir {
-			continue
-		}
-		if theirEntry, hasTheirs := theirsEntries[relative]; hasTheirs && theirEntry.Kind != KindDir {
-			kindChangedDirs[relative] = struct{}{}
-		}
-	}
+	kindChanged := kindChangedDirs(baseEntries, theirsEntries)
 	for _, relative := range paths {
 		baseEntry, hasBase := baseEntries[relative]
 		theirEntry, hasTheirs := theirsEntries[relative]
@@ -191,20 +206,8 @@ func planMerge(
 		}
 	}
 	plan.writes = writes
-	removals := plan.removals[:0]
-	for _, relative := range plan.removals {
-		if !hasAncestorIn(relative, kindChangedDirs) {
-			removals = append(removals, relative)
-		}
-	}
-	plan.removals = removals
-	dirRemovals := plan.dirRemovals[:0]
-	for _, relative := range plan.dirRemovals {
-		if !hasAncestorIn(relative, kindChangedDirs) {
-			dirRemovals = append(dirRemovals, relative)
-		}
-	}
-	plan.dirRemovals = dirRemovals
+	plan.removals = filterPathsUnder(plan.removals, kindChanged)
+	plan.dirRemovals = filterPathsUnder(plan.dirRemovals, kindChanged)
 	return nil
 }
 
