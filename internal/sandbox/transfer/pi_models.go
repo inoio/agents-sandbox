@@ -6,8 +6,10 @@ package transfer
 import (
 	"net"
 	"net/url"
+	"path"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 
 	"github.com/inoio/agents-sandbox/internal/configdecode"
@@ -262,7 +264,8 @@ const (
 )
 
 // piProviderIDDecision judges a provider entry's id: the reviewed grammar, one
-// derived secret name per id, and an entry container. A wrong kind refuses.
+// derived secret name per id, and an entry container. A wrong kind or grammar
+// refuses; how pi composes the entry is the file's own decision.
 func piProviderIDDecision(keyPath []string, node *configdecode.TransferValue, ctx *PolicyContext) Decision {
 	if !piProviderIDPattern.MatchString(keyPath[1]) || holdsOpaqueRun(keyPath[1]) {
 		return refuse(ReasonValueOutsideDomain)
@@ -271,6 +274,206 @@ func piProviderIDDecision(keyPath []string, node *configdecode.TransferValue, ct
 		return refuse(ReasonCredentialConflict)
 	}
 	return objectOnly(node)
+}
+
+// piChatModelsKey is the array pi's provider entry declares its chat models
+// under, piChatAPIKey the member whose word pi composes a chat model with, and
+// piChatContextWindowKey/piChatMaxTokensKey the sizes pi composes a chat model
+// beside. The rest of an entry pi reads travels the piModelRows pins.
+const (
+	piChatModelsKey        = "models"
+	piChatAPIKey           = "api"
+	piChatHeadersKey       = "headers"
+	piChatCompatKey        = "compat"
+	piChatOAuthKey         = "oauth"
+	piChatAuthHeaderKey    = "authHeader"
+	piChatContextWindowKey = "contextWindow"
+	piChatMaxTokensKey     = "maxTokens"
+)
+
+// piChatOverrideKeys are the override maps pi composes the entry beside. The
+// rows leave the image and classifier maps out, so only the chat one reaches
+// the copy; the composition check reads all three, so a row that later admits
+// one composes into a checked entry.
+var piChatOverrideKeys = []string{"modelOverrides", "imageModelOverrides", "classifierModelOverrides"}
+
+// azureProvider is the provider id pi and the other policies spell for the
+// Azure provider, for the ids whose rows name it.
+const azureProvider = "azure"
+
+// piEntryNothingToCompose, piEntryUncomposeableModels, and piEntryUnsizedModel
+// are what the compositions pi would still compose beside carry: pi parses the
+// file whole and registers a provider only beside what its composer reads, and
+// warns about the file it cannot register anything beside. Every one names the
+// sandbox's own provider configuration as the fix.
+const (
+	piEntryNothingToCompose = "pi composes a provider entry only beside its baseUrl, headers, compat, " +
+		"model overrides, or models, and none of it stands; pi warns about the file. Declare the provider in the sandbox"
+	piEntryUncomposeableModels = "pi composes the entry's chat models from an api and an endpoint neither " +
+		"the copy nor pi's own catalog carries; pi warns about the file. Declare the provider in the sandbox"
+	piEntryUnsizedModel = "pi cannot compose a chat model whose contextWindow or maxTokens is not a " +
+		"positive size; pi warns about the file. Declare the provider in the sandbox"
+)
+
+// piChatResolve is what pi resolves for an entry's chat model from what it
+// builds in: its api and endpoint for a provider whose catalog carries both,
+// the api alone where the models spell no endpoint, nothing where the catalog
+// holds no chat models, and nothing for an id pi does not build in — an id the
+// entry or the provider has to name both.
+type piChatResolve int
+
+const (
+	piChatResolvesNothing piChatResolve = iota
+	piChatResolvesAPI
+	piChatResolvesAPIAndEndpoint
+)
+
+// piBuiltinEntryDefaults pins the built-in ids whose chat catalog cannot
+// resolve a copied entry's chat model's api or endpoint (pi-ai 1.12.0
+// dist/providers/*.models.js): azure's catalog models spell no endpoint, and
+// typesafe's holds no chat models. Every other built-in id resolves both, and
+// an id pi does not build in resolves neither, so its chat models name the api
+// and the endpoint on the entry or the provider.
+var piBuiltinEntryDefaults = []piBuiltinEntryDefault{
+	{azureProvider, piChatResolvesAPI},
+	{piBuiltinTypesafeID, piChatResolvesNothing},
+}
+
+// piBuiltinTypesafeID is the built-in id whose chat catalog holds no models.
+const piBuiltinTypesafeID = "typesafe"
+
+// piBuiltinEntryDefault is one built-in id pi does not fully resolve a copied
+// entry's chat model for, with what its chat catalog resolves instead.
+type piBuiltinEntryDefault struct {
+	id      string
+	resolve piChatResolve
+}
+
+// piChatResolvesOf reports what pi's catalog resolves for id's chat models.
+func piChatResolvesOf(id string) piChatResolve {
+	if !slices.Contains(piBuiltinProviders, id) {
+		return piChatResolvesNothing
+	}
+	for _, pinned := range piBuiltinEntryDefaults {
+		if pinned.id == id {
+			return pinned.resolve
+		}
+	}
+	return piChatResolvesAPIAndEndpoint
+}
+
+// piEntryCannotLoad reports why pi cannot compose the entry id declares: an
+// entry the copy hands pi next to nothing it reads, a chat model whose api and
+// endpoint nothing carries, and a chat model whose spelled sizes are not
+// positive refuse — pi throws the whole composition and warns "models.json
+// error" about the file, so an entry pi cannot load must not be written; the
+// import leaves the whole entry out and names it.
+func piEntryCannotLoad(id string, node *configdecode.TransferValue) (Decision, bool) {
+	if !piComposesEntry(node) {
+		return refuseOutsideDomain(piEntryNothingToCompose), true
+	}
+	if !piModelSizesPositive(node, piChatModelsKey) {
+		return refuseOutsideDomain(piEntryUnsizedModel), true
+	}
+	if !piComposesModels(id, node) {
+		return refuseOutsideDomain(piEntryUncomposeableModels), true
+	}
+	return Decision{}, false
+}
+
+// piComposesEntry reports whether pi composes the provider entry at all, by what
+// pi's composer reads beside it, in its own truthiness: an empty headers or
+// compat table counts, models and the override maps need a member, and a
+// baseUrl or apiKey needs its value. The OAuth field cannot survive the rows,
+// but counts as what pi reads over it.
+func piComposesEntry(node *configdecode.TransferValue) bool {
+	if piHoldsStringValue(node, piModelsEndpointKey) {
+		return true
+	}
+	if lookupChild(node, piChatHeadersKey) != nil || lookupChild(node, piChatCompatKey) != nil ||
+		lookupChild(node, piChatAuthHeaderKey) != nil {
+		return true
+	}
+	if piHoldsStringValue(node, keyAPIKey) || piHoldsStringValue(node, piChatOAuthKey) {
+		return true
+	}
+	for _, overrides := range piChatOverrideKeys {
+		if member := lookupChild(node, overrides); member != nil && len(member.Members) > 0 {
+			return true
+		}
+	}
+	models := lookupChild(node, piChatModelsKey)
+	return models != nil && len(models.Elements) > 0
+}
+
+// piComposesModels reports whether pi composes every chat model the entry
+// declares from what the copy keeps: an id pi does not build in, and one whose
+// catalog cannot resolve both (typesafe and azure), resolves its api and its
+// endpoint from the entry or the provider, and one pi's catalog carries resolves
+// both from the catalog. A chat model whose spelled size is not positive
+// refuses the entry's composition; one the rows refuse whole (no id, an image
+// or classifier kind) stays out, and its own refusal decides.
+func piComposesModels(id string, node *configdecode.TransferValue) bool {
+	models := lookupChild(node, piChatModelsKey)
+	if models == nil {
+		return true
+	}
+	resolves := piChatResolvesOf(id)
+	entryHasAPI := piHoldsStringValue(node, piChatAPIKey)
+	entryHasEndpoint := piHoldsStringValue(node, piModelsEndpointKey)
+	for _, entry := range models.Elements {
+		if !piResolvesChatModel(resolves, piHoldsStringValue(entry, piChatAPIKey) || entryHasAPI, entryHasEndpoint) {
+			return false
+		}
+	}
+	return true
+}
+
+// piModelSizesPositive reports whether every chat model the entry declares
+// composes its sizes: a number that is not positive refuses the composition,
+// and a member of another kind leaves out whole, so it sizes nothing. The
+// parse gives the number scalars, so a spelled size parses beside its sign.
+func piModelSizesPositive(node *configdecode.TransferValue, modelsName string) bool {
+	models := lookupChild(node, modelsName)
+	if models == nil {
+		return true
+	}
+	for _, entry := range models.Elements {
+		for _, name := range []string{piChatContextWindowKey, piChatMaxTokensKey} {
+			size := lookupChild(entry, name)
+			if size == nil || size.Kind != configdecode.TransferNumber {
+				continue
+			}
+			// A spelled JSON number parses; a failure leaves the +Inf the
+			// composer reads, which is positive.
+			if value, _ := strconv.ParseFloat(size.Scalar, 64); value <= 0 {
+				return false
+			}
+		}
+	}
+	return true
+}
+
+// piResolvesChatModel reports whether pi composes one chat model of an entry:
+// an api and an endpoint the copy spells for a model pi's catalog cannot
+// resolve, and the endpoint alone where the catalog resolves only the api, and
+// among them the api-and-endpoint resolve, which the copy composes the chat
+// model beside.
+func piResolvesChatModel(resolves piChatResolve, api, endpoint bool) bool {
+	if resolves == piChatResolvesNothing {
+		return api && endpoint
+	}
+	if resolves == piChatResolvesAPI {
+		return endpoint
+	}
+	return true
+}
+
+// piHoldsStringValue reports whether node's member named name is a non-empty
+// string: what pi composes a value truth.
+func piHoldsStringValue(node *configdecode.TransferValue, name string) bool {
+	member := lookupChild(node, name)
+	return member != nil && member.Kind == configdecode.TransferString && member.Scalar != ""
 }
 
 // piNameDecision judges a provider's display name: a printable name of at most
@@ -843,6 +1046,52 @@ func piKeyBinding(provider string, endpoint piCredentialEndpoint) CredentialBind
 		Hosts: []string{strings.ToLower(endpoint.url.Hostname())},
 		Host:  strings.ToLower(endpoint.url.Hostname()),
 	}
+}
+
+// piModelsFileName is the unit member pi's own models schema requires a
+// `providers` table at the root of (pi 1.12.0 schemas/models.schema.json), so
+// its copy keeps the table beside a file it would otherwise hold nothing of.
+const piModelsFileName = "models.json"
+
+// fileDecide decides pi's models file at the file's own terms, past its
+// members' rows: every provider entry pi cannot compose from what the copy
+// keeps refuses whole, and the copy keeps the `providers` table pi's schema
+// requires beside a file it would otherwise hold nothing of.
+func (piPolicy) fileDecide(filePath string, document *configdecode.TransferDocument) []TransferRefusal {
+	if path.Base(filePath) != piModelsFileName {
+		return nil
+	}
+	refusals := piUncomposableEntries(document)
+	if lookupMember(document, piUnitProviderKey) == nil {
+		document.Root.Members = append(document.Root.Members, configdecode.TransferMember{
+			// The member is written, never located, so its key offset is unused.
+			Key: piUnitProviderKey, KeyOffset: -1, Value: objectValue(),
+		})
+	}
+	return refusals
+}
+
+// piUncomposableEntries is every provider entry pi cannot load's refusal: the
+// walk renders each location beside the walked member's name, so it names or
+// hides the id the way the members' refusals do, and the offset is the entry's
+// own one.
+func piUncomposableEntries(document *configdecode.TransferDocument) []TransferRefusal {
+	providers := lookupMember(document, piUnitProviderKey)
+	if providers == nil || providers.Kind != configdecode.TransferObject {
+		return nil
+	}
+	var refusals []TransferRefusal
+	for _, entry := range providers.Members {
+		decision, refused := piEntryCannotLoad(entry.Key, entry.Value)
+		if !refused {
+			continue
+		}
+		refusals = append(refusals, TransferRefusal{
+			Reason: decision.Reason, Location: nil, Offset: entry.Value.Offset, Meaning: decision.Meaning,
+			Collision: nil, Lacks: nil, path: []string{piUnitProviderKey, entry.Key}, keys: nil,
+		})
+	}
+	return refusals
 }
 
 // joinPiLiterals composes the literal pi resolves a template to.

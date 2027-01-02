@@ -81,6 +81,7 @@ func strictManagedConfigFindings(f ManagedConfigFacts, policy transfer.WriteBack
 	})
 	if len(result.Refusals) > 0 {
 		f.warnUnitRefusals(result.Refusals)
+		f.warnDroppedChanges(policy, result.Refusals)
 		return nil, nil
 	}
 	f.warnLeftOut(result)
@@ -512,6 +513,43 @@ func referencedNames(
 // home is still proposed.
 func (f ManagedConfigFacts) unitChanged(policy transfer.WriteBackPolicy) bool {
 	return slices.ContainsFunc(policy.UnitFiles(), f.changed)
+}
+
+// warnDroppedChanges names the session's changed unit members that the refused
+// write-back saves nothing of: a per-file refusal message alone would leave a
+// changed member's save unmentioned, since the unit saves as a whole or not at
+// all.
+func (f ManagedConfigFacts) warnDroppedChanges(
+	policy transfer.WriteBackPolicy, refusals []transfer.UnitRefusal,
+) {
+	refused := make(map[string]bool, len(refusals))
+	for _, refusal := range refusals {
+		refused[refusal.File] = true
+	}
+	var dropped []string
+	for _, member := range policy.UnitFiles() {
+		if !f.changed(member) || refused[member] {
+			continue
+		}
+		dropped = append(dropped, member)
+	}
+	if len(dropped) == 0 {
+		return
+	}
+	f.warnf("Did not save the session's changes to %s: the write-back refused %s, which saves none of the "+
+		"config unit. Set them in your agents-sandbox config, or resolve the refusal and a new session can save them.",
+		quotedFileNames(dropped), quotedFileNames(slices.Sorted(maps.Keys(refused))),
+	)
+}
+
+// quotedFileNames is the paths back-quoted and comma-joined, for a warning that
+// names unit members.
+func quotedFileNames(paths []string) string {
+	names := make([]string, len(paths))
+	for index, path := range paths {
+		names[index] = "`" + termio.EscapeControl(path) + "`"
+	}
+	return strings.Join(names, ", ")
 }
 
 // warnUnitRefusals reports each refused member once, with its path diagnostics.

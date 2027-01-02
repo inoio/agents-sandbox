@@ -408,6 +408,23 @@ header that is not plain refuses: secrets are stored for a whole provider.
 
 A server two unit members both give a `type` or `url` refuses the unit (`split-mcp-server`) in the seed and the write-back alike: no write-back could merge them. When the two members spell the server's key differently the unit refuses as `ambiguous-document`, the spelling split being checked first.
 
+### pi provider entry composition
+
+pi 1.12.0 composes a provider from its models.json entry only beside what it reads (its baseUrl, headers, a compat
+table, a non-empty model-override map, its chat models, a non-empty apiKey, the OAuth login, or an authHeader), and
+throws the whole provider's composition — pi warns `models.json error` about the file — when a chat model resolves
+neither its api nor its endpoint from the copy, or spells a non-positive contextWindow or maxTokens. An entry pi
+cannot load from what stays after the leave-outs is one the import leaves out whole, named by its parts with that
+reason, so no models.json carries an entry pi would warn about; the copy keeps the `providers` table pi's schema
+requires (schemas/models.schema.json) beside a file that holds nothing else. What a chat model resolves both from is
+pi's own catalog for a built-in id, the api alone where the catalog's models spell no endpoint (azure), and nothing
+for one whose catalog holds no chat models (typesafe); an id pi does not build in resolves neither, so its chat
+models need the entry's or the provider's api beside the provider's endpoint. The composition is judged past the
+members' rows, so a member's own refusal stands and the entry verdict is only told by what the copy hands the
+composer.
+
+### pi MCP servers
+
 The server itself stays an unevaluated path, so the user tier has to authorize it. The import summary names the
 host whose token taking a server over would store, and the seed reports every stored header token. The seed walks the unit again under its lock: a token under a
 pattern accepted in this run that the dialog did not name refuses the unit. A server a saved pattern already covers,
@@ -1360,7 +1377,9 @@ For write-back: no new managed version is installed, and this action does not ch
 Do not promise that version keeps working: the next start can reapply older launcher-owned values from
 an existing managed snippet. The rejected changes are not made portable or reset-recoverable; an older
 managed version may still be restored or used by other clones. A refusal never recommends raw host
-provisioning or manual copying as if it were a checked import.
+provisioning or manual copying as if it were a checked import. The unit refuses as a whole, so a refusal of one
+member drops the same session's changes in the other members: the refusal message names those dropped changes
+beside the refusing member's own refusal, and says they are not saved.
 
 The managed config remains ordinary placeholder-bearing configuration and new secret files remain
 private. Existing file-mode and scope/trust rules are not relaxed by transfer authorization.

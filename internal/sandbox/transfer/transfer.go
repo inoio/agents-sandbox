@@ -545,6 +545,15 @@ type stateDropper interface {
 	DropState(document *configdecode.TransferDocument) [][]string
 }
 
+// fileDecider is the optional policy role that decides a walked document at the
+// file's own terms, after its members walked: the whole-file composition rules
+// beside — pi composes a provider entry only beside what it reads — and the
+// members a harness's file schema requires beside a copy that holds nothing
+// else. Its refusals append to the members', so neither pre-empts the other.
+type fileDecider interface {
+	fileDecide(filePath string, document *configdecode.TransferDocument) []TransferRefusal
+}
+
 // Transfer walks one file through its harness's non-nil policy and the user path tier
 // and, when nothing refuses, returns the content to install.
 func Transfer(req TransferRequest) TransferResult {
@@ -706,6 +715,12 @@ func walkTransfer(policy TransferPolicy, req TransferRequest) transferWalk {
 	}
 	// gomutants:disable-next-line INVERT_NEGATIVES,INTEGER_DECREMENT,INTEGER_INCREMENT reason="the root is named, so no refusal ever reports its key offset"
 	visitor.visitContainer(nil, nil, document.Root, memberName{key: "", named: true, offset: -1, own: false})
+	// The file's own decisions past the members walked, only beside a members'
+	// walk that refuses nothing: a refused member already refuses the file
+	// whole, and its own refusal names what refused.
+	if decider, ok := policy.(fileDecider); ok && len(walk.refusals) == 0 {
+		walk.refusals = append(walk.refusals, walk.markPathRefusals(decider.fileDecide(req.Path, document))...)
+	}
 	walk.renderLocations(policy, req)
 	return walk
 }
@@ -740,10 +755,10 @@ func (w *transferWalk) renderLocations(policy TransferPolicy, req TransferReques
 	}
 }
 
-// parseRefusal maps a parse error to its refusal.
+// parseRefusal maps a parse error to its refusal. ParseTransfer reports every
+// failure as a TransferError; anything else would refuse as invalid syntax
+// without an offset.
 func parseRefusal(err error) TransferRefusal {
-	// ParseTransfer reports every failure as a TransferError; anything else
-	// would refuse as invalid syntax without an offset.
 	refusal := FileRefusal(ReasonInvalidSyntax)
 	if transferErr, ok := errors.AsType[*configdecode.TransferError](err); ok {
 		refusal.Offset = transferErr.Offset
@@ -758,6 +773,21 @@ func parseRefusal(err error) TransferRefusal {
 		}
 	}
 	return refusal
+}
+
+// markPathRefusals is where each file-level refusal's path lies among the
+// walked keys: the walked keys are a path's segments, so the refusal renders
+// from the same names the member refusals carry, or hides where a walked name
+// is one of the credential values.
+func (w *transferWalk) markPathRefusals(refusals []TransferRefusal) []TransferRefusal {
+	for index, refusal := range refusals {
+		for position, key := range w.keys {
+			if PathWithin(refusal.path, key.path) {
+				refusals[index].keys = append(refusals[index].keys, position)
+			}
+		}
+	}
+	return refusals
 }
 
 // transferVisitor walks one document.
