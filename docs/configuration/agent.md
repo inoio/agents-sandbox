@@ -232,9 +232,9 @@ the very moment the launcher rewrites it can be lost (the launcher writes only w
 server entry changed or a state default the launcher fills in was missing).
 
 With `experimental.strict-config-transfer` on, "Learn from my host setup" imports the user- and local-scope MCP servers
-of the host's `~/.claude.json` (local wins per name) into this per-slug `claude/mcp.json`, leaving servers that need a
-secret, have a header whose name is not a reviewed plain header, or have a member such as `headersHelper` or `oauth` on
-the host with the reason. The import takes over only the admitted server fields and never copies the rest of the state
+of the host's `~/.claude.json` (local wins per name) into this per-slug `claude/mcp.json`. Header tokens
+[become secrets]({% link learn-your-setup.md %}); servers with a member such as `headersHelper` or `oauth`, or with a
+credential that has no host to scope it to, stay on the host with the reason. The import takes over only the admitted server fields and never copies the rest of the state
 file. Without a terminal the `settings.json` settings still import and the servers are left out and reported.
 
 To add a server by hand inside the sandbox instead, run
@@ -309,7 +309,10 @@ The drop-in copy is scoped to the agent's settings and, for opencode2, its crede
 - **pi** — from `~/.pi/agent`: `settings.json`, `keybindings.json`, the instruction files (`AGENTS.md`,
   `AGENTS.override.md`, `CLAUDE.md`, `SYSTEM.md`, `APPEND_SYSTEM.md`), and the `extensions/`, `skills/`, `prompts/`,
   and `themes/` directories. `auth.json` (saved keys and `/login` credentials), `models.json` and `mcp.json` (which
-  can hold literal keys and headers), `mcp-auth.json`, and sessions are not copied.
+  can hold literal keys and headers), `mcp-auth.json`, and sessions are not copied. Under
+  [learn mode]({% link learn-your-setup.md %}), its strict import reads the reviewed rows of the `models.json` and
+  `mcp.json` drop-ins beside the settings, and a learning session saves its `settings.json` changes into the per-slug
+  config.
 - **claude-code** — from `~/.claude`: `settings.json`, `CLAUDE.md`, and the `commands/`, `agents/`, and `skills/`
   directories (runtime state and the machine-managed `.credentials.json` are not copied). `settings.json` can hold keys
   and tokens in its `env` block, which are copied with it.

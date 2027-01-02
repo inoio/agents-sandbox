@@ -112,8 +112,14 @@ branch (a stack member, manual or native),
 PRs in the merge queue or with auto-merge set, `review-churn` PRs,
 PRs over 100 changed files, trivial changes, heads newer than the settle window (default 900s), pending
 CodeRabbit checks, and triggers from any account newer than max(head, now-3600s), ignoring code blocks and
-CodeRabbit's own comments; an older trigger stays retryable. Preference is labelled PRs, then oldest
-head, then lowest PR number. It labels every unlabelled candidate `review-ready`, comments
+CodeRabbit's own comments; an older trigger stays retryable. Preference is labelled PRs, then the
+highest preference score (lower stack depth, functional changes, semantic changes since the last
+review, larger diff since the last review), then oldest head, then lowest PR number; `--list` shows
+each score's breakdown. A stacked PR with a prior review, or a PR whose base changed since the last
+review, keeps the since-review semantic and diff components neutral because its review-time base
+cannot be reconstructed; compare, timeline, and secondary-classification read failures degrade the
+affected components to neutral without blocking a request, and a per-file line comparison over
+1,000,000 cells contributes zero changed lines for that file. It labels every unlabelled candidate `review-ready`, comments
 `@coderabbitai review` on an already-labelled PR, and re-reads the head and landing state
 before writing; a PR that becomes queued, auto-merged, merged, or closed in between prints a nothing
 line and exits 0.

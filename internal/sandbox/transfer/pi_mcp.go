@@ -166,37 +166,40 @@ func piMCPHeadersDecision(node *configdecode.TransferValue) Decision {
 // piMCPRows are the rows for pi's mcp.json file: each server is one part whose
 // reviewed fields travel, its credential headers store as header-scoped
 // secrets, and the fields that start a program or send credentials to an
-// endpoint the server's metadata or pi's provider entry selects stay out.
+// endpoint the server's metadata or pi's provider entry selects stay out. The
+// save holds an existing server's URL and headers at the baseline and leaves
+// every other change out, by file.
 var piMCPRows = []policyRow{
-	row(objectRow, named(piMCPServersKey)).having(harmless),
+	row(objectRow, named(piMCPServersKey)).saved().having(harmless),
 	row(pathRow(piMCPServerDecision), named(piMCPServersKey), piMCPServerKeySegment).
-		asMCPServer(piMCPServerEffect),
+		uncompared().consenting(piMCPServerConsent).asMCPServer(piMCPServerEffect),
 	row(pathRow(piMCPTypeDecision), named(piMCPServersKey), piMCPServerKeySegment, named("type")).
-		havingEffect(piMCPTypeEffect),
+		saved().havingEffect(piMCPTypeEffect),
 	row(pathRow(piBaseURLDecision), named(piMCPServersKey), piMCPServerKeySegment, named(piMCPEndpointKey)).
-		havingEffect(piBaseURLEffect),
+		comparingEndpoint().havingEffect(piBaseURLEffect),
 	row(valueRow(piMCPHeadersDecision), named(piMCPServersKey), piMCPServerKeySegment, named("headers")).
-		having(harmless),
+		saved().having(harmless),
 	row(pathRow(piProviderHeaderDecision), named(piMCPServersKey), piMCPServerKeySegment,
-		named("headers"), headerKey).having(harmless),
+		named("headers"), headerKey).
+		comparingExactly().consenting(piHeaderConsent).having(harmless),
 	row(valueRow(boolOnly), named(piMCPServersKey), piMCPServerKeySegment, named("enabled")).
-		having(harmless),
+		saved().having(harmless),
 	row(wordRow(piMCPExposures...), named(piMCPServersKey), piMCPServerKeySegment,
-		named("exposure")).havingWordList(piMCPExposures, harmless),
+		named("exposure")).saved().havingWordList(piMCPExposures, harmless),
 	row(objectRow, named(piMCPServersKey), piMCPServerKeySegment, named("toolExposure")).
-		having(harmless),
+		saved().having(harmless),
 	row(wordRow(piMCPExposures...), named(piMCPServersKey), piMCPServerKeySegment,
-		named("toolExposure"), anyKey).havingWordList(piMCPExposures, harmless),
+		named("toolExposure"), anyKey).saved().havingWordList(piMCPExposures, harmless),
 	row(piPlainStringRow, named(piMCPServersKey), piMCPServerKeySegment, named("description")).
-		havingWordKnown(func(word string, _ *configdecode.TransferDocument) bool {
-			return piReviewedPlainString(word)
-		}, harmless),
+		saved().havingWordKnown(func(word string, _ *configdecode.TransferDocument) bool {
+		return piReviewedPlainString(word)
+	}, harmless),
 	row(valueRow(piMCPTimeoutDecision), named(piMCPServersKey), piMCPServerKeySegment, named("timeout")).
-		having(harmless),
+		saved().having(harmless),
 	row(wordRow(piMCPProtocols...), named(piMCPServersKey), piMCPServerKeySegment,
-		named("protocol")).havingWordList(piMCPProtocols, harmless),
-	row(objectRow, named(piMCPServersKey), piMCPServerKeySegment, named("oauth")).having(harmless),
-	row(objectRow, named(piMCPServersKey), piMCPServerKeySegment, named("auth")).having(harmless),
+		named("protocol")).saved().havingWordList(piMCPProtocols, harmless),
+	row(objectRow, named(piMCPServersKey), piMCPServerKeySegment, named("oauth")).saved().having(harmless),
+	row(objectRow, named(piMCPServersKey), piMCPServerKeySegment, named("auth")).saved().having(harmless),
 	piFixedOutPath(piMCPOAuthSecret, named(piMCPServersKey), piMCPServerKeySegment,
 		named("oauth"), named("clientSecret")),
 	piFixedOutPath(piMCPOAuthMeta, named(piMCPServersKey), piMCPServerKeySegment,

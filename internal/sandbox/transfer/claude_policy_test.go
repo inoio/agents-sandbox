@@ -1,6 +1,7 @@
 package transfer
 
 import (
+	"slices"
 	"strings"
 	"testing"
 
@@ -1239,20 +1240,115 @@ func TestClaudeCodePolicyAdmitsTheProjectedStateFileMCPTables(t *testing.T) {
 	}
 }
 
-func TestClaudeCodeProjectionLeavesOutHeadersWhoseNamesAreNotPlain(t *testing.T) {
-	t.Parallel()
-	for _, header := range []string{"X-Honeycomb-Team", "X-Pat", "X-Tenant"} {
-		t.Run(header, func(t *testing.T) {
-			t.Parallel()
-			document := `{"mcpServers":{"docs":{"type":"http","url":"https://docs.example/mcp",` +
-				`"headers":{"` + header + `":"plainvalue"}}}}`
-			result := claudeMCPSeed(t, document)
+func claudeMCPHeaderDocument(url, header, value string) string {
+	return `{"mcpServers":{"my-docs":{"type":"http","url":"` + url + `","headers":{"` + header + `":"` + value + `"}}}}`
+}
 
-			require.Len(t, result.Refusals, 1, header)
-			require.Contains(t, result.Refusals[0].Explanation(), "env.secret.yaml", header)
-			require.Contains(t, result.Refusals[0].Explanation(), "${NAME}", header)
-			require.NotContains(t, result.Refusals[0].Explanation(), "plainvalue", header)
-			require.Empty(t, result.Content, header)
+func TestClaudeCodeProjectionStoresLiteralHeaderTokensAsScopedSecrets(t *testing.T) {
+	t.Parallel()
+	for name, test := range map[string]struct{ header, value, envVar, copied string }{
+		"bearer": {
+			"Authorization", "Bearer opaque-token-value",
+			"MCP_MY_DOCS_TOKEN", "Bearer ${MCP_MY_DOCS_TOKEN}",
+		},
+		"api key": {"X-API-Key", "opaque-token-value", "MCP_MY_DOCS_API_KEY", "${MCP_MY_DOCS_API_KEY}"},
+		"any other header name": {
+			"X-Honeycomb-Team", "opaque-token-value",
+			"MCP_MY_DOCS_X_HONEYCOMB_TEAM", "${MCP_MY_DOCS_X_HONEYCOMB_TEAM}",
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			result := claudeMCPSeed(t, claudeMCPHeaderDocument("https://docs.example/mcp", test.header, test.value))
+
+			require.Empty(t, result.Refusals)
+			require.Contains(t, string(result.Content), `"`+test.copied+`"`)
+			require.NotContains(t, string(result.Content), "opaque-token-value")
+			require.Len(t, result.Credentials, 1)
+			credential := result.Credentials[0]
+			require.Equal(t, "mcp-my-docs", credential.Provider)
+			require.Equal(t, test.envVar, credential.EnvVar)
+			require.Equal(t, "opaque-token-value", credential.Value)
+			require.Equal(t, []string{"docs.example"}, credential.Hosts)
+			require.Equal(t, []string{strings.ToLower(test.header)}, credential.HeaderFields)
+		})
+	}
+}
+
+func TestClaudeCodeProjectionFollowsTheDeclarationOfAHeaderReference(t *testing.T) {
+	t.Parallel()
+	document := claudeMCPHeaderDocument("https://docs.example/mcp", "Authorization", "Bearer ${DOCS_TOKEN}")
+	seed := func(declared map[string][]string) TransferResult {
+		return Transfer(TransferRequest{
+			Path: claudeMCPProjectionPath, Content: []byte(document), Policy: claudeCodeTransferPolicy(),
+			Direction: TransferSeed, UserPatterns: nil, DeclaredEnvVars: declared,
+		})
+	}
+
+	authorized := seed(map[string][]string{"DOCS_TOKEN": {"docs.example"}})
+	require.Empty(t, authorized.Refusals)
+	require.Contains(t, string(authorized.Content), "Bearer ${DOCS_TOKEN}")
+	require.Equal(t, []string{"DOCS_TOKEN"}, slices.Compact(authorized.Dependencies))
+
+	require.Equal(t, []TransferReason{ReasonCredentialConflict},
+		claudeRefusalReasons(seed(map[string][]string{"DOCS_TOKEN": {"other.example"}})))
+
+	undeclared := seed(map[string][]string{})
+	require.Equal(t, []TransferReason{ReasonDependencyMissing}, claudeRefusalReasons(undeclared))
+	require.Equal(t, []MissingSecret{{
+		EnvVar: "DOCS_TOKEN", Host: "docs.example", HeaderFields: []string{"authorization"},
+		Path: []string{"mcpServers", "my-docs", "headers", "Authorization"},
+	}}, undeclared.Missing)
+}
+
+// A declared ${NAME} header resolves from the environment, so the runtime's
+// port interception does not gate it; only an undeclared reference needs the
+// secret offer an unintercepted port cannot make.
+func TestClaudeCodeProjectionKeepsADeclaredHeaderReferenceOnAnUninterceptedPort(t *testing.T) {
+	t.Parallel()
+	document := claudeMCPHeaderDocument("https://docs.example:8443/mcp", "Authorization", "Bearer ${DOCS_TOKEN}")
+	result := Transfer(TransferRequest{
+		Path: claudeMCPProjectionPath, Content: []byte(document), Policy: claudeCodeTransferPolicy(),
+		Direction: TransferSeed, UserPatterns: nil,
+		DeclaredEnvVars: map[string][]string{"DOCS_TOKEN": {"docs.example"}},
+	})
+
+	require.Empty(t, result.Refusals)
+	require.Contains(t, string(result.Content), "Bearer ${DOCS_TOKEN}")
+	if diff := cmp.Diff([]string{"DOCS_TOKEN"}, slices.Compact(result.Dependencies)); diff != "" {
+		t.Errorf("dependencies mismatch (-want +got):\n%s", diff)
+	}
+}
+
+func TestClaudeCodeProjectionLeavesOutHeadersNoSecretCanHold(t *testing.T) {
+	t.Parallel()
+	const https = "https://docs.example/mcp"
+	for name, test := range map[string]struct {
+		url, header, value string
+		reason             TransferReason
+	}{
+		"ip literal":         {"https://192.0.2.1/mcp", "Authorization", "x", ReasonMCPHeaderUnsupported},
+		"single label":       {"https://intranet/mcp", "Authorization", "x", ReasonMCPHeaderUnsupported},
+		"http":               {"http://docs.example/mcp", "Authorization", "x", ReasonMCPHeaderUnsupported},
+		"other scheme":       {https, "Authorization", "Digest abc", ReasonMCPHeaderUnsupported},
+		"embedded reference": {https, "Authorization", "x-${A}", ReasonMCPHeaderUnsupported},
+		"empty":              {https, "Authorization", "", ReasonMCPHeaderUnsupported},
+		"env reference":      {https, "Authorization", "{env:A}", ReasonUnauthorizedReference},
+		"default operand":    {https, "Authorization", "${A:-b}", ReasonUnauthorizedReference},
+		"cookie":             {https, "Cookie", "a=b", ReasonMCPHeaderUnsupported},
+		"other port":         {"https://docs.example:8443/mcp", "Authorization", "x", ReasonCredentialEndpointPort},
+		"other port undeclared reference": {
+			"https://docs.example:8443/mcp", "Authorization", "${A}", ReasonCredentialEndpointPort,
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			result := claudeMCPSeed(t, claudeMCPHeaderDocument(test.url, test.header, test.value))
+
+			require.Contains(t, claudeRefusalReasons(result), test.reason)
+			require.Empty(t, result.Content)
+			require.Empty(t, result.Credentials)
+			require.Empty(t, result.Missing)
 		})
 	}
 }
@@ -1285,10 +1381,6 @@ func TestClaudeCodeProjectionLeavesOutCredentialsWithoutAHost(t *testing.T) {
 			`"env":{"GITHUB_TOKEN":"ghp_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}}}}`,
 		"literal arg value": `{"mcpServers":{"tools":{"command":"npx",` +
 			`"args":["--token","opaque-token-value"]}}}`,
-		"header literal": `{"mcpServers":{"docs":{"type":"http","url":"https://docs.example/mcp",` +
-			`"headers":{"Authorization":"Bearer opaque-token-value"}}}}`,
-		"header reference": `{"mcpServers":{"docs":{"type":"http","url":"https://docs.example/mcp",` +
-			`"headers":{"Authorization":"Bearer ${DOCS_TOKEN}"}}}}`,
 		"plain header literal": `{"mcpServers":{"docs":{"type":"http","url":"https://docs.example/mcp",` +
 			`"headers":{"X-Title":"ghp_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}}}}`,
 		"plain header reference": `{"mcpServers":{"docs":{"type":"http","url":"https://docs.example/mcp",` +
@@ -1473,7 +1565,7 @@ func TestClaudeCodeProjectionDecisionsDirectlyCoverTheGuards(t *testing.T) {
 	require.Equal(t, Refuse, claudeMCPEnvDecision(
 		[]string{"mcpServers", "docs", "env", "A"}, number).Disposition)
 	require.Equal(t, Refuse, claudeMCPHeadersDecision(
-		[]string{"mcpServers", "docs", "headers", "X-A"}, number).Disposition)
+		[]string{"mcpServers", "docs", "headers", "X-A"}, number, nil).Disposition)
 }
 
 func claudeAllowedDecision() Decision {
@@ -1770,7 +1862,7 @@ func TestClaudeMCPDecisionHelpersReturnExactDecisions(t *testing.T) {
 			claudeAllowedDecision(),
 		},
 		"headers table not an object": {
-			claudeMCPHeadersDecision([]string{"mcpServers", "docs", "headers"}, claudeMCPNumberValue()),
+			claudeMCPHeadersDecision([]string{"mcpServers", "docs", "headers"}, claudeMCPNumberValue(), nil),
 			claudePlainRefusedDecision(ReasonValueOutsideDomain),
 		},
 		"headers table with non-string member": {
@@ -1779,54 +1871,54 @@ func TestClaudeMCPDecisionHelpersReturnExactDecisions(t *testing.T) {
 				claudeObjectValue(
 					configdecode.TransferMember{Key: "X-Ok", Value: claudeMCPTextValue("ok")},
 					configdecode.TransferMember{Key: "X-Bad", Value: claudeMCPNumberValue()},
-				),
+				), nil,
 			),
 			claudePlainRefusedDecision(ReasonValueOutsideDomain),
 		},
 		"headers table allowed": {
-			claudeMCPHeadersDecision([]string{"mcpServers", "tools", "headers"}, headersNode),
+			claudeMCPHeadersDecision([]string{"mcpServers", "tools", "headers"}, headersNode, nil),
 			claudeAllowedDecision(),
 		},
 		"headers entry too deep": {
 			claudeMCPHeadersDecision(
-				[]string{"mcpServers", "docs", "headers", "X-Title", "extra"}, claudeMCPTextValue("prod"),
+				[]string{"mcpServers", "docs", "headers", "X-Title", "extra"}, claudeMCPTextValue("prod"), nil,
 			),
 			claudePlainRefusedDecision(ReasonValueOutsideDomain),
 		},
 		"headers entry not a string": {
 			claudeMCPHeadersDecision(
-				[]string{"mcpServers", "docs", "headers", "X-Title"}, claudeMCPNumberValue(),
+				[]string{"mcpServers", "docs", "headers", "X-Title"}, claudeMCPNumberValue(), nil,
 			),
 			claudePlainRefusedDecision(ReasonValueOutsideDomain),
 		},
 		"header bad name": {
 			claudeMCPHeadersDecision(
-				[]string{"mcpServers", "docs", "headers", "bad name"}, claudeMCPTextValue("x"),
+				[]string{"mcpServers", "docs", "headers", "bad name"}, claudeMCPTextValue("x"), nil,
 			),
 			claudeRefusedDecision(ReasonMCPHeaderUnsupported, "has a header agents-sandbox does not import"),
 		},
 		"header never copied": {
 			claudeMCPHeadersDecision(
-				[]string{"mcpServers", "docs", "headers", "Cookie"}, claudeMCPTextValue("x"),
+				[]string{"mcpServers", "docs", "headers", "Cookie"}, claudeMCPTextValue("x"), nil,
 			),
 			claudeRefusedDecision(ReasonMCPHeaderUnsupported, "has a header agents-sandbox does not import"),
 		},
 		"header plain allowed": {
 			claudeMCPHeadersDecision(
-				[]string{"mcpServers", "docs", "headers", "X-Title"}, claudeMCPTextValue("prod"),
+				[]string{"mcpServers", "docs", "headers", "X-Title"}, claudeMCPTextValue("prod"), nil,
 			),
 			claudeAllowedDecision(),
 		},
 		"header empty allowed": {
 			claudeMCPHeadersDecision(
-				[]string{"mcpServers", "docs", "headers", "X-Title"}, claudeMCPTextValue("   "),
+				[]string{"mcpServers", "docs", "headers", "X-Title"}, claudeMCPTextValue("   "), nil,
 			),
 			claudeAllowedDecision(),
 		},
 		"header reference refused": {
 			claudeMCPHeadersDecision(
 				[]string{"mcpServers", "docs", "headers", "X-Title"},
-				claudeMCPTextValue("Bearer ${DOCS_TOKEN}"),
+				claudeMCPTextValue("Bearer ${DOCS_TOKEN}"), nil,
 			),
 			claudeRefusedDecision(ReasonExcludedPath,
 				"holds a header credential, which needs a secret; declare it in `env.secret.yaml` and "+
@@ -1835,11 +1927,19 @@ func TestClaudeMCPDecisionHelpersReturnExactDecisions(t *testing.T) {
 		"header literal refused": {
 			claudeMCPHeadersDecision(
 				[]string{"mcpServers", "docs", "headers", "X-Title"},
-				claudeMCPTextValue("ghp_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"),
+				claudeMCPTextValue("ghp_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"), nil,
 			),
 			claudeRefusedDecision(ReasonExcludedPath,
 				"holds a header credential, which needs a secret; declare it in `env.secret.yaml` and "+
 					"reference it as `${NAME}`"),
+		},
+		"secret header env reference refused": {
+			claudeMCPHeadersDecision(
+				[]string{"mcpServers", "docs", "headers", "Authorization"},
+				claudeMCPTextValue("Bearer {env:DOCS_TOKEN}"), nil,
+			),
+			claudeRefusedDecision(ReasonUnauthorizedReference,
+				"uses `{env:NAME}` in `headers`, which is not imported"),
 		},
 	} {
 		t.Run(name, func(t *testing.T) {
