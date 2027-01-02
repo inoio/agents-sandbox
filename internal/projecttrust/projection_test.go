@@ -990,7 +990,7 @@ func TestGuestWritableHandlesRootPath(t *testing.T) {
 // component walks the current path up one directory.
 func TestResolveVisitedPathWalksParentComponents(t *testing.T) {
 	var visited []string
-	resolved, ok := resolveVisitedPath("..", 0, &visited)
+	resolved, ok := resolveVisitedPath("..", &symlinkHopBudget{remaining: maxSymlinkDepth}, &visited)
 	require.True(t, ok)
 	require.Equal(t, ".", resolved)
 }
@@ -1021,6 +1021,33 @@ func TestVisitedResolutionPathsStopsAtAReadlinkFailure(t *testing.T) {
 	require.Contains(t, paths, link)
 	require.NotContains(t, paths, target)
 	require.False(t, guestWritable(link, workspaceRoot))
+}
+
+// TestVisitedResolutionPathsSharesOneSymlinkHopBudget pins that a repeated
+// symlink chain cannot expand exponentially while staying under the recursion
+// depth bound: the shared hop budget stops resolution and keeps the paths
+// visited so far.
+func TestVisitedResolutionPathsSharesOneSymlinkHopBudget(t *testing.T) {
+	dir, err := filepath.EvalSymlinks(t.TempDir())
+	require.NoError(t, err)
+	require.NoError(t, os.Symlink(".", filepath.Join(dir, "l0")))
+	for level := 1; level <= 10; level++ {
+		target := fmt.Sprintf("l%d/l%d", level-1, level-1)
+		require.NoError(t, os.Symlink(target, filepath.Join(dir, fmt.Sprintf("l%d", level))))
+	}
+
+	original := lstatPath
+	calls := 0
+	lstatPath = func(path string) (fs.FileInfo, error) {
+		calls++
+		return original(path)
+	}
+	t.Cleanup(func() { lstatPath = original })
+
+	entry := filepath.Join(dir, "l10")
+	paths := visitedResolutionPaths(entry)
+	require.Contains(t, paths, entry)
+	require.LessOrEqual(t, calls, 200, "symlink walk expanded beyond the shared hop budget")
 }
 
 // TestGuestWritableCountsHopsBeforeASymlinkLoop pins that a source resolution
@@ -1073,7 +1100,9 @@ func TestVisitedResolutionPathsHandlesRelativeAndMissingPaths(t *testing.T) {
 	) + ".." + string(
 		filepath.Separator,
 	) + "hook.sh"
-	resolved, ok := resolveVisitedPath(missingThenParent, 0, &visited)
+	resolved, ok := resolveVisitedPath(
+		missingThenParent, &symlinkHopBudget{remaining: maxSymlinkDepth}, &visited,
+	)
 	require.True(t, ok)
 	require.Equal(t, filepath.Join(base, "hook.sh"), resolved)
 	require.Contains(t, visited, resolved)

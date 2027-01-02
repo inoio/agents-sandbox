@@ -17,6 +17,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"syscall"
 	"unicode/utf8"
 
 	"github.com/inoio/agents-sandbox/internal/configpaths"
@@ -54,8 +55,11 @@ const maxContentBytes = 64 * 1024
 // or FIFO a symlink points at), which could not be read to its end.
 var errNotRegularFile = errors.New("not a regular file")
 
-// openInput opens a project input file for reading.
-var openInput = func(path string) (fs.File, error) { return os.Open(path) }
+// openInput opens a project input file for reading without blocking on a FIFO;
+// readFileInput rejects a non-regular descriptor after opening it.
+var openInput = func(path string) (fs.File, error) {
+	return os.OpenFile(path, os.O_RDONLY|syscall.O_NONBLOCK, 0)
+}
 
 // The filesystem calls symlink resolution uses; tests replace them to exercise
 // the resolution error paths.
@@ -562,18 +566,33 @@ func visitedResolutionPaths(path string) []string {
 			visited = append(visited, absolutePath)
 		}
 	}
-	_, _ = resolveVisitedPath(walkPath, 0, &visited)
+	budget := symlinkHopBudget{remaining: maxSymlinkDepth}
+	_, _ = resolveVisitedPath(walkPath, &budget, &visited)
 	return visited
+}
+
+// symlinkHopBudget bounds the total symlink hops followed across one path
+// resolution, including every recursive branch, so repeated link targets
+// cannot expand exponentially below the per-branch depth limit.
+type symlinkHopBudget struct {
+	remaining int
+}
+
+func (b *symlinkHopBudget) take() bool {
+	if b.remaining <= 0 {
+		return false
+	}
+	b.remaining--
+	return true
 }
 
 // resolveVisitedPath resolves one path component at a time, appending every
 // visited candidate to visited, and returns the resolution. Parent components
 // apply to the resolved path walked so far, and symlink targets keep their own
 // components unresolved until walked, matching how the kernel opens the file.
-func resolveVisitedPath(path string, depth int, visited *[]string) (string, bool) {
-	if depth > maxSymlinkDepth {
-		return "", false
-	}
+func resolveVisitedPath(
+	path string, budget *symlinkHopBudget, visited *[]string,
+) (string, bool) {
 	volume := filepath.VolumeName(path)
 	rest := strings.TrimPrefix(path, volume)
 	current := volume
@@ -602,6 +621,9 @@ func resolveVisitedPath(path string, depth int, visited *[]string) (string, bool
 			current = candidate
 			continue
 		}
+		if !budget.take() {
+			return "", false
+		}
 		target, err := readlinkPath(candidate)
 		if err != nil {
 			return "", false
@@ -609,7 +631,7 @@ func resolveVisitedPath(path string, depth int, visited *[]string) (string, bool
 		if !filepath.IsAbs(target) {
 			target = joinSpelledPath(filepath.Dir(candidate), target)
 		}
-		resolvedTarget, ok := resolveVisitedPath(target, depth+1, visited)
+		resolvedTarget, ok := resolveVisitedPath(target, budget, visited)
 		if !ok {
 			return "", false
 		}

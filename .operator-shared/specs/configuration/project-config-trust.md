@@ -71,12 +71,14 @@ host-side gate on the project layer.
 
   The guard covers every launcher config candidate, the three env/secret files, and each guest-writable home
   source as exact file roots (matching only the named path, not children, even for a skipped directory), plus one exact subtree root per `<group>/<agent-config-dir>` — not the whole group
-  directory — so an added, removed, or replaced file under a consumed agent-config tree or a guest-writable home
+  directory — so an added, removed, or changed file under a consumed agent-config tree or guest-writable home
   source is refused while unrelated files in a shared group directory stay readable. The guard captures each
-  group directory's and each guest-writable home source's location identity at projection, before approval, and
-  refuses installation when two approvals normalize to one path with different digests, so a relink between
-  projection and installation cannot become the trusted baseline. Approved group reads verify
-  only those consumed inputs through `projectguard`.
+  group directory's `dev`/`ino` identity and each guest-writable home source's parent-directory `dev`/`ino` identity
+  at projection, before approval, and refuses installation when two approvals normalize to one path with different
+  digests, so a relink between projection and installation cannot become the trusted baseline. A regular source file
+  replaced under the same parent with different bytes is refused by its digest; a replacement under that parent with
+  identical bytes is accepted because the guard binds the parent directory's identity and the content digest, not the
+  file inode. Approved group reads verify only those consumed inputs through `projectguard`.
   Malformed agent config content is projected as content and keeps the existing read, parse-skip, and warning
   behavior; an unreadable agent config file fails `ComputeGroup`, so applying commands error while non-applying
   commands warn and ignore the group. Project-group

@@ -171,6 +171,9 @@ func TestAbsoluteWithoutAWorkingDirectoryIsEmpty(t *testing.T) {
 	if got := rootForms("relative/path"); got != nil {
 		t.Errorf("rootForms(relative, no working directory) = %q, want nil", got)
 	}
+	if got := (&guard{}).exactRootIndex("relative/path"); got != -1 {
+		t.Errorf("exactRootIndex(relative, no working directory) = %d, want -1", got)
+	}
 }
 
 // TestRootForms covers the root spellings: a symlink adds its resolved target,
@@ -1157,6 +1160,59 @@ func TestRelocatedChecksLaterRootsAfterAnUnknownOne(t *testing.T) {
 	require.NoError(t, os.Rename(rootDir, oldRoot))
 	write(t, path, "A=1\n")
 	_, err = ReadFile(path, os.ReadFile)
+	require.ErrorIs(t, err, ErrNotApproved)
+	require.Contains(t, err.Error(), "changed location")
+}
+
+// TestInstallWithGroupDirsKeepsDistinctExactFileRootSpellings pins that two
+// source spellings the kernel resolves differently keep distinct captured
+// identity keys: both work before a relink, and relinking one parent so the
+// first source resolves to the second's approved bytes is refused as relocated
+// rather than borrowing the second source's approval.
+func TestInstallWithGroupDirsKeepsDistinctExactFileRootSpellings(t *testing.T) {
+	base, err := filepath.EvalSymlinks(t.TempDir())
+	require.NoError(t, err)
+	workspace := filepath.Join(base, "workspace")
+	group := filepath.Join(base, "group")
+	require.NoError(t, os.MkdirAll(filepath.Join(workspace, "sub"), 0o750))
+	require.NoError(t, os.MkdirAll(filepath.Join(group, "sub"), 0o750))
+	first := filepath.Join(group, "link") + string(filepath.Separator) + ".." +
+		string(filepath.Separator) + "payload"
+	second := filepath.Join(group, "payload")
+	write(t, filepath.Join(workspace, "payload"), "first\n")
+	write(t, second, "second\n")
+	link := filepath.Join(group, "link")
+	require.NoError(t, os.Symlink(filepath.Join(workspace, "sub"), link))
+	reads := map[string]Approval{
+		first:  ApprovalOf([]byte("first\n")),
+		second: ApprovalOf([]byte("second\n")),
+	}
+	capturedFirst := CaptureExactFileRoot(first)
+	capturedSecond := CaptureExactFileRoot(second)
+	t.Cleanup(InstallWithGroupDirs(
+		nil,
+		[]string{first, second},
+		nil,
+		[]ExactFileRoot{capturedFirst, capturedSecond},
+		reads,
+	))
+
+	for _, tc := range []struct {
+		path string
+		want string
+	}{
+		{first, "first\n"},
+		{second, "second\n"},
+		{filepath.Join(workspace, "payload"), "first\n"},
+	} {
+		data, err := ReadFile(tc.path, os.ReadFile)
+		require.NoError(t, err)
+		require.Equal(t, tc.want, string(data))
+	}
+
+	require.NoError(t, os.Remove(link))
+	require.NoError(t, os.Symlink(filepath.Join(group, "sub"), link))
+	_, err = ReadFile(first, os.ReadFile)
 	require.ErrorIs(t, err, ErrNotApproved)
 	require.Contains(t, err.Error(), "changed location")
 }

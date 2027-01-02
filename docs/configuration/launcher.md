@@ -459,7 +459,9 @@ config file (including its `home:` key), the `env`, `env.secret`, and `env.secre
 the per-agent config dirs (`<agent>/`). Launcher config, `home:` entries and hooks, agent config dirs, `env`, and
 secret files all merge as generic user, project groups outer to inner, per-slug user, then project (see
 [Shared project groups]({% link configuration/secrets.md %}#shared-project-groups)). Within each input's order,
-later scopes override earlier ones per key, target, or file.
+later scopes override earlier ones per key, target, or file. For secret files, the scope order applies within each
+format: an `env.secret.yaml` entry always overrides an `env.secret` entry for the same key, even from an earlier
+scope (see [Precedence]({% link configuration/secrets.md %}#precedence)).
 
 The config file supports the same formats/filenames as the generic user config (`config.yaml`, `config.yml`,
 `config.json`, `config.jsonc`, `config.json5`).

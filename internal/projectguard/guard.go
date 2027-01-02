@@ -84,7 +84,7 @@ type ExactFileRoot struct {
 // InstallWithGroupDirs. Capture it while computing the source's projection,
 // before approval can be followed by a replacement.
 func CaptureExactFileRoot(path string) ExactFileRoot {
-	return ExactFileRoot{path: lexical(path), location: locationOf(path)}
+	return ExactFileRoot{path: identitySpelling(path), location: locationOf(path)}
 }
 
 var (
@@ -160,14 +160,14 @@ func InstallWithGroupDirs(
 	capturedExact := make(map[string]rootLocation, len(exactFileLocations))
 	for _, root := range exactFileLocations {
 		if root.path != "" {
-			capturedExact[lexical(root.path)] = root.location
+			capturedExact[identitySpelling(root.path)] = root.location
 		}
 	}
 	var expandedExact []string
 	var exactLocations []rootLocation
 	for _, root := range exactFileRoots {
 		forms := exactFileRootForms(root)
-		captured, hasCaptured := capturedExact[lexical(root)]
+		captured, hasCaptured := capturedExact[identitySpelling(root)]
 		for _, form := range forms {
 			expandedExact = append(expandedExact, form)
 			if hasCaptured {
@@ -356,13 +356,28 @@ func (g *guard) relocated(lexicalPath, path string) bool {
 			return true
 		}
 	}
-	if index := slices.Index(g.exactRoots, lexicalPath); index >= 0 {
+	if index := g.exactRootIndex(path); index >= 0 {
 		want := g.exactLocations[index]
 		if want.known && locationOf(path) != want {
 			return true
 		}
 	}
 	return false
+}
+
+// exactRootIndex finds the exact-file root matching path under the
+// component-preserving spelling it was captured under, then the resolved and
+// cleaned spellings used for approval lookup.
+func (g *guard) exactRootIndex(path string) int {
+	for _, spelling := range []string{identitySpelling(path), absolute(path), lexical(path)} {
+		if spelling == "" {
+			continue
+		}
+		if index := slices.Index(g.exactRoots, spelling); index >= 0 {
+			return index
+		}
+	}
+	return -1
 }
 
 // rootLocation is what identifies a guarded root across relinks: the resolved
@@ -462,6 +477,17 @@ func lexical(path string) string {
 	return filepath.Clean(absolutePath)
 }
 
+// identitySpelling returns path made absolute without cleaning its components,
+// so spellings the kernel resolves differently (a parent component after a
+// symlink) keep distinct identity keys.
+func identitySpelling(path string) string {
+	spelled, ok := absoluteSpelled(path)
+	if !ok {
+		return ""
+	}
+	return spelled
+}
+
 // rootForms returns a guarded root as spelled and, when the root is a
 // directory or does not exist yet, symlink-resolved, so a root that does not
 // exist yet still covers the directory created later. A root that is an
@@ -501,7 +527,7 @@ func rootForms(root string) []string {
 // group input symlinked to a directory does not guard that directory and
 // unrelated files under it stay readable.
 func exactFileRootForms(root string) []string {
-	spelled := lexical(root)
+	spelled := identitySpelling(root)
 	if spelled == "" {
 		return nil
 	}

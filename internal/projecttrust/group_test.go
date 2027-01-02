@@ -8,7 +8,9 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"syscall"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/require"
 
@@ -912,6 +914,35 @@ func TestComputeGroupReportsHomeSourceChangedWhileReading(t *testing.T) {
 
 	_, err := ComputeGroup(groupDir, "")
 	require.ErrorIs(t, err, errChangedWhileReading)
+}
+
+// TestComputeGroupSkipsAFIFOHomeSourceWithoutBlocking pins that a guest-created
+// FIFO named as a group home source is skipped as non-regular instead of
+// blocking the trust gate on open.
+func TestComputeGroupSkipsAFIFOHomeSourceWithoutBlocking(t *testing.T) {
+	groupDir := filepath.Join(t.TempDir(), configpaths.ProjectConfigDir)
+	workspaceRoot := t.TempDir()
+	fifo := filepath.Join(workspaceRoot, "pipe")
+	require.NoError(t, syscall.Mkfifo(fifo, 0o600))
+	writeGroupFile(t, groupDir, "config.yaml", fmt.Sprintf("home:\n  .pipe: {source: %q}\n", fifo))
+
+	type result struct {
+		projection Projection
+		err        error
+	}
+	done := make(chan result, 1)
+	go func() {
+		projection, err := ComputeGroup(groupDir, workspaceRoot)
+		done <- result{projection: projection, err: err}
+	}()
+	select {
+	case got := <-done:
+		require.NoError(t, got.err)
+		require.True(t, hasInput(got.projection, filepath.Join(groupDir, "config.yaml")))
+		require.False(t, hasInput(got.projection, fifo))
+	case <-time.After(5 * time.Second):
+		t.Fatal("ComputeGroup blocked on a FIFO home source")
+	}
 }
 
 func TestComputeGroupDanglingSymlinkIntoWorkspaceIsApprovedAbsent(t *testing.T) {
