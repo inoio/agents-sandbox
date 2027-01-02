@@ -52,7 +52,7 @@ then the recommended choice.
 
 This way applies when you already use the agent on your host. agents-sandbox checks your config and copies what you
 choose into its own config, and keys into its secrets. The sandbox is set up from that copy. The per-setting choice
-exists for opencode2, Claude Code, and Codex.
+exists for opencode2, Claude Code, Codex, and pi.
 
 ```mermaid
 sequenceDiagram
@@ -90,7 +90,7 @@ The old home volume may still hold host credentials, which is why a new one is o
 
 ### What the host import takes over
 
-For opencode2, Claude Code, and Codex, the strict config transfer decides for each setting.
+For opencode2, Claude Code, Codex, and pi, the strict config transfer decides for each setting.
 
 ```mermaid
 flowchart TD
@@ -141,13 +141,16 @@ sequenceDiagram
 
 What you changed stays in the home volume whatever you answer, but a later start puts back the settings your
 agents-sandbox config holds. An OAuth sign-in you make in the sandbox stays there as a real token; an API key you accept becomes a secret.
-For Claude Code and Codex, a new provider is saved with its key, endpoint and model. For opencode2, a model moved to
-another provider is asked about before it is saved. For Codex, secrets, network rules,
-plain settings such as the model, and the reviewed sandbox, approval and web search settings are saved today.
+For Claude Code and Codex, a new provider is saved with its key, endpoint and model; for pi, a new provider is asked about
+and saved as a selector over the provider file it already carried, so the settings the save writes name it while its
+endpoint and key stay in `models.json`. For opencode2, a model moved to another provider is asked about before it is
+saved. For Codex, secrets, network rules, plain settings such as the model, and the reviewed sandbox, approval and
+web search settings are saved today. For pi, the same rules cover its own settings file, and a change in its provider
+or MCP file is named and left out.
 
 ### What a session saves
 
-This is for opencode2, Claude Code, and Codex. You choose in a numbered list.
+This is for opencode2, Claude Code, Codex and pi. You choose in a numbered list.
 
 ```mermaid
 flowchart TD

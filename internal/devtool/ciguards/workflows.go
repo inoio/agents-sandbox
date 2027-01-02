@@ -97,32 +97,60 @@ func typesBlock(ciContent string) string {
 	return joinLines(output)
 }
 
-func (c *checker) checkPullRequestTypes(ciContent string) {
-	block := typesBlock(ciContent)
-	declared := declaredEvents(ciContent)
-	if block != "" {
-		for _, defaultType := range []string{"opened", "synchronize", "reopened"} {
-			pattern := regexp.MustCompile(`(^|[^a-z_])` + defaultType + `([^a-z_]|$)`)
-			if !blockMatches(block, pattern) {
-				c.reportf(
-					"ci.yml: on.pull_request.types omits the default type '%s' (declaring types: replaces the default set)",
-					defaultType,
-				)
-			}
-		}
-		if !blockMatches(block, regexp.MustCompile(`(^|[^a-z_])labeled([^a-z_]|$)`)) {
-			c.report("ci.yml: on.pull_request.types omits 'labeled', which opts a PR into the podman integration job")
-		}
+func (c *checker) checkPullRequestTypes() {
+	c.assertPullRequestTypes("ci.yml", ".github/workflows/ci.yml", true, true)
+	c.assertPullRequestTypes("mutation.yml", ".github/workflows/mutation.yml", false, true)
+	c.assertPullRequestTypes("codeql.yml", ".github/workflows/codeql.yml", false, true)
+	c.assertPullRequestTypes("msb-pr.yml", ".github/workflows/msb-pr.yml", false, false)
+}
+
+func (c *checker) assertPullRequestTypes(label, relative string, requireLabeled, required bool) {
+	path := c.path(relative)
+	if !required && !isRegularFile(path) {
 		return
 	}
-	if containsLine(declared, "pull_request") {
-		c.report(
-			"ci.yml: on.pull_request declares no types: list (the default types return and 'labeled' is absent, so the podman opt-in can never fire)",
+	block := typesBlock(readText(path))
+	if block == "" {
+		c.reportf(
+			"%s: on.pull_request declares no types (the default types exclude ready_for_review)",
+			label,
+		)
+		return
+	}
+	for _, defaultType := range []string{"opened", "synchronize", "reopened"} {
+		pattern := regexp.MustCompile(`(^|[^a-z_])` + defaultType + `([^a-z_]|$)`)
+		if !blockMatches(block, pattern) {
+			c.reportf(
+				"%s: on.pull_request.types omits the default type '%s' (declaring types: replaces the default set)",
+				label,
+				defaultType,
+			)
+		}
+	}
+	if !blockMatches(block, regexp.MustCompile(`(^|[^a-z_])ready_for_review([^a-z_]|$)`)) {
+		c.reportf("%s: on.pull_request.types omits 'ready_for_review' (a draft marked ready would never run)", label)
+	}
+	if requireLabeled && !blockMatches(block, regexp.MustCompile(`(^|[^a-z_])labeled([^a-z_]|$)`)) {
+		c.reportf(
+			"%s: on.pull_request.types omits 'labeled', which opts a PR into the podman integration job",
+			label,
 		)
 	}
 }
 
-var codeGatedJobs = []string{"lint", "test", "race", "deadcode"}
+const (
+	jobLint                   = "lint"
+	jobTest                   = "test"
+	jobRace                   = "race"
+	jobDeadcode               = "deadcode"
+	jobVulncheck              = "vulncheck"
+	jobHermetic               = "hermetic"
+	jobIntegration            = "integration"
+	jobIntegrationCacheWriter = "integration-cache-writer"
+	jobIntegrationPodman      = "integration-podman"
+)
+
+var codeGatedJobs = []string{jobLint, jobTest, jobRace, jobDeadcode}
 
 func (c *checker) checkFastPath(
 	ctx context.Context,
@@ -218,6 +246,65 @@ func (c *checker) checkChangesStep(changesBlock string) {
 	if blockMatches(changesBlock, changesDiffFallbackPattern) {
 		c.report("ci.yml: 'changes' keeps a 'git diff ... || true' that hides a failed diff")
 	}
+	c.checkChangesImageOutput(changesBlock)
+}
+
+func (c *checker) checkChangesImageOutput(changesBlock string) {
+	c.hasToken(changesBlock, "image: ${{ steps.filter.outputs.image }}",
+		"ci.yml: 'changes' does not expose the image output")
+	c.hasToken(changesBlock, "s/^image=//p",
+		"ci.yml: 'changes' does not parse the classifier's image output")
+	c.hasToken(changesBlock, "image=false",
+		"ci.yml: 'changes' does not initialize image=false")
+	c.hasToken(changesBlock, `echo "image=$image"`,
+		"ci.yml: 'changes' does not write the image output")
+	if !blockMatches(changesFailClosedBlock(changesBlock), changesImageTruePattern) {
+		c.report("ci.yml: 'changes' fail-closed branch is missing image=true")
+	}
+	if !blockMatches(changesTagBlock(changesBlock), changesImageTruePattern) {
+		c.report("ci.yml: 'changes' refs/tags/ branch is missing image=true")
+	}
+}
+
+func changesFailClosedBlock(changesBlock string) string {
+	var output []string
+	inClassify := false
+	inElse := false
+	for _, line := range splitLines(changesBlock) {
+		if !inClassify && changesClassifyIfPattern.MatchString(line) {
+			inClassify = true
+			continue
+		}
+		if inClassify && strings.TrimSpace(line) == "else" {
+			inElse = true
+			continue
+		}
+		if inElse {
+			if strings.TrimSpace(line) == "fi" {
+				break
+			}
+			output = append(output, line)
+		}
+	}
+	return joinLines(output)
+}
+
+func changesTagBlock(changesBlock string) string {
+	var output []string
+	inTag := false
+	for _, line := range splitLines(changesBlock) {
+		if !inTag && strings.Contains(line, "refs/tags/*") && strings.Contains(line, "if [[") {
+			inTag = true
+			continue
+		}
+		if inTag {
+			if strings.TrimSpace(line) == "fi" {
+				break
+			}
+			output = append(output, line)
+		}
+	}
+	return joinLines(output)
 }
 
 func (c *checker) checkDiffAndClassifierTokens(changesBlock, changelogBlock string) {
@@ -234,7 +321,7 @@ func (c *checker) checkDiffAndClassifierTokens(changesBlock, changelogBlock stri
 	c.hasToken(
 		changesBlock,
 		"refs/tags/",
-		"ci.yml: 'changes' is missing the forced-full-set rule refs/tags/ (a release tag must force code=true and harness=true)",
+		"ci.yml: 'changes' is missing the forced-full-set rule refs/tags/ (a release tag must force code=true, harness=true, and image=true)",
 	)
 	c.hasToken(changesBlock, "harness: ${{ steps.filter.outputs.harness }}",
 		"ci.yml: 'changes' does not expose the harness output")
@@ -293,7 +380,7 @@ func (c *checker) checkBodyStepGates(ci workflowJobs) {
 }
 
 func (c *checker) checkIntegrationGates(ci workflowJobs) {
-	for _, job := range []string{"integration", "integration-cache-writer", "vulncheck"} {
+	for _, job := range []string{jobIntegration, jobIntegrationCacheWriter, jobVulncheck} {
 		c.hasToken(ci.block(job), "needs.changes.outputs.code != 'false'",
 			"ci.yml: '"+job+"' if: is missing needs.changes.outputs.code != 'false'")
 	}
@@ -612,6 +699,19 @@ func parensWrapWhole(expression string) bool {
 }
 
 func ifHasClauseConjunct(expression, clause string) bool {
+	sections, ok := splitIfConjuncts(expression)
+	if !ok {
+		return false
+	}
+	for _, candidate := range sections {
+		if stripClauseParens(strings.TrimSpace(candidate)) == clause {
+			return true
+		}
+	}
+	return false
+}
+
+func splitIfConjuncts(expression string) ([]string, bool) {
 	var sections []string
 	var section strings.Builder
 	depth := 0
@@ -625,10 +725,12 @@ func ifHasClauseConjunct(expression, clause string) bool {
 			}
 			continue
 		}
-		switch character {
-		case '\'', '"':
+		if character == '\'' || character == '"' {
 			quote = character
 			section.WriteByte(character)
+			continue
+		}
+		switch character {
 		case '(':
 			depth++
 			section.WriteByte(character)
@@ -637,7 +739,7 @@ func ifHasClauseConjunct(expression, clause string) bool {
 			section.WriteByte(character)
 		case '|':
 			if depth == 0 && index+1 < len(expression) && expression[index+1] == '|' {
-				return false
+				return nil, false
 			}
 			section.WriteByte(character)
 		case '&':
@@ -653,21 +755,254 @@ func ifHasClauseConjunct(expression, clause string) bool {
 		}
 	}
 	sections = append(sections, section.String())
-	for _, candidate := range sections {
-		candidate = strings.TrimSpace(candidate)
-		for strings.HasPrefix(candidate, "(") && strings.HasSuffix(candidate, ")") && parensWrapWhole(candidate) {
-			candidate = candidate[1 : len(candidate)-1]
-			candidate = strings.TrimSpace(candidate)
-		}
-		if candidate == clause {
-			return true
+	return sections, true
+}
+
+func stripClauseParens(candidate string) string {
+	for strings.HasPrefix(candidate, "(") && strings.HasSuffix(candidate, ")") && parensWrapWhole(candidate) {
+		candidate = strings.TrimSpace(candidate[1 : len(candidate)-1])
+	}
+	return candidate
+}
+
+func ifHasPositiveClause(expression, clause string) bool {
+	return expression == clause || ifHasClauseConjunct(expression, clause)
+}
+
+const draftGateClause = "github.event_name != 'pull_request' || github.event.pull_request.draft != true"
+
+type draftGateSpec struct {
+	job     string
+	relPath string
+	label   string
+}
+
+func (c *checker) checkDraftGates(ci workflowJobs) {
+	for _, job := range []string{
+		jobTest,
+		jobRace,
+		jobDeadcode,
+		jobHermetic,
+		jobVulncheck,
+		jobIntegration,
+		jobIntegrationPodman,
+	} {
+		normalized := normalizeIfExpression(jobIfExpression(ci.block(job)))
+		if !ifHasPositiveClause(normalized, draftGateClause) {
+			c.reportf(
+				"ci.yml: '%s' if: is missing the draft gate (drafts must skip expensive PR jobs; ready_for_review runs them)",
+				job,
+			)
 		}
 	}
-	return false
+	for _, job := range []string{"changes", "changelog", jobLint} {
+		normalized := normalizeIfExpression(jobIfExpression(ci.block(job)))
+		if strings.Contains(normalized, draftGateClause) {
+			c.reportf("ci.yml: '%s' must keep running on drafts (must not carry the draft gate)", job)
+		}
+	}
+	for _, spec := range []draftGateSpec{
+		{job: "mutation", relPath: ".github/workflows/mutation.yml", label: "mutation.yml"},
+		{job: "analyze", relPath: ".github/workflows/codeql.yml", label: "codeql.yml"},
+		{job: "harness", relPath: ".github/workflows/msb-pr.yml", label: "msb-pr.yml"},
+	} {
+		c.assertWorkflowDraftGate(spec)
+	}
+}
+
+func (c *checker) assertWorkflowDraftGate(spec draftGateSpec) {
+	path := c.path(spec.relPath)
+	if spec.label == "msb-pr.yml" && !isRegularFile(path) {
+		return
+	}
+	block := parseWorkflowJobs(readText(path)).block(spec.job)
+	normalized := normalizeIfExpression(jobIfExpression(block))
+	if !ifHasPositiveClause(normalized, draftGateClause) {
+		c.reportf(
+			"%s: '%s' if: is missing the draft gate (drafts must skip the job; ready_for_review runs it)",
+			spec.label,
+			spec.job,
+		)
+	}
+}
+
+// loginStepScanner collects the active step-level `if:` conditions of every
+// step whose non-comment content runs `docker login ghcr.io`.
+type loginStepScanner struct {
+	conditions   []string
+	inSteps      bool
+	inStep       bool
+	isLogin      bool
+	stepIf       string
+	collectingIf bool
+}
+
+func (s *loginStepScanner) emit() {
+	if s.inStep && s.isLogin {
+		s.conditions = append(s.conditions, s.stepIf)
+	}
+}
+
+func (s *loginStepScanner) resetStep(line string) {
+	s.inStep = true
+	s.isLogin = false
+	s.stepIf = ""
+	s.collectingIf = false
+	rest := strings.TrimPrefix(line, "      - ")
+	stripped := strings.TrimLeft(rest, " \t")
+	if !strings.HasPrefix(stripped, "#") && loginLinePattern.MatchString(rest) {
+		s.isLogin = true
+	}
+}
+
+func (s *loginStepScanner) endStep() {
+	s.emit()
+	s.inSteps = false
+	s.inStep = false
+	s.isLogin = false
+	s.stepIf = ""
+	s.collectingIf = false
+}
+
+func (s *loginStepScanner) consumeIfLine(value string) {
+	value = strings.TrimLeft(value, " \t")
+	value = commentTailPattern.ReplaceAllString(value, "")
+	if blockScalarMarkerPattern.MatchString(value) {
+		s.stepIf = ""
+		s.collectingIf = true
+		return
+	}
+	s.stepIf = value
+	s.collectingIf = false
+}
+
+func (s *loginStepScanner) stepLine(line string) {
+	stripped := strings.TrimLeft(line, " \t")
+	if strings.HasPrefix(stripped, "#") {
+		return
+	}
+	if s.collectingIf {
+		if strings.HasPrefix(line, "          ") {
+			s.stepIf += " " + commentTailPattern.ReplaceAllString(stripped, "")
+			return
+		}
+		s.collectingIf = false
+	}
+	if value, ok := strings.CutPrefix(line, "        if:"); ok {
+		s.consumeIfLine(value)
+	}
+	if loginLinePattern.MatchString(line) {
+		s.isLogin = true
+	}
+}
+
+// activeLoginStepIfs returns one condition per active step whose non-comment
+// content runs `docker login ghcr.io`. A step without an active step-level
+// `if:` yields an empty condition.
+func activeLoginStepIfs(block string) []string {
+	scanner := &loginStepScanner{
+		conditions:   nil,
+		inSteps:      false,
+		inStep:       false,
+		isLogin:      false,
+		stepIf:       "",
+		collectingIf: false,
+	}
+	for _, line := range splitLines(block) {
+		if leadingWhitespaceLength(line) == 4 && strings.TrimSpace(line) == "steps:" {
+			scanner.inSteps = true
+			continue
+		}
+		if scanner.inSteps && leadingWhitespaceLength(line) == 4 &&
+			strings.TrimSpace(line) != "" && !strings.HasPrefix(strings.TrimSpace(line), "#") {
+			scanner.endStep()
+			continue
+		}
+		if scanner.inSteps && strings.HasPrefix(line, "      - ") {
+			scanner.emit()
+			scanner.resetStep(line)
+			continue
+		}
+		if scanner.inSteps && scanner.inStep {
+			scanner.stepLine(line)
+		}
+	}
+	scanner.emit()
+	return scanner.conditions
+}
+
+func (c *checker) assertLoginStepIf(block, expected, message string) {
+	conditions := activeLoginStepIfs(block)
+	if len(conditions) == 0 {
+		c.report(message)
+		return
+	}
+	for _, condition := range conditions {
+		normalized := normalizeIfExpression("if: " + condition)
+		if normalized != expected {
+			c.report(message)
+			return
+		}
+	}
+}
+
+func (c *checker) checkIntegrationCacheGuards(ci workflowJobs) {
+	integrationBlock := ci.block(jobIntegration)
+	const cacheFrom = `AGENTS_SANDBOX_IMAGE_CACHE_FROM: ${{ !(github.event_name == 'push' && (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/'))) && 'type=registry,ref=ghcr.io/inoio/agents-sandbox:buildcache' || '' }}`
+	if !containsTrimmedBlockLine(integrationBlock, cacheFrom) {
+		c.report(
+			"ci.yml: 'integration' cache-from line must pass the public cache for fork PRs with no same-repo exclusion",
+		)
+	}
+	const integrationCacheLoginIf = "github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository"
+	c.assertLoginStepIf(
+		integrationBlock,
+		integrationCacheLoginIf,
+		"ci.yml: 'integration' cache login must keep the same-repo guard (a fork PR has no packages scope)",
+	)
+	c.checkMSBPRCacheRef()
+	c.checkMSBSuiteCacheLogin()
+}
+
+func (c *checker) checkMSBPRCacheRef() {
+	path := c.path(".github/workflows/msb-pr.yml")
+	if !isRegularFile(path) {
+		return
+	}
+	lines := joinLines(matchingLines(readText(path), cacheRefLinePattern))
+	if !strings.Contains(lines, "cache-ref: ghcr.io/inoio/agents-sandbox:msb-buildcache") {
+		c.report(
+			"msb-pr.yml: cache-ref must pass ghcr.io/inoio/agents-sandbox:msb-buildcache unconditionally (forks import the public cache anonymously)",
+		)
+	}
+	if strings.Contains(lines, "github.event.pull_request.head.repo") {
+		c.report(
+			"msb-pr.yml: cache-ref must not restrict forks to same-repo (a fork passes the ref and imports anonymously)",
+		)
+	}
+}
+
+func (c *checker) checkMSBSuiteCacheLogin() {
+	path := c.path(".github/workflows/msb-suite.yml")
+	if !isRegularFile(path) {
+		return
+	}
+	content := readText(path)
+	const msbSuiteCacheLoginIf = "inputs.cache-ref != '' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)"
+	c.assertLoginStepIf(
+		parseWorkflowJobs(content).block("msb"),
+		msbSuiteCacheLoginIf,
+		"msb-suite.yml: GHCR cache login must require inputs.cache-ref != '' and a same-repo PR (forks import anonymously)",
+	)
+	if !containsTrimmedLine(path, `if: ${{ inputs.cache-ref != '' }}`) {
+		c.report(
+			"msb-suite.yml: containerd image store must enable whenever inputs.cache-ref != '' (forks need it for registry import)",
+		)
+	}
 }
 
 func (c *checker) checkMainPushExclusion(ci workflowJobs) {
-	for _, job := range []string{"lint", "test", "race", "deadcode", "hermetic", "vulncheck"} {
+	for _, job := range []string{jobLint, jobTest, jobRace, jobDeadcode, jobHermetic, jobVulncheck} {
 		normalized := normalizeIfExpression(jobIfExpression(ci.block(job)))
 		if !ifHasClauseConjunct(normalized, mainPushExclusion) {
 			c.reportf(
@@ -679,8 +1014,12 @@ func (c *checker) checkMainPushExclusion(ci workflowJobs) {
 }
 
 var (
-	topLevelOnLinePattern = regexp.MustCompile(`^on:(.*)$`)
-	codeqlMatrixLine      = `include: ${{ fromJSON(github.event_name == 'pull_request' && '[{"language":"actions","build-mode":"none"},{"language":"go","build-mode":"autobuild"}]' || '[{"language":"actions","build-mode":"none"},{"language":"go","build-mode":"autobuild"},{"language":"ruby","build-mode":"none"}]') }}`
+	changesClassifyIfPattern = regexp.MustCompile(`if base=.*&&.*git diff`)
+	changesImageTruePattern  = regexp.MustCompile(`^[[:space:]]*image=true[[:space:]]*$`)
+	loginLinePattern         = regexp.MustCompile(`docker login ghcr[.]io`)
+	cacheRefLinePattern      = regexp.MustCompile(`^[[:space:]]*cache-ref:`)
+	topLevelOnLinePattern    = regexp.MustCompile(`^on:(.*)$`)
+	codeqlMatrixLine         = `include: ${{ fromJSON(github.event_name == 'pull_request' && '[{"language":"actions","build-mode":"none"},{"language":"go","build-mode":"autobuild"}]' || '[{"language":"actions","build-mode":"none"},{"language":"go","build-mode":"autobuild"},{"language":"ruby","build-mode":"none"}]') }}`
 )
 
 func codeqlMatrixBlock(analyzeBlock string) string {
@@ -716,30 +1055,42 @@ var (
 )
 
 func (c *checker) checkTriggersAndNightly() {
+	c.checkCITriggers()
+	c.checkFuzzWorkflow()
+	c.checkCodeQLWorkflow()
+	c.checkNightlyWorkflow()
+}
+
+func (c *checker) checkCITriggers() {
 	ciContent := readText(c.path(".github/workflows/ci.yml"))
 	if c.assertBlockOn("ci.yml", ciContent) && onHasTrigger(topLevelOnBlock(ciContent), "schedule") {
 		c.report("ci.yml: declares a schedule trigger (scheduled work lives in nightly.yml)")
 	}
+}
 
+func (c *checker) checkFuzzWorkflow() {
 	fuzzPath := c.path(".github/workflows/fuzz.yml")
 	if !isRegularFile(fuzzPath) {
 		c.report("fuzz.yml: missing")
-	} else {
-		fuzzContent := readText(fuzzPath)
-		if c.assertBlockOn("fuzz.yml", fuzzContent) {
-			fuzzOn := topLevelOnBlock(fuzzContent)
-			if onHasTrigger(fuzzOn, "push") {
-				c.report("fuzz.yml: has a push trigger (fuzzing is nightly and dispatch only)")
-			}
-			if !onHasTrigger(fuzzOn, "schedule") {
-				c.report("fuzz.yml: missing a schedule trigger")
-			}
-			if !onHasTrigger(fuzzOn, "workflow_dispatch") {
-				c.report("fuzz.yml: missing a workflow_dispatch trigger")
-			}
-		}
+		return
 	}
+	fuzzContent := readText(fuzzPath)
+	if !c.assertBlockOn("fuzz.yml", fuzzContent) {
+		return
+	}
+	fuzzOn := topLevelOnBlock(fuzzContent)
+	if onHasTrigger(fuzzOn, "push") {
+		c.report("fuzz.yml: has a push trigger (fuzzing is nightly and dispatch only)")
+	}
+	if !onHasTrigger(fuzzOn, "schedule") {
+		c.report("fuzz.yml: missing a schedule trigger")
+	}
+	if !onHasTrigger(fuzzOn, "workflow_dispatch") {
+		c.report("fuzz.yml: missing a workflow_dispatch trigger")
+	}
+}
 
+func (c *checker) checkCodeQLWorkflow() {
 	codeqlPath := c.path(".github/workflows/codeql.yml")
 	codeqlContent := readText(codeqlPath)
 	if c.assertBlockOn("codeql.yml", codeqlContent) {
@@ -766,25 +1117,27 @@ func (c *checker) checkTriggersAndNightly() {
 	if !containsTrimmedBlockLine(matrix, codeqlMatrixLine) {
 		c.report("codeql.yml: the matrix does not keep ruby off pull_request")
 	}
+}
 
+func (c *checker) checkNightlyWorkflow() {
 	nightlyPath := c.path(".github/workflows/nightly.yml")
 	if !isRegularFile(nightlyPath) {
 		c.report("nightly.yml: missing (scheduled validations live there)")
-	} else {
-		nightlyContent := readText(nightlyPath)
-		if c.assertBlockOn("nightly.yml", nightlyContent) &&
-			!onHasTrigger(topLevelOnBlock(nightlyContent), "schedule") {
-			c.report("nightly.yml: missing a schedule trigger")
+		return
+	}
+	nightlyContent := readText(nightlyPath)
+	if c.assertBlockOn("nightly.yml", nightlyContent) &&
+		!onHasTrigger(topLevelOnBlock(nightlyContent), "schedule") {
+		c.report("nightly.yml: missing a schedule trigger")
+	}
+	nightlyJobs := parseWorkflowJobs(nightlyContent)
+	for _, job := range []string{"integration-fresh", jobIntegrationPodman, "reviewed-releases", "coverage", jobVulncheck} {
+		if nightlyJobs.block(job) == "" {
+			c.reportf("nightly.yml: '%s' job is missing", job)
 		}
-		nightlyJobs := parseWorkflowJobs(nightlyContent)
-		for _, job := range []string{"integration-fresh", "integration-podman", "reviewed-releases", "coverage", "vulncheck"} {
-			if nightlyJobs.block(job) == "" {
-				c.reportf("nightly.yml: '%s' job is missing", job)
-			}
-		}
-		if blockMatches(nightlyContent, continueOnErrorPattern) {
-			c.report("nightly.yml: sets continue-on-error (a failed job must fail the run)")
-		}
+	}
+	if blockMatches(nightlyContent, continueOnErrorPattern) {
+		c.report("nightly.yml: sets continue-on-error (a failed job must fail the run)")
 	}
 }
 
@@ -841,13 +1194,13 @@ func (c *checker) checkReleaseInvariants(ci workflowJobs, ciContent string) {
 	} else {
 		for _, required := range []string{
 			"tag-guard",
-			"lint",
-			"test",
-			"race",
-			"deadcode",
-			"integration",
-			"integration-podman",
-			"hermetic",
+			jobLint,
+			jobTest,
+			jobRace,
+			jobDeadcode,
+			jobIntegration,
+			jobIntegrationPodman,
+			jobHermetic,
 		} {
 			pattern := regexp.MustCompile(
 				`(^|[^A-Za-z0-9_-])` + regexp.QuoteMeta(required) + `([^A-Za-z0-9_-]|$)`,
@@ -1072,7 +1425,7 @@ func (c *checker) checkSharedMSBSuite() {
 }
 
 func (c *checker) checkIntegrationReleaseClause(ci workflowJobs) {
-	releaseClause := joinLines(linesContaining(ci.block("integration"), "refs/heads/release/"))
+	releaseClause := joinLines(linesContaining(ci.block(jobIntegration), "refs/heads/release/"))
 	if releaseClause == "" {
 		c.report("ci.yml: 'integration' if: is missing refs/heads/release/ (a release-branch push must run the build)")
 		return
@@ -1084,8 +1437,13 @@ func (c *checker) checkIntegrationReleaseClause(ci workflowJobs) {
 
 func (c *checker) checkIntegrationCacheWriter(ci workflowJobs) {
 	c.hasToken(
-		ci.block("integration-cache-writer"),
+		ci.block(jobIntegrationCacheWriter),
 		"github.ref == 'refs/heads/main'",
 		"ci.yml: 'integration-cache-writer' if: is missing github.ref == 'refs/heads/main' (the build cache must keep exactly one writer, a main push)",
+	)
+	c.hasToken(
+		ci.block(jobIntegrationCacheWriter),
+		"needs.changes.outputs.image == 'true'",
+		"ci.yml: 'integration-cache-writer' if: is missing needs.changes.outputs.image == 'true' (the build cache writes only image-affecting changes)",
 	)
 }

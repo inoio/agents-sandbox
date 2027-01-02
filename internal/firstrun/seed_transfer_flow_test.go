@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"syscall"
 	"testing"
@@ -2331,8 +2332,10 @@ func TestSeedImportsThePiModelsMembers(t *testing.T) {
 	require.Contains(t, managed, "${LLM_LAB_API_KEY}")
 	require.NotContains(t, managed, "sk-host-lab-key-9881")
 	// The fields pi composes or routes around stay out, and so does the image
-	// provider's models, which refuse their own parts.
-	for _, absent := range []string{"$schema", "compat", "oauth"} {
+	// provider's models, whose parts refuse: what pi composes nothing of the
+	// image provider's api leaves the whole entry out, so its chat api is not
+	// written beside an endpoint nothing resolves.
+	for _, absent := range []string{"$schema", "compat", "oauth", "lab-vision"} {
 		require.NotContains(t, managed, absent, managed)
 	}
 	require.Contains(t, managed, `"id": "lab-chat"`)
@@ -2346,6 +2349,7 @@ func TestSeedImportsThePiModelsMembers(t *testing.T) {
 	require.Contains(t, result.LeftOutSettings, "providers.llm-lab.compat", result.LeftOutSettings)
 	require.Contains(t, result.LeftOutSettings, "providers.llm-lab.oauth", result.LeftOutSettings)
 	require.Contains(t, result.LeftOutSettings, "providers.lab-vision.models", result.LeftOutSettings)
+	require.Contains(t, result.LeftOutSettings, "providers.lab-vision.api", result.LeftOutSettings)
 }
 
 // TestSeedStoresAPiProviderHeaderForThatHeaderOnly pins a credential header of
@@ -2445,14 +2449,16 @@ func TestSeedImportsThePiGatewayDummyAsPlainText(t *testing.T) {
 }
 
 // TestSeedLeavesAPiLocalEndpointPartOut pins the loopback leave-out: the URL
-// and its key travel nowhere, whatever the value holds, and the rest of the
-// provider imports without a question.
+// and its key travel nowhere, and the rest of the entry is one pi cannot load
+// beside the endpoint — the import writes pi none of it, names every part, and
+// keeps the providers table pi's schema requires.
 func TestSeedLeavesAPiLocalEndpointPartOut(t *testing.T) {
 	slugDir, result, err := piSeedFiles(t, map[string]string{
 		"settings.json": `{"theme":"dark"}`,
 		"models.json": `{
 			"providers": {
 				"ollama-host": {
+					"name": "Ollama local",
 					"baseUrl": "http://localhost:11434/v1",
 					"api": "openai-completions",
 					"apiKey": "sk-host-lab-key-9881",
@@ -2466,14 +2472,30 @@ func TestSeedLeavesAPiLocalEndpointPartOut(t *testing.T) {
 
 	require.NoError(t, err)
 	require.Zero(t, result.Secrets, "no key stores for an endpoint no copy reaches")
-	require.Contains(t, result.LeftOutSettings, "providers.ollama-host.baseUrl", result.LeftOutSettings)
-	require.Contains(t, result.LeftOutSettings, "providers.ollama-host.apiKey", result.LeftOutSettings)
+	for _, leftOut := range []string{
+		"providers.ollama-host.baseUrl", "providers.ollama-host.apiKey",
+		"providers.ollama-host.api", "providers.ollama-host.models", "providers.ollama-host.name",
+	} {
+		require.Contains(t, result.LeftOutSettings, leftOut, result.LeftOutSettings)
+	}
+	// The import names what it left out: each part carries the refusal that
+	// held it, so the pi composition reason stands beside the loopback one.
+	for _, want := range []struct{ item, reason string }{
+		{"providers.ollama-host.baseUrl", "the URL points at the sandbox VM pi runs in"},
+		{"providers.ollama-host.apiKey", "there is no endpoint to send it to"},
+		{"providers.ollama-host.api", "pi composes the entry's chat models from an api and an endpoint"},
+		{"providers.ollama-host.models", "pi composes the entry's chat models from an api and an endpoint"},
+		{"providers.ollama-host.name", "pi composes the entry's chat models from an api and an endpoint"},
+	} {
+		require.True(t, slices.ContainsFunc(result.NotImported, func(item NotImported) bool {
+			return item.Item == want.item && strings.Contains(item.Reason, want.reason)
+		}), "%s beside %s in %v", want.item, want.reason, result.NotImported)
+	}
 	managed, ok := managedPi(slugDir, "models.json")
 	require.True(t, ok)
-	for _, absent := range []string{"baseUrl", "apiKey"} {
+	for _, absent := range []string{"baseUrl", "apiKey", "qwen3:8b", "ollama-host"} {
 		require.NotContains(t, managed, absent, managed)
 	}
-	require.Contains(t, managed, `"id": "qwen3:8b"`)
 }
 
 // TestSeedLeavesAHostGatewayKeyPartOut pins that no key on the host-gateway

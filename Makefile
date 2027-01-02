@@ -1,4 +1,4 @@
-.PHONY: build build-release build-release-all build-darwin-check bootstrap test test-uncached test-changed fuzz test-race test-integration test-msb test-msb-startup test-msb-sdk test-msb-cold test-msb-startup-cold test-msb-journeys msb-reuse-root compile-all compile-changed vulncheck deadcode deadcode-test mutation modelsdev-catalogue coverage coverage-junit coverage-patch coverage-patch-changed coverage-patch-test quiet-run-test check-base-merge check-base-merge-test fetch-base-test lint lint-changed actionlint fmt validate-fmt run cleanup-branches cleanup-branches-test surface-sweep-test journeys-summary-test test-scrubbed test-hermetic test-hermetic-sentinel envelope-test check check-test verify print-check-targets check-local-changes check-branch-changes check-selected changed-files-test changed-packages-test changed-targets-test devtool-test with-run-lock-test changelog-presence all clean install-bash-completion install-head install-head-and-bash-completion upgrade-deps docs-diagrams docs-linkcheck docs-linkcheck-test ci-guards-check ci-guards-check-test changelog-check changelog-check-test changelog-checker-test enqueue-pr-test pr-review-gate-test pr-review-state-test request-coderabbit-test wait-for-review-test wait-for-greptile-test backport-audit-test open-backport-pr-test scheduled-failure-test new-changelog-fragment-test event-base-test classify-changes-test wait-for-checks-test brain-check brain-check-test shellcheck shell-portability shell-portability-test docs-serve
+.PHONY: build build-release build-release-all build-darwin-check bootstrap test test-uncached test-changed fuzz test-race test-integration test-msb test-msb-startup test-msb-sdk test-msb-cold test-msb-startup-cold test-msb-journeys msb-reuse-root compile-all compile-changed vulncheck deadcode deadcode-test mutation modelsdev-catalogue coverage coverage-junit coverage-patch coverage-patch-changed coverage-patch-test quiet-run-test check-base-merge check-base-merge-test fetch-base-test lint lint-changed actionlint fmt fmt-changed validate-fmt validate-fmt-changed run cleanup-branches cleanup-branches-test surface-sweep-test journeys-summary-test test-scrubbed test-hermetic test-hermetic-sentinel envelope-test check check-test verify print-check-targets check-local-changes check-branch-changes check-selected devtool-harness-test changed-files-test changed-packages-test changed-targets-test devtool-test with-run-lock-test changelog-presence all clean install-bash-completion install-head install-head-and-bash-completion upgrade-deps docs-diagrams docs-linkcheck docs-linkcheck-test ci-guards-check ci-guards-check-test changelog-check changelog-check-test changelog-checker-test enqueue-pr-test pr-review-gate-test pr-review-state-test request-coderabbit-test wait-for-review-test wait-for-greptile-test backport-audit-test open-backport-pr-test scheduled-failure-test new-changelog-fragment-test event-base-test classify-changes-test wait-for-checks-test brain-check brain-check-test shellcheck shell-portability shell-portability-test docs-serve
 
 # BASE can be any valid Git branch name, including Make expression syntax.
 # GNU Make auto-exports command-line variables and expands recursive values
@@ -569,8 +569,22 @@ lint-changed:
 fmt:
 	golangci-lint fmt ./...
 
+# Format only the Go packages a diff touches, for the diff-gated fast loop.
+# `make check` and CI keep the full-module `validate-fmt`.
+fmt-changed:
+	@packages="$$(./scripts/devtool.sh changed-packages $(base_option) $(MODE))" || exit $$?; \
+	if [ -z "$$packages" ]; then echo "fmt-changed: no changed Go packages"; exit 0; fi; \
+	echo "fmt-changed:" $$packages; \
+	golangci-lint fmt $$packages
+
 validate-fmt:
 	$(GOFLAGS_TRIMPATH) golangci-lint fmt -d ./...
+
+validate-fmt-changed:
+	@packages="$$(./scripts/devtool.sh changed-packages $(base_option) $(MODE))" || exit $$?; \
+	if [ -z "$$packages" ]; then echo "validate-fmt-changed: no changed Go packages"; exit 0; fi; \
+	echo "validate-fmt-changed:" $$packages; \
+	$(GOFLAGS_TRIMPATH) golangci-lint fmt -d $$packages
 
 # Lint the GitHub Actions workflows. Pinned and run through `go run` like
 # vulncheck, so CI and the dev VM share one version and no binary is installed.
@@ -772,7 +786,19 @@ verify:
 # means the script succeeded and found none. The changelog-presence check always
 # runs beside the selected targets: the presence rule otherwise fires only in CI.
 check-local-changes:
-	@targets="$$(./scripts/devtool.sh changed-targets local)" || { echo "check-local-changes: devtool changed-targets failed" >&2; exit 1; }; \
+	@loop_tmp=""; \
+	cleanup() { if [ -n "$$loop_tmp" ]; then rm -rf "$$loop_tmp"; fi; }; \
+	trap cleanup 0; \
+	trap 'cleanup; exit 129' HUP; \
+	trap 'cleanup; exit 130' INT; \
+	trap 'cleanup; exit 143' TERM; \
+	if [ -z "$${DEVTOOL:-}" ]; then \
+		loop_tmp="$$(mktemp -d "$${TMPDIR:-/tmp}/agents-sandbox-devtool.XXXXXX")" || exit 1; \
+		env -u GOOS -u GOARCH CGO_ENABLED=1 GOFLAGS="-trimpath$${GOFLAGS:+ $$GOFLAGS}" \
+			go build -tags microsandbox_ffi_path -o "$$loop_tmp/devtool" ./cmd/devtool || exit 1; \
+		DEVTOOL="$$loop_tmp/devtool"; export DEVTOOL; \
+	fi; \
+	targets="$$(./scripts/devtool.sh changed-targets local)" || { echo "check-local-changes: devtool changed-targets failed" >&2; exit 1; }; \
 	if [ -z "$$targets" ]; then \
 		$(MAKE) --no-print-directory changelog-presence MODE=local || exit 1; \
 		echo "check-local-changes: no changed files"; exit 0; \
@@ -782,7 +808,19 @@ check-local-changes:
 	$(MAKE) --no-print-directory check-selected TARGETS="$$selected" MODE=local
 
 check-branch-changes:
-	@targets="$$(./scripts/devtool.sh changed-targets branch $(base_option))" || { echo "check-branch-changes: devtool changed-targets failed" >&2; exit 1; }; \
+	@loop_tmp=""; \
+	cleanup() { if [ -n "$$loop_tmp" ]; then rm -rf "$$loop_tmp"; fi; }; \
+	trap cleanup 0; \
+	trap 'cleanup; exit 129' HUP; \
+	trap 'cleanup; exit 130' INT; \
+	trap 'cleanup; exit 143' TERM; \
+	if [ -z "$${DEVTOOL:-}" ]; then \
+		loop_tmp="$$(mktemp -d "$${TMPDIR:-/tmp}/agents-sandbox-devtool.XXXXXX")" || exit 1; \
+		env -u GOOS -u GOARCH CGO_ENABLED=1 GOFLAGS="-trimpath$${GOFLAGS:+ $$GOFLAGS}" \
+			go build -tags microsandbox_ffi_path -o "$$loop_tmp/devtool" ./cmd/devtool || exit 1; \
+		DEVTOOL="$$loop_tmp/devtool"; export DEVTOOL; \
+	fi; \
+	targets="$$(./scripts/devtool.sh changed-targets branch $(base_option))" || { echo "check-branch-changes: devtool changed-targets failed" >&2; exit 1; }; \
 	if [ -z "$$targets" ]; then \
 		$(MAKE) --no-print-directory changelog-presence MODE=branch $(base_assignment) || exit 1; \
 		echo "check-branch-changes: no changed files"; exit 0; \
@@ -834,6 +872,11 @@ changelog-presence:
 	if [ -n "$$pr" ]; then set -- "$$@" --pr "$$pr"; fi; \
 	./scripts/devtool.sh check-changelog "$$@"
 
+# Devtool-related test/scripts harnesses in one go test invocation: the
+# parallel top-level tests still run concurrently in that process.
+devtool-harness-test:
+	$(GOFLAGS_TRIMPATH) CGO_ENABLED=1 go test -tags $(NO_EMBEDDED_FFI_TAG) -count=1 ./test/scripts/ -run 'BackportAudit|ChangedFiles|ChangedPackages|ChangedTargets|CheckDocs|DocsExamples|FetchBase|OpenBackport|EnqueuePr|TestReviewGate|TestPrReview|TestCoderabbitAllowance|TestRequestCoderabbit|TestWaitForChecks|TestWaitForGreptile|TestWaitForReview'
+
 # Test the changed-file enumerator itself (fixtures only: never touches this repo).
 changed-files-test:
 	CGO_ENABLED=1 go test -tags $(NO_EMBEDDED_FFI_TAG) -count=1 ./test/scripts/ -run ChangedFiles
@@ -883,6 +926,7 @@ ci-guards-check:
 # Test the guards checker itself (fixtures plus a self-check of this repo).
 ci-guards-check-test:
 	CGO_ENABLED=1 go test -tags $(NO_EMBEDDED_FFI_TAG) -count=1 ./internal/devtool/ciguards/...
+	CGO_ENABLED=1 go test -tags 'integration $(NO_EMBEDDED_FFI_TAG)' -count=1 ./internal/devtool/ciguards/...
 	CGO_ENABLED=1 go test -tags $(NO_EMBEDDED_FFI_TAG) -count=1 ./test/scripts/ -run CIGuards
 
 # Test the shell-portability checker itself (fixtures only: never touches this repo).

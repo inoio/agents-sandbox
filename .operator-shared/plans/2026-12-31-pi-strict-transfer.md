@@ -486,11 +486,20 @@ series is complete.
 7. **MCP OAuth/server shape.** Import plain remote HTTP servers; leave out `oauth.clientSecret`,
    `oauth.authServerMetadataUrl`, `auth.provider`, and stdio command; `mcp-auth.json` never travels.
 8. **Write-back unit.** Keep all unit members in `WriteBackPolicy.UnitFiles()` per the `ConfigUnit` contract; saving
-   writes only `settings.json`. Compared changes in `models.json`/`mcp.json` refuse the save; uncompared changes get
+   writes only `settings.json`. A `providers` or `mcpServers` table the session's `settings.json` holds that differs
+   from the baseline's refuses the save (`writeback-changed`) ahead of its rows, so the changed key and header checks
+   of those two files always decide; a table the baseline carries as `settings.json` keeps its row walk. Compared
+   changes in `models.json`/`mcp.json` refuse the save; uncompared changes get
    the existing "only settings in `settings.json` are saved" warning without blocking reviewed settings.
-9. **Save consent shape.** Save harmless preferences and added restrictions preselected; ask individually when
-   `defaultProvider` changes to a provider the baseline lacks, when a new model target/provider is introduced, or when
-   an unreviewed setting is chosen; refuse removal of a restriction and widening `defaultProjectTrust`/`enableAnalytics`.
+9. **Save consent shape.** Save harmless preferences and added restrictions preselected, where a `defaultTools`
+   change asks as one consent whenever its list does not spell the baseline's — a plain or `+name` entry that list
+   does not hold, a reordering pi's in-order `+name` and `-name` fold answers differently, and removals appended
+   against the baseline's empty list, which pi resolves to its empty start — while appends of `-` entries beside a
+   held list, or a fresh removal-only list where the baseline records none, save themselves;
+   ask individually when `defaultProvider` changes to a provider the baseline lacks, when a new model target/provider
+   is introduced, or when an unreviewed setting is chosen; refuse removal of a restriction and widening
+   `defaultProjectTrust`/`enableAnalytics`, where a trust word nobody reviewed beside the baseline-held value refuses
+   too, since pi reads an unknown project-trust word as ask.
 10. **Order.** pi follows the strict-default flip (#1227), as the readiness plan says.
 
 ## Open decision

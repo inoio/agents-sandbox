@@ -100,7 +100,7 @@ Facts the design leans on:
 
 ## CI signal (advisory)
 
-`.github/workflows/mutation.yml` runs `make mutation` on every PR that can change the code and on manual dispatch.
+`.github/workflows/mutation.yml` runs `make mutation` on every ready PR that can change the code and on manual dispatch; `on.pull_request.types` repeats the defaults and adds `ready_for_review`, and the `mutation` job carries the shared draft gate (`github.event_name != 'pull_request' || github.event.pull_request.draft != true`), so a draft PR skips the sweep until it is marked ready.
 The contract above makes it advisory: nothing depends on it, and because it lives in its own workflow file it can never
 join `ci.yml`'s `release.needs`.
 

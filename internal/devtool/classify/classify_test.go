@@ -58,6 +58,7 @@ func TestPatternsCompileAndMatchEdges(t *testing.T) {
 		"InertPattern":   InertPattern,
 		"DocsPattern":    DocsPattern,
 		"HarnessPattern": HarnessPattern,
+		"ImagePattern":   ImagePattern,
 	} {
 		if _, err := regexp.Compile(pattern); err != nil {
 			t.Errorf("%s does not compile: %v", name, err)
@@ -74,6 +75,52 @@ func TestPatternsCompileAndMatchEdges(t *testing.T) {
 	}
 	if regexp.MustCompile(HarnessPattern).MatchString("internal/sandbox/state/state.go") {
 		t.Error("HarnessPattern should exclude sandbox state")
+	}
+	if !regexp.MustCompile(ImagePattern).MatchString("internal/sandbox/image/data/Dockerfile") {
+		t.Error("ImagePattern should match image build inputs")
+	}
+	if regexp.MustCompile(ImagePattern).MatchString("internal/sandbox/state/state.go") {
+		t.Error("ImagePattern should exclude non-rendering sandbox state")
+	}
+}
+
+func TestPathsImagePositives(t *testing.T) {
+	t.Parallel()
+	for _, path := range []string{
+		"internal/sandbox/image/data/Dockerfile",
+		"internal/sandbox/image/guestcmd/main.go",
+		"internal/agent/opencode2.go",
+		"internal/sandbox/guest/helper.go",
+		"internal/sandbox/mounts/mounts.go",
+	} {
+		t.Run(path, func(t *testing.T) {
+			t.Parallel()
+			got := Paths([]string{path})
+			if !got.Image || !got.Code || !got.Exec {
+				t.Fatalf("Paths(%q) = %+v, want Image/Code/Exec true", path, got)
+			}
+		})
+	}
+}
+
+func TestPathsImageExclusions(t *testing.T) {
+	t.Parallel()
+	for _, path := range []string{
+		"go.mod",
+		"go.sum",
+		"Makefile",
+		"internal/notify/assets/icon.png",
+		"internal/sandbox/docker/client.go",
+		"internal/sandbox/state/state.go",
+		"docs/guide.md",
+	} {
+		t.Run(path, func(t *testing.T) {
+			t.Parallel()
+			got := Paths([]string{path})
+			if got.Image {
+				t.Fatalf("Paths(%q) = %+v, want Image false", path, got)
+			}
+		})
 	}
 }
 

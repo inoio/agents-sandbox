@@ -112,8 +112,14 @@ branch (a stack member, manual or native),
 PRs in the merge queue or with auto-merge set, `review-churn` PRs,
 PRs over 100 changed files, trivial changes, heads newer than the settle window (default 900s), pending
 CodeRabbit checks, and triggers from any account newer than max(head, now-3600s), ignoring code blocks and
-CodeRabbit's own comments; an older trigger stays retryable. Preference is labelled PRs, then oldest
-head, then lowest PR number. It labels every unlabelled candidate `review-ready`, comments
+CodeRabbit's own comments; an older trigger stays retryable. Preference is labelled PRs, then the
+highest preference score (lower stack depth, functional changes, semantic changes since the last
+review, larger diff since the last review), then oldest head, then lowest PR number; `--list` shows
+each score's breakdown. A stacked PR with a prior review, or a PR whose base changed since the last
+review, keeps the since-review semantic and diff components neutral because its review-time base
+cannot be reconstructed; compare, timeline, and secondary-classification read failures degrade the
+affected components to neutral without blocking a request, and a per-file line comparison over
+1,000,000 cells contributes zero changed lines for that file. It labels every unlabelled candidate `review-ready`, comments
 `@coderabbitai review` on an already-labelled PR, and re-reads the head and landing state
 before writing; a PR that becomes queued, auto-merged, merged, or closed in between prints a nothing
 line and exits 0.
@@ -264,8 +270,9 @@ fixes.
 `scripts/devtool.sh pr-review-state` snapshots the same state to a file for a briefing; its columns,
 `--attention`, `--mine`, `--search`, `--no-gate`, and the `checks` array are specified in
 [Enforcement](../specs/ci/review-gate.md#enforcement). Read `review_body` and `--attention` before reporting
-a round done. The `checks` array does not classify required versus advisory, so `scripts/devtool.sh enqueue-pr`'s
-`gh pr checks --required` read is the authoritative merge preflight. Required-check settlement does not
+a round done. The `checks` array does not classify required versus advisory, so `scripts/devtool.sh enqueue-pr`
+and `scripts/devtool.sh wait-for-checks` — which resolve the base branch's effective ruleset contexts and treat
+unreported required contexts as pending — are the authoritative merge preflight. Required-check settlement does not
 cover the advisory `codecov/patch` result or the mutation sweep; `pr-review-gate` prints a fail-open warning
 when `codecov/patch` at the head is failing, pending, or missing, and `make check-branch-changes` prints a
 `make coverage-patch` reminder after a passing selection, so inspect both for the head as

@@ -4,6 +4,7 @@ package transfer
 
 import (
 	"slices"
+	"strings"
 
 	"github.com/inoio/agents-sandbox/internal/configdecode"
 	"github.com/inoio/agents-sandbox/internal/sandbox/secretshape"
@@ -23,17 +24,150 @@ var (
 	outsideDomain = refuseRow(ReasonValueOutsideDomain)
 )
 
-// opencode2RuleDefault is what opencode2 v2.2.5 does without a matching rule:
-// its agents start with every action allowed and ask before reading a .env file.
+// opencode2RuleDefault is what opencode2 does without a matching rule: its
+// agents start with every action allowed and ask before reading a .env file.
 const opencode2RuleDefault = "opencode2 allows it, and asks before it reads a .env file"
 
-// opencode2RuleEffects are the effects of a permission rule. The last matching
-// rule wins, so an import takes over or leaves out only the whole block.
+// opencode2ExplicitActionDefault is what opencode2 does for an action an allow
+// rule alone grants: without a rule naming the action, the blanket default
+// never granted it.
+const opencode2ExplicitActionDefault = "opencode2 grants it only when an allow rule names it"
+
+// opencode2ExplicitActions are the permission actions opencode2 grants only by
+// an allow rule naming them (explicitActions in its permission policy), so its
+// blanket default never grants them.
+var opencode2ExplicitActions = []string{"artifact_publish", "handoff"}
+
+// opencode2ActionDefault is what opencode2 does without a rule for action: the
+// blanket default, unless the action is granted only by an allow rule naming
+// it. The wildcard rule stands for every action, so its default names both the
+// blanket default and the grant the blanket never made.
+func opencode2ActionDefault(action string) string {
+	switch {
+	case slices.Contains(opencode2ExplicitActions, action):
+		return opencode2ExplicitActionDefault
+	case action == "*":
+		return opencode2GrantClause(opencode2ExplicitActions)
+	}
+	return opencode2RuleDefault
+}
+
+// opencode2GrantClause is the blanket default plus the grant that only an
+// allow rule names, for the actions named.
+func opencode2GrantClause(actions []string) string {
+	names := make([]string, len(actions))
+	for index, action := range actions {
+		names[index] = "`" + action + "`"
+	}
+	pronoun := "it"
+	if len(actions) > 1 {
+		pronoun = "them"
+	}
+	return opencode2RuleDefault + "; it grants " + strings.Join(names, " and ") +
+		" only when an allow rule names " + pronoun
+}
+
+// opencode2RuleEffects are the effects of a permission rule's effect word,
+// each saying in its default what applies without the rule.
 var opencode2RuleEffects = map[string]settingEffect{
-	"allow": loosensByChoice("the agent does what this allows without asking").
-		otherwise(opencode2RuleDefault),
-	claudePermissionAsk:  restricts("the agent asks first").otherwise(opencode2RuleDefault),
-	claudePermissionDeny: restricts("the agent may not do this").otherwise(opencode2RuleDefault),
+	"allow":              loosensByChoice("the agent does what this allows without asking"),
+	claudePermissionAsk:  restricts("the agent asks first"),
+	claudePermissionDeny: restricts("the agent may not do this"),
+}
+
+// opencode2RuleValueEffect is the effect of the rule value opencode2 reads for
+// action: the value's effect word carries the action's default, an off-list
+// plain word is asked at every import, and every other value is otherwise.
+func opencode2RuleValueEffect(action string, node *configdecode.TransferValue, otherwise settingEffect) settingEffect {
+	if node.Kind != configdecode.TransferString {
+		return otherwise
+	}
+	effect, known := opencode2RuleEffects[node.Scalar]
+	if !known {
+		if holdsReference(node.Scalar) {
+			return otherwise
+		}
+		return unknownWordEffect()
+	}
+	return effect.otherwise(opencode2ActionDefault(action))
+}
+
+// opencode2RulesDefault says what opencode2 does without a ruleset: the
+// blanket default, and, for the explicit actions the rules grant beyond it,
+// the grant that only an allow rule stands up. A wildcard rule grants both of
+// the explicit actions.
+func opencode2RulesDefault(rules []*configdecode.TransferValue) string {
+	var explicit []string
+	var granted bool
+	for _, rule := range rules {
+		action := lookupChild(rule, keyAction)
+		if action == nil || action.Kind != configdecode.TransferString {
+			continue
+		}
+		switch {
+		case action.Scalar == "*":
+			granted = true
+			for _, covered := range opencode2ExplicitActions {
+				if !slices.Contains(explicit, covered) {
+					explicit = append(explicit, covered)
+				}
+			}
+		case !slices.Contains(opencode2ExplicitActions, action.Scalar):
+			granted = true
+		case !slices.Contains(explicit, action.Scalar):
+			explicit = append(explicit, action.Scalar)
+		}
+	}
+	switch {
+	case len(explicit) == 0:
+		return ""
+	case !granted:
+		return opencode2ExplicitActionDefault
+	default:
+		return opencode2GrantClause(explicit)
+	}
+}
+
+// opencode2PermissionEffect is the effect of the permissions value the walk
+// judges: each rule's own effect at a rule, and at the rule list the strongest
+// rule effect, saying in its default what opencode2 does without the rules.
+func opencode2PermissionEffect(
+	_ []string, node *configdecode.TransferValue, _ *configdecode.TransferDocument,
+) settingEffect {
+	switch node.Kind {
+	case configdecode.TransferObject:
+		return opencode2RuleEffect(node)
+	case configdecode.TransferArray:
+		var effects []settingEffect
+		for _, rule := range node.Elements {
+			effects = append(effects, opencode2RuleEffect(rule))
+		}
+		if len(effects) == 0 {
+			return harmless
+		}
+		effect := strongestEffect(effects)
+		if without := opencode2RulesDefault(node.Elements); without != "" {
+			effect.without = without
+		}
+		return effect
+	case configdecode.TransferNumber, configdecode.TransferString, configdecode.TransferBool, configdecode.TransferNull:
+	}
+	return harmless
+}
+
+// opencode2RuleEffect is the effect of one v2 rule: the rule's effect value for
+// the action the rule names. A rule whose shape the rows refuse still needs a
+// neutral effect, so its refusal alone describes it.
+func opencode2RuleEffect(rule *configdecode.TransferValue) settingEffect {
+	action := lookupChild(rule, keyAction)
+	effect := lookupChild(rule, keyEffect)
+	switch {
+	case action == nil || action.Kind != configdecode.TransferString:
+		return harmless
+	case effect == nil:
+		return undecided
+	}
+	return opencode2RuleValueEffect(action.Scalar, effect, undecided)
 }
 
 // reviewedEntryEffect is harmless for the reviewed entry of server. Another
@@ -79,9 +213,9 @@ var opencode2AutomationEffects = map[string]settingEffect{
 		otherwise("automations run unless another config switches them off"),
 }
 
-// opencode2Rows is the reviewed opencode2 policy, checked against v2.2.5 plus
-// the reviewed v2.7.0 permission actions and automations row: the first row
-// that matches a path decides it, and a path no row matches is unreviewed.
+// opencode2Rows is the reviewed opencode2 policy, checked against the reviewed
+// v2.7.0 release: the first row that matches a path decides it, and a path no
+// row matches is unreviewed.
 var opencode2Rows = func() []policyRow {
 	provider := named(providerKey())
 	options := []segment{provider, anyKey, named(keyOptions)}
@@ -167,7 +301,7 @@ var opencode2Rows = func() []policyRow {
 			pathRow(v2PermissionListDecision),
 			named(keyPermissions),
 		).comparingBelow(CompareOrderedGroup).
-			having(harmless).asOnePart(),
+			havingEffect(opencode2PermissionEffect).asOnePart(),
 		rowAndBelow(
 			wordRow(opencode2Actions...),
 			named(keyPermissions),
@@ -177,7 +311,7 @@ var opencode2Rows = func() []policyRow {
 			wordRow(opencode2Effects...),
 			named(keyPermissions),
 			named(keyEffect),
-		).havingWordValues(opencode2RuleEffects, undecided),
+		).having(harmless),
 		rowAndBelow(valueRow(permissionResourceValue), named(keyPermissions), named(keyResource)).having(harmless),
 		rowAndBelow(outsideDomain, named(keyPermissions)),
 		row(objectRow, named(keyPermission)).comparingBelow(CompareOrderedGroup).having(harmless).asOnePart(),
@@ -185,13 +319,21 @@ var opencode2Rows = func() []policyRow {
 			valueRow(v1PermissionRuleDecision),
 			named(keyPermission),
 			vocabulary(opencode2V1Key),
-		).havingWordValues(opencode2RuleEffects, harmless),
+		).havingEffect(func(
+			keyPath []string, node *configdecode.TransferValue, _ *configdecode.TransferDocument,
+		) settingEffect {
+			return opencode2RuleValueEffect(keyPath[1], node, harmless)
+		}),
 		row(
 			pathRow(v1PermissionResourceDecision),
 			named(keyPermission),
 			anyKey,
 			anyKey,
-		).havingWordValues(opencode2RuleEffects, undecided),
+		).havingEffect(func(
+			keyPath []string, node *configdecode.TransferValue, _ *configdecode.TransferDocument,
+		) settingEffect {
+			return opencode2RuleValueEffect(keyPath[1], node, undecided)
+		}),
 		row(pathRow(unknownV1PermissionDecision), named(keyPermission), anyKey).
 			having(unknownWordEffect()),
 		rowAndBelow(outsideDomain, named(keyPermission)),
@@ -220,7 +362,8 @@ var opencode2Rows = func() []policyRow {
 			boolRow,
 			named(keyAutomations),
 		).comparingBelow(CompareExact).havingByValue(opencode2AutomationEffects, undecided),
-		// opencode2 reads share and lsp and does nothing with them (v2.2.5).
+		// opencode2 reads share and lsp and does nothing with them (read on
+		// v2.2.5, unchanged in the reviewed v2.7.0).
 		rowAndBelow(
 			boolRow,
 			named(keyLSP),
@@ -326,9 +469,10 @@ var opencode2Rows = func() []policyRow {
 
 // opencode2NativeProviderRows review the native providers.<id> form, whose
 // settings table takes the place of options and package that of npm. Checked
-// against the schema of v2.2.5. Header and body tables have no row, so the user
-// tier decides them. These rows serve the seed: the write-back does not review
-// the table (Decides).
+// against the schema read at v2.2.5 and the reviewed v2.7.0, which adds
+// `identity`. Header and body tables have no row, so the user tier decides
+// them. These rows serve the seed: the write-back does not review the table
+// (Decides).
 func opencode2NativeProviderRows() []policyRow {
 	provider := []segment{named(keyProviders), anyKey}
 	under := func(prefix []segment, rest ...segment) []segment { return append(slices.Clone(prefix), rest...) }

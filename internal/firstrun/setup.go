@@ -143,6 +143,12 @@ func (f Facts) checkSetupSeed(paths configpaths.ConfigPaths, hostHome string) er
 	}
 	var candidates []*configdecode.TransferDocument
 	for _, path := range f.HostFiles {
+		if f.Agent == claudeCodeName && isClaudeStatePath(hostRelativePath(hostHome, path)) {
+			if document := setupClaudeMCPDocument(path, paths.WorkspaceRoot()); document != nil {
+				candidates = append(candidates, document)
+			}
+			continue
+		}
 		if policy.FileSupported(hostRelativePath(hostHome, path)) {
 			// The seed reports invalid source files through its transfer diagnostics.
 			if document, err := readSetupSnippet(path); err == nil {
@@ -298,6 +304,21 @@ func setupGroup(policy transfer.TransferPolicy, key string) string {
 		return strings.TrimSuffix(key, "s")
 	}
 	return key
+}
+
+// setupClaudeMCPDocument parses the projected MCP document without reading the
+// rest of the host state file.
+func setupClaudeMCPDocument(hostPath, projectRoot string) *configdecode.TransferDocument {
+	content, _ := claudeMCPProjectionForMember(hostPath, projectRoot)
+	return parseClaudeMCPDocument(content)
+}
+
+func parseClaudeMCPDocument(content []byte) *configdecode.TransferDocument {
+	document, err := configdecode.ParseTransfer(configdecode.FormatJSON, content, readback.MaxHashedBytes)
+	if err != nil || document.Root.Kind != configdecode.TransferObject {
+		return nil
+	}
+	return document
 }
 
 func readSetupSnippet(path string) (*configdecode.TransferDocument, error) {
