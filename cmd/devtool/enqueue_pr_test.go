@@ -77,6 +77,8 @@ func TestRunEnqueuePrHelp(t *testing.T) {
 				"ENQUEUE_PR_API_VERSION",
 				"Exit status:",
 				"0 when every PR is merged",
+				"a native-stack member's head moved after its watch",
+				"the native stack's trunk base moved",
 				"2 on a usage error",
 			} {
 				if !strings.Contains(stdout.String(), want) {

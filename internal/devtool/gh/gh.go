@@ -6,6 +6,8 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net/url"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -265,6 +267,17 @@ func RepoNameWithOwner(ctx context.Context, runner Runner) (string, error) {
 	return repo.NameWithOwner, nil
 }
 
+// PullRequestBase returns the base branch GitHub reports for pr.
+func PullRequestBase(ctx context.Context, runner Runner, pr int) (string, error) {
+	var view struct {
+		BaseRefName string `json:"baseRefName"`
+	}
+	if err := RunJSON(ctx, runner, &view, "pr", "view", strconv.Itoa(pr), "--json", "baseRefName"); err != nil {
+		return "", err
+	}
+	return view.BaseRefName, nil
+}
+
 // PullRequestHead returns the head commit GitHub reports for pr.
 func PullRequestHead(ctx context.Context, runner Runner, pr int) (string, error) {
 	var view struct {
@@ -274,6 +287,147 @@ func PullRequestHead(ctx context.Context, runner Runner, pr int) (string, error)
 		return "", err
 	}
 	return view.HeadRefOid, nil
+}
+
+// PullRequestRef is the PR state, head commit, and base branch GitHub reports.
+type PullRequestRef struct {
+	State   string
+	HeadSHA string
+	BaseRef string
+}
+
+// PullRequestHeadAndBase returns the state, head commit, and base branch GitHub
+// reports for pr. A GitHub native stack member's base is the stack's trunk base
+// rather than its parent branch.
+func PullRequestHeadAndBase(ctx context.Context, runner Runner, pr int) (PullRequestRef, error) {
+	var view struct {
+		HeadRefOid  string `json:"headRefOid"`
+		BaseRefName string `json:"baseRefName"`
+		State       string `json:"state"`
+	}
+	if err := RunJSON(
+		ctx,
+		runner,
+		&view,
+		"pr",
+		"view",
+		strconv.Itoa(pr),
+		"--json",
+		"headRefOid,baseRefName,state",
+	); err != nil {
+		return PullRequestRef{}, err
+	}
+	baseRef, err := resolveStackTrunkBase(ctx, runner, pr, view.BaseRefName)
+	if err != nil {
+		return PullRequestRef{}, err
+	}
+	return PullRequestRef{State: view.State, HeadSHA: view.HeadRefOid, BaseRef: baseRef}, nil
+}
+
+// resolveStackTrunkBase returns pr's GitHub native stack trunk base, or
+// fallback when pr is not part of a stack.
+func resolveStackTrunkBase(ctx context.Context, runner Runner, pr int, fallback string) (string, error) {
+	var pull struct {
+		Stack *struct {
+			Number *int `json:"number"`
+		} `json:"stack"`
+	}
+	if err := RunJSON(
+		ctx,
+		runner,
+		&pull,
+		apiCommand,
+		fmt.Sprintf("repos/{owner}/{repo}/pulls/%d", pr),
+	); err != nil {
+		return "", err
+	}
+	if pull.Stack == nil || pull.Stack.Number == nil {
+		return fallback, nil
+	}
+	var stack struct {
+		Base *struct {
+			Ref *string `json:"ref"`
+		} `json:"base"`
+	}
+	if err := RunJSON(
+		ctx,
+		runner,
+		&stack,
+		apiCommand,
+		fmt.Sprintf("repos/{owner}/{repo}/stacks/%d", *pull.Stack.Number),
+	); err != nil {
+		return "", err
+	}
+	if stack.Base == nil || stack.Base.Ref == nil || *stack.Base.Ref == "" {
+		return "", errors.New("stack base branch is empty")
+	}
+	return *stack.Base.Ref, nil
+}
+
+// RequiredStatusCheck is one required status check context and, when pinned,
+// the GitHub App integration that must produce it.
+type RequiredStatusCheck struct {
+	Context       string
+	IntegrationID int64
+}
+
+// BranchRequiredStatusChecks returns the required status checks from the
+// effective rulesets of branch, preserving each check's pinned App integration.
+func BranchRequiredStatusChecks(
+	ctx context.Context,
+	runner Runner,
+	branch string,
+) ([]RequiredStatusCheck, error) {
+	path := fmt.Sprintf("repos/{owner}/{repo}/rules/branches/%s", url.PathEscape(branch))
+	rules, err := APIPaginatedSlurp[struct {
+		Type       string `json:"type"`
+		Parameters struct {
+			RequiredStatusChecks []struct {
+				Context       string `json:"context"`
+				IntegrationID *int64 `json:"integration_id"`
+			} `json:"required_status_checks"`
+		} `json:"parameters"`
+	}](ctx, runner, path)
+	if err != nil {
+		return nil, err
+	}
+	seen := make(map[RequiredStatusCheck]struct{})
+	checks := make([]RequiredStatusCheck, 0)
+	for _, rule := range rules {
+		if rule.Type != "required_status_checks" {
+			continue
+		}
+		for _, check := range rule.Parameters.RequiredStatusChecks {
+			if check.Context == "" {
+				return nil, errors.New("required status check context is empty")
+			}
+			required := RequiredStatusCheck{Context: check.Context, IntegrationID: 0}
+			if check.IntegrationID != nil {
+				required.IntegrationID = *check.IntegrationID
+			}
+			if _, ok := seen[required]; ok {
+				continue
+			}
+			seen[required] = struct{}{}
+			checks = append(checks, required)
+		}
+	}
+	slices.SortFunc(checks, compareRequiredStatusChecks)
+	return checks, nil
+}
+
+func compareRequiredStatusChecks(a, b RequiredStatusCheck) int {
+	if comparison := strings.Compare(a.Context, b.Context); comparison != 0 {
+		return comparison
+	}
+	switch {
+	case a.IntegrationID < b.IntegrationID:
+		return -1
+	case a.IntegrationID > b.IntegrationID:
+		return 1
+	default:
+		return 0
+	}
 }
 
 // IssueComments reads every issue comment on pr.
