@@ -458,6 +458,7 @@ func TestChangedTargets(t *testing.T) {
 			"package basefetch // x",
 			[]string{
 				"compile-changed",
+				"coverage-patch-test",
 				"docs-linkcheck",
 				"fetch-base-test",
 				"lint-changed",

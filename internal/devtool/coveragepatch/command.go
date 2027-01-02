@@ -236,7 +236,7 @@ func resolveInvocationPath(invocationDir, path string) string {
 	if filepath.IsAbs(path) {
 		return path
 	}
-	return filepath.Join(invocationDir, path)
+	return invocationDir + string(filepath.Separator) + path
 }
 
 func resolveBase(

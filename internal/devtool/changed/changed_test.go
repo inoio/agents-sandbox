@@ -425,10 +425,11 @@ func TestMapTargets(t *testing.T) {
 			},
 		},
 		{
-			name:  "basefetch package selects fetch-base-test",
+			name:  "basefetch package selects fetch-base-test and coverage-patch-test",
 			files: []string{"internal/devtool/basefetch/basefetch.go"},
 			want: []string{
 				"compile-changed",
+				"coverage-patch-test",
 				"docs-linkcheck",
 				"fetch-base-test",
 				"lint-changed",

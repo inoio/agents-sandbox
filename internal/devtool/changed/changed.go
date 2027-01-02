@@ -287,7 +287,7 @@ func addNamedTargets(path string, add func(...string)) bool {
 		path == "cmd/devtool/coverage_patch_test.go":
 		return addAndReport(add, coveragePatchTest)
 	case shellMatch("internal/devtool/basefetch/*", path):
-		return addAndReport(add, fetchBaseTest)
+		return addAndReport(add, fetchBaseTest, coveragePatchTest)
 	case shellMatch("cmd/devtool/*.go", path), shellMatch("internal/devtool/*.go", path):
 		add("devtool-harness-test", coveragePatchTest)
 		return true
