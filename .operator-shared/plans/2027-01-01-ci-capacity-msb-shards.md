@@ -6,7 +6,7 @@ read_if: 'Implementing msb journeys shards (group-a..d), four-shard matrices, me
 # CI capacity: msb shards and queue placement
 
 Subspec 4 of the CI runner-capacity split. Siblings:
-PR gating and cache (retired into the CI specs), [merge queue](2027-01-01-ci-capacity-merge-queue.md).
+PR gating and cache, merge queue, and timeout (retired into the [CI pipeline spec](../specs/ci/ci-pipeline.md)).
 
 ## Constraint and facts
 
@@ -45,7 +45,7 @@ recorded cell work (rebalance against fresh recordings before landing):
 - **Smoke**: runs on the ready PR when `harness=true`; skipped on `merge_group` (PR run is the verdict); nightly runs
   smoke + all four journeys shards.
 - **Journeys**: run on `merge_group` when `harness=true`; label-only on the ready PR (`run-msb-journeys`, persistent
-  label semantics from the merge-queue subspec); nightly.
+  label semantics in the [CI pipeline spec](../specs/ci/ci-pipeline.md)); nightly.
 - **Merge-group classification**: `msb-pr.yml` stops skipping `merge_group`; its gate classifies the merge-group diff
   through `ci/event-base.sh` (`merge_group.base_sha` already supported) after the pinned Go setup; `harness` fail-closed
   on an undecidable base.
@@ -57,7 +57,7 @@ recorded cell work (rebalance against fresh recordings before landing):
   `protect release branches`: `msb (smoke) / msb (nested)` and `msb (journeys, group-a) / msb (nested)` through
   `msb (journeys, group-d) / msb (nested)`. Smoke runs on PR and skips on queue; journeys run on queue and skip on
   PR; non-harness changes skip both and report success.
-- Queue timeout 120m is set by the merge-queue subspec.
+- Queue timeout 120m is in the [CI pipeline spec](../specs/ci/ci-pipeline.md).
 
 ## Implementation touchpoints
 

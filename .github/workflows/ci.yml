@@ -2,21 +2,24 @@ name: ci
 
 on:
   push:
-    branches: [main, 'release/*']
+    branches: [main]
     tags: ["v*"]
   pull_request:
-    # `labeled` opts a PR into the opt-in podman integration job via the
-    # `run-integration-podman` label; the other three are the default
-    # pull_request types. Declaring `types:` replaces that default set, so all
-    # three are repeated, and `ready_for_review` re-triggers the full set when a
-    # draft is marked ready. Draft PRs run only `changes`, `changelog`, and
-    # `lint`. The docker `integration` job no longer needs a label — it runs on
-    # every code-affecting PR.
+    # `labeled` opts a PR into the persistent label-triggered jobs:
+    # `run-integration` pre-flights the docker build, `run-integration-podman`
+    # runs podman, and `run-msb-journeys` runs the msb journeys shards. The
+    # labels persist, so a later synchronize while one is present runs its job
+    # again, and a label-triggered job may run on a draft when the label is
+    # applied. The other three are the default pull_request types. Declaring
+    # `types:` replaces that default set, so all three are repeated, and
+    # `ready_for_review` re-triggers the full set when a draft is marked ready.
+    # Draft PRs otherwise run only `changes`, `changelog`, and `lint`.
     types: [opened, synchronize, reopened, ready_for_review, labeled]
   # The merge queue re-runs the required checks on the temporary
-  # `gh-readonly-queue/main/...` ref, which holds `main` plus the queued PRs.
-  # Without this trigger the required checks never report there, so every
-  # queue entry waits out the check-response timeout and is dropped.
+  # `gh-readonly-queue/<base>/...` ref, which holds the base branch plus the
+  # queued PRs. Without this trigger the required checks never report there, so
+  # every queue entry waits out the check-response timeout and is dropped. Both
+  # `main` and `release/*` merge through their rulesets' queues.
   merge_group:
   workflow_dispatch:
 
@@ -171,7 +174,7 @@ jobs:
 
   lint:
     name: lint
-    # A required check, so it runs on PR/queue/tags/release pushes/dispatch:
+    # A required check, so it runs on PR/queue/tags/dispatch:
     # `!cancelled()` (not a bare `success()`) keeps it running when the
     # `changes` dependency was skipped on a merge group. A main push is skipped
     # because the merge queue already validated that SHA. The Go-toolchain steps
@@ -445,29 +448,24 @@ jobs:
 
   integration:
     name: integration (docker build)
-    # A required check (see the `protect main` ruleset). Runs on a code-affecting
-    # non-draft PR (the `changes` gate skips a docs/brain-only one), every release tag,
-    # a push to a release branch, and manual dispatch — the read-only readers.
-    # An image-affecting code push to main is the write-capable
-    # `integration-cache-writer` below. It deliberately does not run on a merge
-    # group: GitHub reports a skipped required check as Success, so
-    # the queue satisfies the requirement without paying the build.
+    # A required check (see the `protect main` and `protect release branches`
+    # rulesets). The PR reader is label-only (`run-integration`; a skipped
+    # required check reports Success), so it runs as a preflight on the PR head
+    # after a queue failure; the merge queue runs the build for real on the
+    # landed batch. It stays the reader on every release tag (uncached) and
+    # manual dispatch. An image-affecting code push to main is the write-capable
+    # `integration-cache-writer` below.
     #
     # `packages: read` is least privilege: a reader only pulls the cache, so the
     # `docker login` credential it saves cannot push to the shared package even
     # when a test dependency is compromised. Only the writer job may write.
-    #
-    # The release-push arm carries the same `code` gate as the main push's build:
-    # a docs-only release push skips a build, while the release *tag* push (the
-    # clause above) always builds uncached, so a release is never left unbuilt.
-    needs: [changes]
     if: >-
       !cancelled() &&
-      (github.event_name == 'workflow_dispatch' ||
+      (github.event_name == 'merge_group' ||
+      github.event_name == 'workflow_dispatch' ||
       startsWith(github.ref, 'refs/tags/') ||
-      (github.event_name == 'push' && startsWith(github.ref, 'refs/heads/release/') && needs.changes.outputs.code != 'false') ||
-      (github.event_name == 'pull_request' && needs.changes.outputs.code != 'false')) &&
-      (github.event_name != 'pull_request' || github.event.pull_request.draft != true)
+      (github.event_name == 'pull_request' &&
+      contains(github.event.pull_request.labels.*.name, 'run-integration')))
     permissions:
       contents: read
       packages: read
@@ -590,8 +588,7 @@ jobs:
       (github.event_name == 'workflow_dispatch' ||
       startsWith(github.ref, 'refs/tags/') ||
       (github.event_name == 'pull_request' &&
-      contains(github.event.pull_request.labels.*.name, 'run-integration-podman'))) &&
-      (github.event_name != 'pull_request' || github.event.pull_request.draft != true)
+      contains(github.event.pull_request.labels.*.name, 'run-integration-podman')))
     runs-on: ubuntu-latest
     timeout-minutes: 60
     env:

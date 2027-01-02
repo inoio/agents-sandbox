@@ -545,13 +545,24 @@ func TestCIGuards(t *testing.T) {
 		ciGuardsExpect(t, f.root, 1, "codeql.yml: on.pull_request declares no types")
 	})
 
+	t.Run("msb-pr.yml types dropping labeled", func(t *testing.T) {
+		t.Parallel()
+		f := newCIGuardsFixture(t)
+		f.replace(
+			".github/workflows/msb-pr.yml",
+			"types: [opened, synchronize, reopened, ready_for_review, labeled]",
+			"types: [opened, synchronize, reopened, ready_for_review]",
+		)
+		ciGuardsExpect(t, f.root, 1, "msb-pr.yml: on.pull_request.types omits 'labeled'")
+	})
+
 	t.Run("msb-pr.yml types dropping a default", func(t *testing.T) {
 		t.Parallel()
 		f := newCIGuardsFixture(t)
 		f.replace(
 			".github/workflows/msb-pr.yml",
-			"types: [opened, synchronize, reopened, ready_for_review]",
-			"types: [opened, reopened, ready_for_review]",
+			"types: [opened, synchronize, reopened, ready_for_review, labeled]",
+			"types: [opened, reopened, ready_for_review, labeled]",
 		)
 		ciGuardsExpect(t, f.root, 1, "msb-pr.yml: on.pull_request.types omits the default type 'synchronize'")
 	})
@@ -664,16 +675,88 @@ func TestCIGuards(t *testing.T) {
 		ciGuardsExpect(t, f.root, 1, "outputs.code != 'false'")
 	})
 
-	t.Run("integration whole-block code gate reverted to == 'true'", func(t *testing.T) {
+	t.Run("ci integration dropping the merge_group arm", func(t *testing.T) {
+		t.Parallel()
+		f := newCIGuardsFixture(t)
+		f.replaceInJob("integration", "github.event_name == 'merge_group' ||", "", false)
+		ciGuardsExpect(t, f.root, 1, "ci.yml: 'integration' if: is missing github.event_name == 'merge_group'")
+	})
+
+	t.Run("ci integration dropping the run-integration label gate", func(t *testing.T) {
 		t.Parallel()
 		f := newCIGuardsFixture(t)
 		f.replaceInJob(
 			"integration",
-			"needs.changes.outputs.code != 'false'",
-			"needs.changes.outputs.code == 'true'",
-			true,
+			"contains(github.event.pull_request.labels.*.name, 'run-integration')",
+			"true",
+			false,
 		)
-		ciGuardsExpect(t, f.root, 1, "'integration' if: is missing needs.changes.outputs.code != 'false'")
+		ciGuardsExpect(t, f.root, 1, "ci.yml: 'integration' if: is missing the persistent run-integration label gate")
+	})
+
+	t.Run("ci integration using an event-only label gate", func(t *testing.T) {
+		t.Parallel()
+		f := newCIGuardsFixture(t)
+		f.replaceInJob(
+			"integration",
+			"contains(github.event.pull_request.labels.*.name, 'run-integration')",
+			"github.event.action == 'labeled'",
+			false,
+		)
+		ciGuardsExpect(t, f.root, 1, "ci.yml: 'integration' if: is missing the persistent run-integration label gate")
+	})
+
+	t.Run("ci integration blocking a labeled draft", func(t *testing.T) {
+		t.Parallel()
+		f := newCIGuardsFixture(t)
+		f.replaceInJob(
+			"integration",
+			"contains(github.event.pull_request.labels.*.name, 'run-integration')))",
+			"contains(github.event.pull_request.labels.*.name, 'run-integration'))) && (github.event_name != 'pull_request' || github.event.pull_request.draft != true)",
+			false,
+		)
+		ciGuardsExpect(t, f.root, 1, "ci.yml: 'integration' must let a label-triggered job run on a draft")
+	})
+
+	t.Run("ci integration still gating PR runs on the changeset", func(t *testing.T) {
+		t.Parallel()
+		f := newCIGuardsFixture(t)
+		f.replaceInJob(
+			"integration",
+			"contains(github.event.pull_request.labels.*.name, 'run-integration')))",
+			"contains(github.event.pull_request.labels.*.name, 'run-integration') && needs.changes.outputs.code != 'false'))",
+			false,
+		)
+		ciGuardsExpect(t, f.root, 1, "ci.yml: 'integration' if: still gates PR runs on the changeset")
+	})
+
+	t.Run("ci integration podman dropping the label gate", func(t *testing.T) {
+		t.Parallel()
+		f := newCIGuardsFixture(t)
+		f.replaceInJob(
+			"integration-podman",
+			"contains(github.event.pull_request.labels.*.name, 'run-integration-podman')",
+			"true",
+			false,
+		)
+		ciGuardsExpect(
+			t,
+			f.root,
+			1,
+			"ci.yml: 'integration-podman' if: is missing the persistent run-integration-podman label gate",
+		)
+	})
+
+	t.Run("ci integration podman blocking a labeled draft", func(t *testing.T) {
+		t.Parallel()
+		f := newCIGuardsFixture(t)
+		f.replaceInJob(
+			"integration-podman",
+			"contains(github.event.pull_request.labels.*.name, 'run-integration-podman')))",
+			"contains(github.event.pull_request.labels.*.name, 'run-integration-podman'))) && (github.event_name != 'pull_request' || github.event.pull_request.draft != true)",
+			false,
+		)
+		ciGuardsExpect(t, f.root, 1, "ci.yml: 'integration-podman' must let a label-triggered job run on a draft")
 	})
 
 	t.Run("a gated job dropping needs: changes", func(t *testing.T) {
@@ -848,10 +931,15 @@ func TestCIGuards(t *testing.T) {
 		f := newCIGuardsFixture(t)
 		f.replace(
 			".github/workflows/msb-pr.yml",
-			" && (github.event_name != 'pull_request' || github.event.pull_request.draft != true)",
-			" && !(github.event_name != 'pull_request' || github.event.pull_request.draft != true)",
+			" && (github.event_name != 'pull_request' || github.event.pull_request.draft != true || contains(github.event.pull_request.labels.*.name, 'run-msb-journeys'))",
+			" && !(github.event_name != 'pull_request' || github.event.pull_request.draft != true || contains(github.event.pull_request.labels.*.name, 'run-msb-journeys'))",
 		)
-		ciGuardsExpect(t, f.root, 1, "msb-pr.yml: 'harness' if: is missing the draft gate")
+		ciGuardsExpect(
+			t,
+			f.root,
+			1,
+			"msb-pr.yml: 'harness' if: is missing the draft gate with the run-msb-journeys exception",
+		)
 	})
 
 	t.Run("lint accidentally skipping drafts", func(t *testing.T) {
@@ -888,7 +976,23 @@ func TestCIGuards(t *testing.T) {
 		ciGuardsExpect(t, f.root, 1, "codeql.yml: 'analyze' if: is missing the draft gate")
 	})
 
-	t.Run("msb harness running on a draft", func(t *testing.T) {
+	t.Run("msb harness dropping the labeled-draft exception", func(t *testing.T) {
+		t.Parallel()
+		f := newCIGuardsFixture(t)
+		f.replace(
+			".github/workflows/msb-pr.yml",
+			" || contains(github.event.pull_request.labels.*.name, 'run-msb-journeys')",
+			"",
+		)
+		ciGuardsExpect(
+			t,
+			f.root,
+			1,
+			"msb-pr.yml: 'harness' if: is missing the draft gate with the run-msb-journeys exception",
+		)
+	})
+
+	t.Run("msb smoke running on a draft", func(t *testing.T) {
 		t.Parallel()
 		f := newCIGuardsFixture(t)
 		f.replace(
@@ -896,7 +1000,7 @@ func TestCIGuards(t *testing.T) {
 			" && (github.event_name != 'pull_request' || github.event.pull_request.draft != true)",
 			"",
 		)
-		ciGuardsExpect(t, f.root, 1, "msb-pr.yml: 'harness' if: is missing the draft gate")
+		ciGuardsExpect(t, f.root, 1, "msb-pr.yml: 'smoke' if: is missing the draft gate")
 	})
 
 	t.Run("body-step gate dropping merge_group", func(t *testing.T) {
@@ -1235,11 +1339,34 @@ func TestCIGuards(t *testing.T) {
 		ciGuardsExpect(t, f.root, 1, "does not run shape-only")
 	})
 
-	t.Run("on.push.branches dropping release/*", func(t *testing.T) {
+	t.Run("on.push.branches reintroducing release/*", func(t *testing.T) {
 		t.Parallel()
 		f := newCIGuardsFixture(t)
-		f.replaceAll(".github/workflows/ci.yml", ", 'release/*'", "")
-		ciGuardsExpect(t, f.root, 1, "release/*")
+		f.replace(".github/workflows/ci.yml", "branches: [main]", "branches: [main, 'release/*']")
+		ciGuardsExpect(t, f.root, 1, "ci.yml: on.push.branches still includes 'release/*'")
+	})
+
+	t.Run("integration reintroducing a release-push clause", func(t *testing.T) {
+		t.Parallel()
+		f := newCIGuardsFixture(t)
+		f.replaceInJob(
+			"integration",
+			"github.event_name == 'merge_group' ||",
+			"github.event_name == 'merge_group' ||\n      (github.event_name == 'push' && startsWith(github.ref, 'refs/heads/release/')) ||",
+			false,
+		)
+		ciGuardsExpect(t, f.root, 1, "ci.yml: 'integration' must not run on a release-branch push")
+	})
+
+	t.Run("tag-guard refusing release branches", func(t *testing.T) {
+		t.Parallel()
+		f := newCIGuardsFixture(t)
+		f.replaceAll(
+			".github/workflows/ci.yml",
+			"refs/remotes/origin/release/",
+			"refs/remotes/origin/other/",
+		)
+		ciGuardsExpect(t, f.root, 1, "ci.yml: 'tag-guard' must accept release/* branches")
 	})
 
 	t.Run("deleting the tag-guard job", func(t *testing.T) {
@@ -1361,11 +1488,16 @@ func TestCIGuards(t *testing.T) {
 		ciGuardsExpect(t, f.root, 1, "'integration-cache-writer' if: is missing needs.changes.outputs.image == 'true'")
 	})
 
-	t.Run("release-push clause dropping the code gate", func(t *testing.T) {
+	t.Run("integration dropping the label-only PR gate", func(t *testing.T) {
 		t.Parallel()
 		f := newCIGuardsFixture(t)
-		f.replaceInJob("integration", " && needs.changes.outputs.code != 'false'", "", false)
-		ciGuardsExpect(t, f.root, 1, "release-push clause is missing")
+		f.replaceInJob(
+			"integration",
+			"(github.event_name == 'pull_request' &&\n      contains(github.event.pull_request.labels.*.name, 'run-integration')))",
+			"github.event_name == 'pull_request')",
+			false,
+		)
+		ciGuardsExpect(t, f.root, 1, "ci.yml: 'integration' if: is missing the persistent run-integration label gate")
 	})
 
 	t.Run("ci integration excluding forks from cache-from", func(t *testing.T) {
@@ -1595,7 +1727,7 @@ func TestCIGuards(t *testing.T) {
 		f := newCIGuardsFixture(t)
 		f.replace(
 			".github/workflows/msb-pr.yml",
-			"on:\n  pull_request:\n    types: [opened, synchronize, reopened, ready_for_review]\n  merge_group:\n",
+			"on:\n  pull_request:\n    types: [opened, synchronize, reopened, ready_for_review, labeled]\n  merge_group:\n",
 			"on:\n  workflow_call:\n    inputs:\n      pull_request:\n        type: boolean\n  merge_group:\n",
 		)
 		ciGuardsExpect(t, f.root, 1, "msb-pr.yml: has no pull_request trigger")
@@ -1606,8 +1738,8 @@ func TestCIGuards(t *testing.T) {
 		f := newCIGuardsFixture(t)
 		f.replace(
 			".github/workflows/msb-pr.yml",
-			"on:\n  pull_request:\n    types: [opened, synchronize, reopened, ready_for_review]\n  merge_group:\n",
-			"on:\n  pull_request:\n    types: [opened, synchronize, reopened, ready_for_review]\n    inputs:\n      merge_group:\n        type: boolean\n",
+			"on:\n  pull_request:\n    types: [opened, synchronize, reopened, ready_for_review, labeled]\n  merge_group:\n",
+			"on:\n  pull_request:\n    types: [opened, synchronize, reopened, ready_for_review, labeled]\n    inputs:\n      merge_group:\n        type: boolean\n",
 		)
 		ciGuardsExpect(t, f.root, 1, "msb-pr.yml: does not declare merge_group")
 	})
@@ -1644,7 +1776,7 @@ func TestCIGuards(t *testing.T) {
 		ciGuardsExpect(t, f.root, 1, "msb-pr.yml: the harness gate does not call ci/event-base.sh")
 	})
 
-	t.Run("msb PR workflow ungating the suite", func(t *testing.T) {
+	t.Run("msb PR workflow ungating the smoke suite", func(t *testing.T) {
 		t.Parallel()
 		f := newCIGuardsFixture(t)
 		f.replace(
@@ -1652,7 +1784,40 @@ func TestCIGuards(t *testing.T) {
 			"needs.harness.outputs.required == 'true'",
 			"true",
 		)
-		ciGuardsExpect(t, f.root, 1, "msb-pr.yml: the msb job is not gated on needs.harness.outputs.required")
+		ciGuardsExpect(t, f.root, 1, "msb-pr.yml: the smoke job is not gated on needs.harness.outputs.required")
+	})
+
+	t.Run("msb PR workflows dropping the journeys label gate", func(t *testing.T) {
+		t.Parallel()
+		f := newCIGuardsFixture(t)
+		f.replace(
+			".github/workflows/msb-pr.yml",
+			"contains(github.event.pull_request.labels.*.name, 'run-msb-journeys') && needs.harness.outputs.required == 'true'",
+			"needs.harness.outputs.required == 'true'",
+		)
+		ciGuardsExpect(t, f.root, 1, "msb-pr.yml: 'journeys' if: is missing the persistent run-msb-journeys label gate")
+	})
+
+	t.Run("msb PR journeys using an event-only label gate", func(t *testing.T) {
+		t.Parallel()
+		f := newCIGuardsFixture(t)
+		f.replace(
+			".github/workflows/msb-pr.yml",
+			"contains(github.event.pull_request.labels.*.name, 'run-msb-journeys') && needs.harness.outputs.required == 'true'",
+			"github.event.action == 'labeled' && needs.harness.outputs.required == 'true'",
+		)
+		ciGuardsExpect(t, f.root, 1, "msb-pr.yml: 'journeys' if: is missing the persistent run-msb-journeys label gate")
+	})
+
+	t.Run("msb PR journeys blocking a labeled draft", func(t *testing.T) {
+		t.Parallel()
+		f := newCIGuardsFixture(t)
+		f.replace(
+			".github/workflows/msb-pr.yml",
+			"if: ${{ github.event_name != 'merge_group' && contains(github.event.pull_request.labels.*.name, 'run-msb-journeys') && needs.harness.outputs.required == 'true' }}",
+			"if: ${{ github.event_name != 'merge_group' && contains(github.event.pull_request.labels.*.name, 'run-msb-journeys') && needs.harness.outputs.required == 'true' && (github.event_name != 'pull_request' || github.event.pull_request.draft != true) }}",
+		)
+		ciGuardsExpect(t, f.root, 1, "msb-pr.yml: 'journeys' must let a label-triggered job run on a draft")
 	})
 
 	t.Run("msb-pr restricting cache-ref to same-repo", func(t *testing.T) {
@@ -1666,15 +1831,26 @@ func TestCIGuards(t *testing.T) {
 		ciGuardsExpect(t, f.root, 1, "msb-pr.yml: cache-ref")
 	})
 
-	t.Run("msb PR workflow running the suite on a merge group", func(t *testing.T) {
+	t.Run("msb PR workflow running the smoke suite on a merge group", func(t *testing.T) {
 		t.Parallel()
 		f := newCIGuardsFixture(t)
 		f.replace(
 			".github/workflows/msb-pr.yml",
-			"if: ${{ github.event_name != 'merge_group' && needs.harness.outputs.required == 'true' }}",
-			"if: ${{ needs.harness.outputs.required == 'true' }}",
+			"if: ${{ github.event_name != 'merge_group' && needs.harness.outputs.required == 'true' && (github.event_name != 'pull_request' || github.event.pull_request.draft != true) }}",
+			"if: ${{ needs.harness.outputs.required == 'true' && (github.event_name != 'pull_request' || github.event.pull_request.draft != true) }}",
 		)
-		ciGuardsExpect(t, f.root, 1, "msb-pr.yml: the msb job does not skip a merge_group")
+		ciGuardsExpect(t, f.root, 1, "msb-pr.yml: the smoke job does not skip a merge_group")
+	})
+
+	t.Run("msb PR workflow running journeys on a merge group", func(t *testing.T) {
+		t.Parallel()
+		f := newCIGuardsFixture(t)
+		f.replace(
+			".github/workflows/msb-pr.yml",
+			"if: ${{ github.event_name != 'merge_group' && contains(github.event.pull_request.labels.*.name, 'run-msb-journeys') && needs.harness.outputs.required == 'true' }}",
+			"if: ${{ contains(github.event.pull_request.labels.*.name, 'run-msb-journeys') && needs.harness.outputs.required == 'true' }}",
+		)
+		ciGuardsExpect(t, f.root, 1, "msb-pr.yml: the journeys job does not skip a merge_group")
 	})
 
 	t.Run("msb-suite logging in on a fork", func(t *testing.T) {
@@ -1756,53 +1932,49 @@ func TestCIGuards(t *testing.T) {
 		t.Parallel()
 		f := newCIGuardsFixture(t)
 		f.replace(".github/workflows/msb-pr.yml", "      fail-fast: false\n", "      fail-fast: true\n")
-		ciGuardsExpect(t, f.root, 1, "msb-pr.yml: the suite matrix is missing fail-fast: false")
+		ciGuardsExpect(t, f.root, 1, "msb-pr.yml: the journeys matrix is missing fail-fast: false")
 	})
 
 	t.Run("msb PR workflow matrix dropping a journeys shard", func(t *testing.T) {
 		t.Parallel()
 		f := newCIGuardsFixture(t)
 		f.replace(".github/workflows/msb-pr.yml", "shard: group-b", "shard: group-c")
-		ciGuardsExpect(t, f.root, 1, "msb-pr.yml: the suite matrix is missing the group-b journeys shard")
+		ciGuardsExpect(t, f.root, 1, "msb-pr.yml: the journeys matrix is missing the group-b shard")
 	})
 
-	t.Run("msb PR workflow matrix dropping the smoke entry", func(t *testing.T) {
+	t.Run("msb PR workflow smoke job running journeys", func(t *testing.T) {
 		t.Parallel()
 		f := newCIGuardsFixture(t)
-		f.replace(
-			".github/workflows/msb-pr.yml",
-			"          - suite: smoke\n            shard: \"\"\n",
-			"",
-		)
-		ciGuardsExpect(t, f.root, 1, "msb-pr.yml: the suite matrix is missing the smoke entry")
+		f.replace(".github/workflows/msb-pr.yml", "      suite: smoke\n", "      suite: journeys\n")
+		ciGuardsExpect(t, f.root, 1, "msb-pr.yml: the smoke job must pass suite: smoke")
 	})
 
-	t.Run("msb PR workflow smoke entry carrying a shard", func(t *testing.T) {
+	t.Run("msb PR workflow smoke job carrying a shard", func(t *testing.T) {
 		t.Parallel()
 		f := newCIGuardsFixture(t)
-		f.replace(".github/workflows/msb-pr.yml", "shard: \"\"", "shard: group-a")
-		ciGuardsExpect(t, f.root, 1, "msb-pr.yml: the smoke entry must carry an empty shard")
+		f.replace(".github/workflows/msb-pr.yml", "      shard: \"\"\n", "      shard: group-a\n")
+		ciGuardsExpect(t, f.root, 1, "msb-pr.yml: the smoke job must carry an empty shard")
 	})
 
-	t.Run("msb PR workflow dropping the matrix suite forwarding", func(t *testing.T) {
+	t.Run("msb PR workflow journeys job running smoke", func(t *testing.T) {
 		t.Parallel()
 		f := newCIGuardsFixture(t)
-		f.replace(".github/workflows/msb-pr.yml", "suite: ${{ matrix.suite }}", "suite: both")
-		ciGuardsExpect(t, f.root, 1, "msb-pr.yml: does not forward the matrix suite")
+		f.replaceNth(".github/workflows/msb-pr.yml", "      suite: journeys\n", "      suite: smoke\n", 1)
+		ciGuardsExpect(t, f.root, 1, "msb-pr.yml: the journeys job must pass suite: journeys")
 	})
 
 	t.Run("msb PR workflow dropping the matrix shard forwarding", func(t *testing.T) {
 		t.Parallel()
 		f := newCIGuardsFixture(t)
 		f.replace(".github/workflows/msb-pr.yml", "shard: ${{ matrix.shard }}", "shard: ''")
-		ciGuardsExpect(t, f.root, 1, "msb-pr.yml: does not forward the matrix shard")
+		ciGuardsExpect(t, f.root, 1, "msb-pr.yml: the journeys job does not forward the matrix shard")
 	})
 
 	t.Run("msb PR workflow dropping the shared suite call", func(t *testing.T) {
 		t.Parallel()
 		f := newCIGuardsFixture(t)
 		f.replace(".github/workflows/msb-pr.yml", "    uses: ./.github/workflows/msb-suite.yml\n", "")
-		ciGuardsExpect(t, f.root, 1, "msb-pr.yml: does not call the shared msb-suite.yml")
+		ciGuardsExpect(t, f.root, 1, "msb-pr.yml: 'smoke' does not call the shared msb-suite.yml")
 	})
 
 	t.Run("msb shared suite no longer reusable", func(t *testing.T) {
@@ -2397,7 +2569,7 @@ jobs:
 // merge_group so the required check reports (and stays skipped) on the queue.
 const ciGuardsMSBPRContent = `on:
   pull_request:
-    types: [opened, synchronize, reopened, ready_for_review]
+    types: [opened, synchronize, reopened, ready_for_review, labeled]
   merge_group:
 
 permissions:
@@ -2406,7 +2578,7 @@ permissions:
 jobs:
   harness:
     name: harness
-    if: ${{ github.event_name != 'merge_group' && (github.event_name != 'pull_request' || github.event.pull_request.draft != true) }}
+    if: ${{ github.event_name != 'merge_group' && (github.event_name != 'pull_request' || github.event.pull_request.draft != true || contains(github.event.pull_request.labels.*.name, 'run-msb-journeys')) }}
     runs-on: ubuntu-latest
     timeout-minutes: 5
     outputs:
@@ -2423,16 +2595,28 @@ jobs:
             ./scripts/devtool.sh classify-changes /tmp/changed.txt
           fi
 
-  msb:
-    name: msb
+  smoke:
+    name: msb (smoke)
     needs: [harness]
-    if: ${{ github.event_name != 'merge_group' && needs.harness.outputs.required == 'true' }}
+    if: ${{ github.event_name != 'merge_group' && needs.harness.outputs.required == 'true' && (github.event_name != 'pull_request' || github.event.pull_request.draft != true) }}
+    permissions:
+      contents: read
+      packages: read
+    uses: ./.github/workflows/msb-suite.yml
+    with:
+      suite: smoke
+      shard: ""
+      cache-ref: ghcr.io/inoio/agents-sandbox:msb-buildcache
+      cache-write: false
+
+  journeys:
+    name: msb (journeys, ${{ matrix.shard }})
+    needs: [harness]
+    if: ${{ github.event_name != 'merge_group' && contains(github.event.pull_request.labels.*.name, 'run-msb-journeys') && needs.harness.outputs.required == 'true' }}
     strategy:
       fail-fast: false
       matrix:
         include:
-          - suite: smoke
-            shard: ""
           - suite: journeys
             shard: group-a
           - suite: journeys
@@ -2442,7 +2626,7 @@ jobs:
       packages: read
     uses: ./.github/workflows/msb-suite.yml
     with:
-      suite: ${{ matrix.suite }}
+      suite: journeys
       shard: ${{ matrix.shard }}
       cache-ref: ghcr.io/inoio/agents-sandbox:msb-buildcache
       cache-write: false
@@ -2483,7 +2667,7 @@ jobs:
 // the one-line mutations land where intended.
 const ciGuardsCIContent = `on:
   push:
-    branches: [main, 'release/*']
+    branches: [main]
   pull_request:
     types: [opened, synchronize, reopened, ready_for_review, labeled]
   merge_group:
@@ -2636,14 +2820,13 @@ jobs:
 
   integration:
     name: integration (docker build)
-    needs: [changes]
     if: >-
       !cancelled() &&
-      (github.event_name == 'workflow_dispatch' ||
+      (github.event_name == 'merge_group' ||
+      github.event_name == 'workflow_dispatch' ||
       startsWith(github.ref, 'refs/tags/') ||
-      (github.event_name == 'push' && startsWith(github.ref, 'refs/heads/release/') && needs.changes.outputs.code != 'false') ||
-      (github.event_name == 'pull_request' && needs.changes.outputs.code != 'false')) &&
-      (github.event_name != 'pull_request' || github.event.pull_request.draft != true)
+      (github.event_name == 'pull_request' &&
+      contains(github.event.pull_request.labels.*.name, 'run-integration')))
     runs-on: ubuntu-latest
     timeout-minutes: 30
     env:
@@ -2678,8 +2861,7 @@ jobs:
       (github.event_name == 'workflow_dispatch' ||
       startsWith(github.ref, 'refs/tags/') ||
       (github.event_name == 'pull_request' &&
-      contains(github.event.pull_request.labels.*.name, 'run-integration-podman'))) &&
-      (github.event_name != 'pull_request' || github.event.pull_request.draft != true)
+      contains(github.event.pull_request.labels.*.name, 'run-integration-podman')))
     runs-on: ubuntu-latest
     timeout-minutes: 60
     steps:
@@ -2720,7 +2902,10 @@ jobs:
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@v7
-      - run: make tag-guard
+      - run: |
+          git fetch --no-tags origin main
+          git fetch --no-tags origin '+refs/heads/release/*:refs/remotes/origin/release/*'
+          git for-each-ref --format='%(refname)' 'refs/remotes/origin/release/'
 
   release:
     name: release
