@@ -872,10 +872,9 @@ approval_policy = "never"
 }
 
 // TestManagedConfigSelectionSaveAllKeepsAskedCodexSwitchesOutByDefault pins
-// that Save all leaves the codex model_provider, active-profile, and
-// profiles-table asks out, that each is its own asked line with the old and new
-// target, and that a model changed in the same session stays in the joined
-// part with the switch.
+// that Save all leaves the codex model_provider and active-profile asks out,
+// that each is its own asked line with the old and new target, and that a
+// model changed in the same session stays in the joined part with the switch.
 func TestManagedConfigSelectionSaveAllKeepsAskedCodexSwitchesOutByDefault(t *testing.T) {
 	for name, test := range map[string]struct {
 		description string
@@ -924,26 +923,6 @@ model = "gpt-5"
 			saved: func(t *testing.T, saved map[string]any) {
 				require.Equal(t, "high", saved["model_reasoning_effort"], "a preselected change saves")
 				require.Equal(t, "work", saved["profile"], "the asked change is left out")
-			},
-		},
-		"profiles table": {
-			description: "the profiles table: work: model",
-			baseline: `model = "gpt-5"
-profile = "work"
-model_reasoning_effort = "low"
-[profiles.work]
-model = "gpt-5"
-`,
-			candidate: `model = "gpt-5"
-profile = "work"
-model_reasoning_effort = "high"
-[profiles.work]
-model = "gpt-5.6"
-`,
-			saved: func(t *testing.T, saved map[string]any) {
-				require.Equal(t, "high", saved["model_reasoning_effort"], "a preselected change saves")
-				profiles := saved["profiles"].(map[string]any)["work"].(map[string]any)
-				require.Equal(t, "gpt-5", profiles["model"], "the asked change is left out")
 			},
 		},
 	} {
@@ -1023,51 +1002,6 @@ base_url = "https://dove.example/v1"
 	require.NoError(t, err)
 	require.Equal(t, "gpt-5.6", saved["model"])
 	require.Equal(t, "dove", saved["model_provider"])
-}
-
-// TestManagedConfigSelectionSwitchesAnAskedCodexProfilesTableOn pins that
-// switching the profiles-table ask on writes the changed entries.
-func TestManagedConfigSelectionSwitchesAnAskedCodexProfilesTableOn(t *testing.T) {
-	const baseline = `model = "gpt-5"
-profile = "work"
-[profiles.work]
-model = "gpt-5"
-[profiles.home]
-model = "gpt-4"
-`
-	const candidate = `model = "gpt-5"
-profile = "work"
-[profiles.work]
-model = "gpt-5.6"
-[profiles.home]
-model = "gpt-4"
-`
-	save := newStrictCodexSave(t, baseline, candidate)
-	findings, err := save.analysis.Findings(save.ui)
-	require.NoError(t, err)
-	require.Len(t, findings, 1)
-
-	var prompts int
-	save.ui.SelectFn = func(prompt string, choices []termio.Choice, defaultKey string) (string, error) {
-		prompts++
-		if prompts == 1 {
-			require.Contains(t, prompt, "the profiles table: work: model")
-			return saveSelectionChange, nil
-		}
-		return defaultKey, nil
-	}
-	save.ui.InputFn = func(string, string) (string, error) { return "1", nil }
-
-	selected, accepted, err := selectManagedConfigParts(save.analysis, save.ui, true, findings[0])
-
-	require.NoError(t, err)
-	require.True(t, accepted)
-	managed := selected.Writes[len(selected.Writes)-1].ManagedConfig()
-	require.NotNil(t, managed)
-	saved, err := configdecode.Decode(configdecode.FormatTOML, managed.Content)
-	require.NoError(t, err)
-	profiles := saved["profiles"].(map[string]any)["work"].(map[string]any)
-	require.Equal(t, "gpt-5.6", profiles["model"])
 }
 
 // TestManagedConfigSelectionSwitchesAnAskedCodexProfileSwitchOn pins that

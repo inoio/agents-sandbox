@@ -1825,12 +1825,10 @@ func TestDescribeConsentsNamesEachConsent(t *testing.T) {
 	require.Equal(
 		t,
 		"switching the active profile from work to home, "+
-			"selecting home as the active profile (none was active before), "+
-			"the profiles table: work: model",
+			"selecting home as the active profile (none was active before)",
 		describeConsents([]transfer.Consent{
 			{Kind: transfer.ConsentProfileMove, Provider: "home", Integration: "work"},
 			{Kind: transfer.ConsentProfileMove, Provider: "home", Integration: ""},
-			{Kind: transfer.ConsentProfiles, Profiles: "work: model"},
 		}),
 	)
 }
@@ -1891,71 +1889,6 @@ model = "gpt-5"
 	require.True(t, setting.Asked)
 	require.Equal(t, "profile", setting.Name)
 	require.Equal(t, "switching the active profile from work to home", setting.ConsentDescription)
-	require.Contains(t, findings[0].Evidence.Summary, setting.ConsentDescription)
-	require.Empty(t, ui.WarnCalls)
-}
-
-// TestStrictCodexWriteBackAsksAboutAChangedProfilesTable pins the asked line of
-// a changed profiles table in the selection.
-func TestStrictCodexWriteBackAsksAboutAChangedProfilesTable(t *testing.T) {
-	const baseline = `model = "gpt-5"
-profile = "work"
-[profiles.work]
-model = "gpt-5"
-`
-	candidate := strings.Replace(baseline,
-		"[profiles.work]\nmodel = \"gpt-5\"", "[profiles.work]\nmodel = \"gpt-5.6\"", 1)
-	facts, ui := codexStrictFacts(t, baseline, candidate)
-	writeCodexManagedSnippet(t, facts.Paths, baseline)
-
-	findings := managedConfigFindings(t, facts)
-
-	require.Len(t, findings, 1)
-	require.True(t, findings[0].AlwaysAsk)
-	managed := findings[0].Writes[len(findings[0].Writes)-1].ManagedConfig()
-	require.NotNil(t, managed)
-	require.Len(t, managed.SelectionSettings, 1)
-	setting := managed.SelectionSettings[0]
-	require.True(t, setting.Asked)
-	require.Contains(t, setting.Name, "profiles")
-	require.Equal(t, "the profiles table: work: model", setting.ConsentDescription)
-	require.Empty(t, ui.WarnCalls)
-}
-
-// TestStrictCodexWriteBackAsksTheProfilesTableNamesTheSecurityValuesAndEffects
-// pins the asked line of a profiles table that gained reviewed security
-// settings: the ask names the value and the effect the top rows word, under
-// the sandbox the profile itself sets.
-func TestStrictCodexWriteBackAsksTheProfilesTableNamesTheSecurityValuesAndEffects(t *testing.T) {
-	const baseline = `model = "gpt-5"
-profile = "work"
-[profiles.work]
-model = "gpt-5"
-`
-	candidate := `model = "gpt-5"
-profile = "work"
-[profiles.work]
-model = "gpt-5"
-sandbox_mode = "workspace-write"
-approval_policy = "never"
-`
-	facts, ui := codexStrictFacts(t, baseline, candidate)
-	writeCodexManagedSnippet(t, facts.Paths, baseline)
-
-	findings := managedConfigFindings(t, facts)
-
-	require.Len(t, findings, 1)
-	require.True(t, findings[0].AlwaysAsk)
-	managed := findings[0].Writes[len(findings[0].Writes)-1].ManagedConfig()
-	require.NotNil(t, managed)
-	require.Len(t, managed.SelectionSettings, 1)
-	setting := managed.SelectionSettings[0]
-	require.True(t, setting.Asked)
-	require.Contains(t, setting.Name, "profiles")
-	require.Equal(t,
-		"the profiles table: work: approval_policy never (the agent never asks), "+
-			"sandbox_mode workspace-write (codex limits where its commands write)",
-		setting.ConsentDescription)
 	require.Contains(t, findings[0].Evidence.Summary, setting.ConsentDescription)
 	require.Empty(t, ui.WarnCalls)
 }

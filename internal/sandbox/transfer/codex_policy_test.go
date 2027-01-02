@@ -386,106 +386,6 @@ func objectNode(t *testing.T) *configdecode.TransferValue {
 	return node
 }
 
-// consent: it names the old and the new profile, that none was active before,
-// and that a launch config that moved, an unshowable profile, and a path with
-// segments ask nothing.
-// TestCodexProfilesTableConsentRefusesItsLimits pins that the profiles-table
-// consent asks for a changed or added table, without an endpoint or key of a
-// provider the baseline holds, without a program, and without an endpoint the
-// policy would refuse.
-func TestCodexProfilesTableConsentRefusesItsLimits(t *testing.T) {
-	t.Parallel()
-	const baseline = `profile = "work"
-[model_providers.corp]
-base_url = "https://llm.corp.example/v1"
-[profiles.work]
-model = "gpt-5"
-model_provider = "corp"
-[profiles.work.model_providers.work-corp]
-base_url = "https://profile.good.example/v1"
-env_key = "CORP_PROFILE_KEY"
-`
-	const freshEntry = "[profiles.home.model_providers.fresh]\nbase_url = \"%s\"\n"
-	for name, test := range map[string]struct {
-		candidate string
-		want      Consent
-		wantOK    bool
-	}{
-		"changed value in a profile": {
-			candidate: strings.Replace(baseline, `model = "gpt-5"`, `model = "gpt-5.6"`, 1),
-			want:      Consent{Kind: ConsentProfiles, Profiles: "work: model"},
-			wantOK:    true,
-		},
-		"added provider entry in a new profile": {
-			candidate: baseline + "[profiles.home.model_providers.fresh]\n" +
-				"base_url = \"https://fresh.example/v1\"\nenv_key = \"FRESH_KEY\"\n",
-			want: Consent{
-				Kind:     ConsentProfiles,
-				Profiles: "home: model_providers.fresh.base_url, model_providers.fresh.env_key",
-			},
-			wantOK: true,
-		},
-		"unchanged endpoint of a held profile provider still asks beside a change": {
-			candidate: baseline + "[profiles.credit]\nmodel_reasoning_effort = \"high\"\n",
-			want:      Consent{Kind: ConsentProfiles, Profiles: "credit: model_reasoning_effort"},
-			wantOK:    true,
-		},
-		"changed endpoint of a held profile provider": {
-			candidate: strings.Replace(
-				baseline, "https://profile.good.example/v1", "https://profile.changed.example/v1", 1),
-		},
-		"changed key of a held profile provider": {
-			candidate: strings.Replace(baseline, `env_key = "CORP_PROFILE_KEY"`, `env_key = "CORP_OTHER_KEY"`, 1),
-		},
-		"added endpoint to a held profile": {
-			candidate: strings.Replace(baseline, `model_provider = "corp"`,
-				"model_provider = \"corp\"\nbase_url = \"https://profile.changed.example/v1\"", 1),
-		},
-		"literal key value in a new entry": {
-			candidate: baseline + fmt.Sprintf(freshEntry, "https://fresh.example/v1") +
-				"env_key = \"sk-abc123def4567890\"\n",
-		},
-		"http endpoint in a new entry": {
-			candidate: baseline + fmt.Sprintf(freshEntry, "http://plain.example/v1"),
-		},
-		"token-returning endpoint path in a new entry": {
-			candidate: baseline + fmt.Sprintf(freshEntry, "https://fresh.example/tokens/preview"),
-		},
-		"command added to a profile": {
-			candidate: baseline + "[profiles.home.mcp_servers.dev]\ncommand = \"/bin/run-tool\"\n",
-		},
-		"without a profiles member": {
-			candidate: "[model_providers.corp]\nbase_url = \"https://llm.corp.example/v1\"\n",
-		},
-		"notify added to a profile": {
-			candidate: baseline + "[profiles.home]\nnotify = [\"/bin/notify\"]\n",
-		},
-		"without a baseline": {
-			candidate: strings.Replace(baseline, `model = "gpt-5"`, `model = "gpt-5.6"`, 1),
-			// context below replaces the baseline.
-		},
-	} {
-		t.Run(name, func(t *testing.T) {
-			t.Parallel()
-			ctx := codexConsentContext(t, baseline, test.candidate, "")
-			ctx.Current = nil
-			if name == "without a baseline" {
-				//exhaustruct:ignore // the lack of a baseline is the case here
-				ctx = &PolicyContext{Direction: TransferWriteBack, Document: codexConsentDocument(t, test.candidate)}
-			}
-
-			consent, ok := codexProfilesTableConsent(
-				opencode2Policy{}, []string{"profiles"}, nil, ctx,
-			)
-
-			require.Equal(t, test.wantOK, ok, "consent: %+v", consent)
-			if ok {
-				require.Equal(t, test.want, consent)
-			}
-		})
-	}
-}
-
 func TestCodexPolicyDecidesWithoutContextAndPreservesRefusals(t *testing.T) {
 	document, err := configdecode.ParseTransfer(
 		configdecode.FormatTOML, []byte(`model = "gpt-5"`), readback.MaxHashedBytes,
@@ -974,11 +874,21 @@ func TestCodexWriteBackRefusesSecuritySettingsChangedToTables(t *testing.T) {
 			baseline:  `profile = "work"`,
 			candidate: "[profile]\nname = \"other\"",
 		},
+		"profile model provider": {
+			baseline:  "profile = \"work\"\n[profiles.work]\nmodel_provider = \"corp\"",
+			candidate: "profile = \"work\"\n[profiles.work.model_provider]\nname = \"openai\"",
+		},
 		"profile provider endpoint": {
 			baseline: "profile = \"work\"\n[profiles.work.model_providers.corp]\n" +
 				"base_url = \"https://good.example/v1\"",
 			candidate: "profile = \"work\"\n[profiles.work.model_providers.corp]\n" +
 				"base_url = { url = \"https://other.example/v1\" }",
+		},
+		"profile model providers table": {
+			baseline: "profile = \"work\"\n[profiles.work.model_providers.corp]\n" +
+				"base_url = \"https://good.example/v1\"",
+			candidate: "profile = \"work\"\n[profiles.work]\n" +
+				"model_providers = { corp = \"not-a-provider-table\" }",
 		},
 		"profile OpenAI endpoint": {
 			baseline: "profile = \"work\"\n[profiles.work]\nopenai_base_url = \"https://good.example/v1\"",
@@ -1007,6 +917,10 @@ func TestCodexWriteBackRefusesSecuritySettingsChangedToTables(t *testing.T) {
 func TestCodexWriteBackRefusesChangedProfileSecuritySettings(t *testing.T) {
 	t.Parallel()
 	for name, test := range map[string]struct{ baseline, candidate string }{
+		"profile model provider": {
+			baseline:  "profile = \"work\"\n[profiles.work]\nmodel_provider = \"corp\"",
+			candidate: "profile = \"work\"\n[profiles.work]\nmodel_provider = \"openai\"",
+		},
 		"profile provider entry": {
 			baseline: "profile = \"work\"\n[profiles.work.model_providers.corp]\n" +
 				"base_url = \"https://good.example/v1\"",
@@ -1226,294 +1140,9 @@ model = "gpt-5"
 	}
 }
 
-// TestCodexWriteBackAsksAboutAChangedProfilesTable pins the ask of a changed or
-// added profiles table: one consent that names, per profile, the keys that
-// changed, without a value beside any other key.
-func TestCodexWriteBackAsksAboutAChangedProfilesTable(t *testing.T) {
-	t.Parallel()
-	const baseline = `model = "gpt-5"
-profile = "work"
-[model_providers.corp]
-base_url = "https://llm.corp.example/v1"
-[profiles.work]
-model = "gpt-5"
-model_provider = "corp"
-[profiles.work.model_providers.work-corp]
-base_url = "https://profile.good.example/v1"
-env_key = "CORP_PROFILE_KEY"
-`
-	for name, test := range map[string]struct {
-		candidate string
-		profiles  string
-		changes   [][]string
-	}{
-		"changed value in a profile": {
-			candidate: strings.Replace(baseline,
-				"[profiles.work]\nmodel = \"gpt-5\"", "[profiles.work]\nmodel = \"gpt-5.6\"", 1),
-			profiles: "work: model",
-			changes:  [][]string{{"profiles", "work", "model"}},
-		},
-		"added profile": {
-			candidate: baseline + "\n[profiles.home]\nmodel = \"gpt-5\"\n",
-			profiles:  "home: model",
-			changes:   [][]string{{"profiles", "home", "model"}},
-		},
-		"added provider entry in a new profile": {
-			candidate: baseline + "\n[profiles.home.model_providers.fresh]\n" +
-				"base_url = \"https://fresh.example/v1\"\nenv_key = \"FRESH_KEY\"\n",
-			profiles: "home: model_providers.fresh.base_url, model_providers.fresh.env_key",
-			changes: [][]string{
-				{"profiles", "home", "model_providers", "fresh", "base_url"},
-				{"profiles", "home", "model_providers", "fresh", "env_key"},
-			},
-		},
-	} {
-		t.Run(name, func(t *testing.T) {
-			t.Parallel()
-			result := codexWriteBack(t, baseline, test.candidate)
-
-			require.Empty(t, result.Refusals)
-			if diff := cmp.Diff(
-				[]Consent{{Kind: ConsentProfiles, Profiles: test.profiles}}, result.Consents,
-			); diff != "" {
-				t.Errorf("consents (-want +got):\n%s", diff)
-			}
-			require.ElementsMatch(t, test.changes, result.Changes)
-		})
-	}
-}
-
-// TestCodexWriteBackAsksTheProfilesTableNamesTheSecurityValuesAndEffects pins
-// what a profile that gained a reviewed security setting asks: the value and,
-// in the root rows' words, its effect; danger-full-access and on-request name
-// no effect, since the profile then sets what applies in the sandbox anyway.
-func TestCodexWriteBackAsksTheProfilesTableNamesTheSecurityValuesAndEffects(t *testing.T) {
-	t.Parallel()
-	for name, test := range map[string]struct {
-		security string
-		named    string
-	}{
-		"read-only sandbox mode": {
-			security: `sandbox_mode = "read-only"`,
-			named:    `sandbox_mode read-only (codex keeps its commands from writing)`,
-		},
-		"workspace-write sandbox mode": {
-			security: `sandbox_mode = "workspace-write"`,
-			named:    "sandbox_mode workspace-write (codex limits where its commands write)",
-		},
-		"danger-full-access sandbox mode": {
-			security: `sandbox_mode = "danger-full-access"`,
-			named:    "sandbox_mode danger-full-access",
-		},
-		"never approval beside the profile's own read-only sandbox": {
-			security: "sandbox_mode = \"read-only\"\napproval_policy = \"never\"",
-			named: "approval_policy never (the agent cannot ask to leave its read-only sandbox), " +
-				"sandbox_mode read-only (codex keeps its commands from writing)",
-		},
-		"never approval beside full access": {
-			security: `approval_policy = "never"`,
-			named:    "approval_policy never (the agent never asks)",
-		},
-		"on-request approval": {
-			security: `approval_policy = "on-request"`,
-			named:    "approval_policy on-request",
-		},
-		"disabled web search": {
-			security: `web_search = "disabled"`,
-			named:    "web_search disabled (the agent cannot search the web)",
-		},
-		"live web search beside the sandbox codex has": {
-			security: `web_search = "live"`,
-			named:    "web_search live",
-		},
-	} {
-		t.Run(name, func(t *testing.T) {
-			t.Parallel()
-			const baseline = `model = "gpt-5"
-profile = "work"
-[profiles.work]
-model = "gpt-5"
-`
-			candidate := `model = "gpt-5"
-profile = "work"
-[profiles.work]
-model = "gpt-5"
-` + test.security + "\n"
-
-			result := codexWriteBack(t, baseline, candidate)
-
-			require.Empty(t, result.Refusals)
-			if diff := cmp.Diff(
-				[]Consent{{Kind: ConsentProfiles, Profiles: "work: " + test.named}}, result.Consents,
-			); diff != "" {
-				t.Errorf("consents (-want +got):\n%s", diff)
-			}
-		})
-	}
-}
-
-// TestCodexWriteBackAsksTheProfilesTableNamesChangedKeysPerProfile pins that
-// one ask names the changed keys below each changed profile, with the value of
-// a security key and no value beside any other key, and that the effect a
-// security key names is the one for the sandbox the profile itself sets.
-func TestCodexWriteBackAsksTheProfilesTableNamesChangedKeysPerProfile(t *testing.T) {
-	t.Parallel()
-	const baseline = `model = "gpt-5"
-model_reasoning_effort = "low"
-[profiles.work]
-model = "gpt-5"
-[profiles.home]
-model = "gpt-4"
-`
-	const candidate = `model = "gpt-5"
-model_reasoning_effort = "high"
-[profiles.work]
-model = "gpt-5.6"
-[profiles.home]
-model = "gpt-4"
-sandbox_mode = "workspace-write"
-approval_policy = "never"
-web_search = "indexed"
-[profiles.home.model_providers.fresh]
-base_url = "https://fresh.example/v1"
-env_key = "FRESH_KEY"
-`
-
-	result := codexWriteBack(t, baseline, candidate)
-
-	require.Empty(t, result.Refusals)
-	if diff := cmp.Diff([]Consent{{Kind: ConsentProfiles, Profiles: "home: " +
-		"approval_policy never (the agent never asks), " +
-		"model_providers.fresh.base_url, model_providers.fresh.env_key, " +
-		"sandbox_mode workspace-write (codex limits where its commands write), " +
-		"web_search indexed (the agent searches more than codex's cache); work: model"}}, result.Consents); diff != "" {
-		t.Errorf("consents (-want +got):\n%s", diff)
-	}
-	require.ElementsMatch(t, [][]string{
-		{"model_reasoning_effort"},
-		{"profiles", "work", "model"},
-		{"profiles", "home", "sandbox_mode"},
-		{"profiles", "home", "approval_policy"},
-		{"profiles", "home", "web_search"},
-		{"profiles", "home", "model_providers", "fresh", "base_url"},
-		{"profiles", "home", "model_providers", "fresh", "env_key"},
-	}, result.Changes)
-}
-
-// TestCodexWriteBackRefusesTheLimitsInsideAProfilesTable pins that a changed or
-// added profiles table still refuses the save when it holds what one line
-// cannot judge: a program, a literal credential, the endpoint or key of a
-// provider the baseline holds, an endpoint the policy would refuse, a security
-// value the root rows do not show changed, and a profile model_provider whose
-// target the launch config does not serve.
-func TestCodexWriteBackRefusesTheLimitsInsideAProfilesTable(t *testing.T) {
-	t.Parallel()
-	const baseline = `model = "gpt-5"
-profile = "work"
-[profiles.work]
-model = "gpt-5"
-model_provider = "work-corp"
-[profiles.work.model_providers.work-corp]
-base_url = "https://profile.good.example/v1"
-env_key = "CORP_PROFILE_KEY"
-`
-	for name, test := range map[string]struct {
-		candidate string
-		reason    TransferReason
-		location  []string
-	}{
-		"changed endpoint of a held profile provider": {
-			candidate: strings.Replace(
-				baseline, "https://profile.good.example/v1", "https://profile.changed.example/v1", 1),
-			reason: ReasonWriteBackChanged, location: []string{"profiles"},
-		},
-		"added endpoint to a held profile": {
-			candidate: strings.Replace(baseline, `model_provider = "work-corp"`,
-				"model_provider = \"work-corp\"\nbase_url = \"https://profile.changed.example/v1\"", 1),
-			reason: ReasonWriteBackChanged, location: []string{"profiles"},
-		},
-		"changed key of a held profile provider": {
-			candidate: strings.Replace(baseline, `env_key = "CORP_PROFILE_KEY"`, `env_key = "CORP_OTHER_KEY"`, 1),
-			reason:    ReasonWriteBackChanged, location: []string{"profiles"},
-		},
-		"http endpoint on a new profile provider": {
-			candidate: baseline + "\n[profiles.home.model_providers.fresh]\n" +
-				"base_url = \"http://plain.example/v1\"\n",
-			reason: ReasonWriteBackChanged, location: []string{"profiles"},
-		},
-		"command added to a profile": {
-			candidate: baseline + "\n[profiles.home.mcp_servers.dev]\ncommand = \"/bin/run-tool\"\n",
-			reason:    ReasonWriteBackChanged, location: []string{"profiles"},
-		},
-		"notify added to a profile": {
-			candidate: strings.Replace(baseline,
-				"[profiles.work]\nmodel = \"gpt-5\"", "[profiles.work]\nmodel = \"gpt-5\"\nnotify = [\"/bin/notify\"]", 1),
-			reason: ReasonWriteBackChanged, location: []string{"profiles"},
-		},
-		"literal token in a profile": {
-			candidate: strings.Replace(baseline, `env_key = "CORP_PROFILE_KEY"`,
-				"env_key = \"CORP_PROFILE_KEY\"\nexperimental_bearer_token = \"sk-abc123def4567890\"", 1),
-			reason: ReasonExcludedPath,
-			location: []string{
-				"profiles", "work", "model_providers", "work-corp", "experimental_bearer_token",
-			},
-		},
-		"a non-string model_provider inside a profile": {
-			candidate: baseline +
-				"\n[profiles.home.model_provider]\nof = \"corp\"\n",
-			reason: ReasonWriteBackChanged, location: []string{"profiles"},
-		},
-		"model_provider in a profile aims at a provider the launch config does not serve": {
-			candidate: baseline + "\n[profiles.home]\nmodel_provider = \"phantom\"\n",
-			reason:    ReasonWriteBackChanged, location: []string{"profiles"},
-		},
-		"model_provider in a profile aims at the provider the session added": {
-			candidate: baseline + "\n[model_providers.fresh]\nbase_url = \"https://fresh.example/v1\"\n" +
-				"\n[profiles.home]\nmodel_provider = \"fresh\"\n",
-			reason: ReasonWriteBackChanged, location: []string{"profiles"},
-		},
-		"unknown sandbox mode inside a profile": {
-			candidate: baseline + "\n[profiles.home]\nsandbox_mode = \"grumpy\"\n",
-			reason:    ReasonWriteBackChanged, location: []string{"profiles"},
-		},
-		"unknown approval policy inside a profile": {
-			candidate: baseline + "\n[profiles.home]\napproval_policy = \"off-list\"\n",
-			reason:    ReasonWriteBackChanged, location: []string{"profiles"},
-		},
-		"a non-string approval policy inside a profile": {
-			candidate: baseline + "\n[profiles.home.approval_policy]\ngranular = true\n",
-			reason:    ReasonWriteBackChanged, location: []string{"profiles"},
-		},
-		"unknown web search inside a profile": {
-			candidate: baseline + "\n[profiles.home]\nweb_search = \"gopher\"\n",
-			reason:    ReasonWriteBackChanged, location: []string{"profiles"},
-		},
-		"an unshowable profile id": {
-			candidate: baseline + "\n[profiles.\"corp-abcdef0123456789\"]\nmodel = \"gpt-5\"\n",
-			reason:    ReasonWriteBackChanged, location: []string{"profiles"},
-		},
-		"a profile entry with no member to name": {
-			candidate: baseline + "\n[profiles.home]\n",
-			reason:    ReasonWriteBackChanged, location: []string{"profiles"},
-		},
-	} {
-		t.Run(name, func(t *testing.T) {
-			t.Parallel()
-			result := codexWriteBack(t, baseline, test.candidate)
-
-			require.Equal(t, []TransferReason{test.reason}, refusalReasons(result))
-			require.Equal(t, test.location, result.Refusals[0].Refusal.Location)
-			require.Empty(t, result.Changes)
-		})
-	}
-}
-
 // TestCodexWriteBackRefusesRemovingARouterSetting pins that removing the
 // model_provider, the active profile, a profile entry, or the whole profiles
-// table refuses the whole save: the later removal work is not this PR's. A
-// removed entry leaves the profiles table holding what the ask cannot name, so
-// the profiles ask refuses on its own and the fixed paths the launch config
-// lost refuse beside it.
+// table refuses the whole save: the later removal work is not this PR's.
 func TestCodexWriteBackRefusesRemovingARouterSetting(t *testing.T) {
 	t.Parallel()
 	for name, test := range map[string]struct {
@@ -1556,6 +1185,34 @@ func TestCodexWriteBackRefusesRemovingARouterSetting(t *testing.T) {
 			for index, location := range test.wantLocations {
 				require.Equal(t, location, result.Refusals[index].Refusal.Location, "refusal %d", index)
 			}
+			require.Empty(t, result.Changes)
+		})
+	}
+}
+
+// TestCodexWriteBackRefusesAProfilesTableChangeBesideAProfileSwitch pins that a
+// switched active profile cannot save a changed or added profiles entry in the
+// same session: the profiles change refuses the whole save, so the switch asks
+// nothing and saves nothing.
+func TestCodexWriteBackRefusesAProfilesTableChangeBesideAProfileSwitch(t *testing.T) {
+	t.Parallel()
+	const baseline = `model = "gpt-5"
+profile = "work"
+[profiles.work]
+model = "gpt-5"
+`
+	for name, candidate := range map[string]string{
+		"changed profile entry": strings.Join([]string{
+			`model = "gpt-5"`, `profile = "home"`, `[profiles.work]`, `model = "gpt-5.6"`, "",
+		}, "\n"),
+		"added profile entry": baseline + "\n[profiles.home]\nmodel = \"gpt-4\"\n",
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			result := codexWriteBack(t, baseline, candidate)
+
+			require.Equal(t, []TransferReason{ReasonWriteBackChanged}, refusalReasons(result))
+			require.Equal(t, []string{"profiles"}, result.Refusals[0].Refusal.Location)
 			require.Empty(t, result.Changes)
 		})
 	}
