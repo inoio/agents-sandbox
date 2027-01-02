@@ -226,28 +226,6 @@ type StateDefaulter interface {
 // AsStateDefaulter returns the agent's StateDefaulter, if it implements one.
 func AsStateDefaulter(a Agent) (StateDefaulter, bool) { p, ok := a.(StateDefaulter); return p, ok }
 
-// GuestHomeLink is one VM-home symlink the launcher lays at VM setup. Target is
-// the pinned in-VM binary; Link is the path relative to the sandbox home.
-type GuestHomeLink struct {
-	// Target is the absolute VM path the link points at.
-	Target string
-	// Link is the link's path relative to the sandbox home.
-	Link string
-}
-
-// GuestHomeLinker is implemented by an agent whose own install checks expect
-// its command at a home-relative path the launcher's pinned install does not
-// occupy: the launcher lays the declared links at VM setup (a home path that
-// already holds something the launcher did not put there stays), so an agent's
-// own install diagnostics describe the pinned install instead of reporting it
-// missing.
-type GuestHomeLinker interface {
-	GuestHomeLinks() []GuestHomeLink
-}
-
-// AsGuestHomeLinker returns the agent's GuestHomeLinker, if it implements one.
-func AsGuestHomeLinker(a Agent) (GuestHomeLinker, bool) { p, ok := a.(GuestHomeLinker); return p, ok }
-
 // AsDaemonProvider returns the agent's DaemonProvider, if it implements one.
 func AsDaemonProvider(a Agent) (DaemonProvider, bool) {
 	p, ok := a.(DaemonProvider)

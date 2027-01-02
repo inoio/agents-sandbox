@@ -142,11 +142,6 @@ func runProvision(
 			return err
 		}
 	}
-	made, err := layGuestHomeLinks(ctx, sb, fs, cf, resolved, ui)
-	paths = append(paths, made...)
-	if err != nil {
-		return err
-	}
 	return applyStateDefaults(store, cf, resolved, ui)
 }
 

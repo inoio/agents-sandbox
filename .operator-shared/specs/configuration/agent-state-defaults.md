@@ -1,6 +1,6 @@
 ---
 description: 'Contract for the launcher-set keys in an agent''s own state file: the `StateDefaulter` capability and its fill-missing merge, claude-code''s onboarding and install state, workspace trust, the `ANTHROPIC_API_KEY` placeholder approval, and its launcher-owned `mcpServers` table with its recorded base.'
-read_if: 'Changing `agent.StateDefaulter`/`StateDefault`/`agent.IfAbsent`/`agent.LauncherTable`, `reprovision.stateDefaultsFor`/`loadLauncherTable`/`mergeStateDefault`/`setKeys`/`setOwnedEntries`/`applyStateDefaults`/`recordOwnedBase`, claude-code''s `hasCompletedOnboarding`/`installMethod` pre-answers, workspace-trust or `customApiKeyResponses` pre-approval or `claude/mcp.json`; or diagnosing an agent''s question the launcher pre-answered (or one that came back), a lost or re-added MCP server, or a mirrored `claude/mcp.json`.'
+read_if: 'Changing `agent.StateDefaulter`/`StateDefault`/`agent.IfAbsent`/`agent.LauncherTable`, `reprovision.stateDefaultsFor`/`loadLauncherTable`/`mergeStateDefault`/`setKeys`/`setOwnedEntries`/`applyStateDefaults`/`recordOwnedBase`, claude-code''s `hasCompletedOnboarding` pre-answer, workspace-trust or `customApiKeyResponses` pre-approval or `claude/mcp.json`; or diagnosing an agent''s question the launcher pre-answered (or one that came back), a lost or re-added MCP server, or a mirrored `claude/mcp.json`.'
 ---
 
 # Agent state defaults
@@ -39,9 +39,8 @@ agent, `reprovision.stateDefaultsFor` resolves them to their VM paths, and
   completes; verified in a real VM on 2.1.358), so a fresh sandbox home does not re-run its text-style and security
   setup — the state-file key answers it where the launcher's state need not, because the file is a login store
   (never copied from the host) and only synthesized keys reach it.
-  `installMethod: "native"` records what the image baked (claude-code's native build), so its own install
-  diagnostics match its `/status` install row and stop directing the user to `claude install`, which would download
-  an unpinned claude into the VM.
+  Claude-code's own installation diagnostics are answered in the runner image's environment instead, so the launcher
+  records no install-method state key here (see [claude-code](../agents/claude-code.md)).
   `customApiKeyResponses.approved` gains the `${ANTHROPIC_API_KEY}` placeholder, declared as a whole value
   (`agent.IfAbsent`, #1773): claude-code asks once whether to use an API key from its environment and remembers the
   answer by the key's last 20 characters — the placeholder is 20 characters and the only value `ANTHROPIC_API_KEY`

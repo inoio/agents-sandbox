@@ -265,11 +265,7 @@ type ConfigFiles struct {
 	// Provision deletes them; Materialize does not, because its target is a
 	// machine where the agent itself may write them.
 	Retired []string
-	// GuestHomeLinks are the VM-home symlinks the agent's own install checks
-	// expect, laid by Provision at every VM start. Materialize ignores them:
-	// its target is a host machine where the agent runs its own install.
-	GuestHomeLinks []guestHomeLink
-	Hooks          []homeconfig.HookSpec // home hooks (all phases) to run at vm.SetUpSandbox
+	Hooks   []homeconfig.HookSpec // home hooks (all phases) to run at vm.SetUpSandbox
 	// HostHome is the host home the drop-in copies from. Materialize never
 	// deletes a file in it.
 	HostHome string
@@ -449,7 +445,6 @@ func LoadConfigFilesForHost(
 		HostHome:            hostHome,
 		Keys:                keys,
 		StateDefaults:       stateDefaults,
-		GuestHomeLinks:      guestHomeLinksFor(a.Profile, vmHome),
 		SuggestedSnippetDir: suggestedSnippetDir(src, hostHome),
 	}, nil
 }

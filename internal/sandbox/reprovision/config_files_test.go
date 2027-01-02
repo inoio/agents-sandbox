@@ -641,10 +641,9 @@ func TestLoadConfigFilesCarriesTheEnvKeyPreApproval(t *testing.T) {
 	}
 }
 
-// TestLoadConfigFilesCarriesClaudeCodesOnboardingStateAndInstallWrapper pins
-// that a claude-code load names the onboarding keys in its state default and
-// resolves its install wrapper to a guest home link at the VM home.
-func TestLoadConfigFilesCarriesClaudeCodesOnboardingStateAndInstallWrapper(t *testing.T) {
+// TestLoadConfigFilesCarriesClaudeCodesOnboardingState pins that a claude-code
+// load names the onboarding key in its state default for the VM's state file.
+func TestLoadConfigFilesCarriesClaudeCodesOnboardingState(t *testing.T) {
 	configpathstest.WithMockConfigPaths(t)
 	a, _ := agent.Lookup("claude-code")
 
@@ -659,16 +658,6 @@ func TestLoadConfigFilesCarriesClaudeCodesOnboardingStateAndInstallWrapper(t *te
 	}
 	if got := cf.StateDefaults[0].Keys["hasCompletedOnboarding"]; got != true {
 		t.Errorf("Keys = %v, want hasCompletedOnboarding true", cf.StateDefaults[0].Keys)
-	}
-	if got := cf.StateDefaults[0].Keys["installMethod"]; got != "native" {
-		t.Errorf("Keys = %v, want installMethod \"native\"", cf.StateDefaults[0].Keys)
-	}
-	want := []guestHomeLink{{
-		Path:   filepath.Join(vmHome, ".local/bin/claude"),
-		Target: "/opt/agents-sandbox/bin/claude",
-	}}
-	if diff := cmp.Diff(want, cf.GuestHomeLinks); diff != "" {
-		t.Errorf("GuestHomeLinks (-want +got):\n%s", diff)
 	}
 }
 

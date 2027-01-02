@@ -328,16 +328,16 @@ git remote add origin https://example.com/repo.git
 
 If you need a tool that isn't in the base image (e.g., `go`, `rustc`, `python3`), add it to your project's custom Dockerfile, see [Runner Image]({% link runner-image.md %}) documentation.
 
-## Claude Code `/status` shows a note about the `claude` launcher wrapper
+## Claude Code warns about its installation inside the sandbox
 
-claude-code only: the System diagnostics section of `/status` explains that `/home/dev/.local/bin/claude` was not
-created by the native installer and reviews automatic version cleanup for a launcher-managed install. agents-sandbox
-pins the claude-code version the image installed and lays exactly this wrapper (`~/.local/bin/claude`, a link to the
-pinned binary), so the note is expected; see [Claude Code's own setup and install state]({% link configuration/agent.md %}#claude-codes-own-setup-and-install-state).
-Do not run `claude install` or `claude update` inside the sandbox: the first downloads an unpinned Claude Code, and
-both escape the version the launcher pins and resolves upgrades for. If `/status` instead reports the command as
-*missing or broken*, an earlier sandbox may predate the wrapper — recreate it (`agents-sandbox stop --agent
-claude-code && agents-sandbox run --agent claude-code`) so provisioning lays it.
+claude-code only: agents-sandbox sets `DISABLE_INSTALLATION_CHECKS=1` in the runner image's environment, claude-code's
+switch (claude-code 2.1.358 verified) to skip its own installation checks, so `/status` and `claude doctor` report no
+install problems for the pinned build; see
+[Claude Code's own setup and install state]({% link configuration/agent.md %}#claude-codes-own-setup-and-install-state).
+Never run `claude install` or `claude update` inside the sandbox: both download or move a Claude Code the launcher did
+not pin. Older claude-code versions may still print install warnings, and whether the switch silences them there is an
+open question (verified is 2.1.358) — pin 2.1.358 or newer (`--agent-version`) to get the launcher's documented
+behavior.
 
 ## Opencode plugins do not load in the sandbox
 

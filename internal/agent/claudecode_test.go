@@ -8,8 +8,6 @@ import (
 	"strings"
 	"testing"
 
-	cmp "github.com/google/go-cmp/cmp"
-
 	"github.com/inoio/agents-sandbox/internal/agent"
 	"github.com/inoio/agents-sandbox/internal/sandbox/envsecret"
 )
@@ -33,14 +31,26 @@ func TestClaudeCodeNamesIncludesClaudeCode(t *testing.T) {
 	}
 }
 
+// TestClaudeCodeRunsWithItsSelfUpdateAndInstallChecksOff pins the image env the
+// launcher bakes for claude-code: DISABLE_AUTOUPDATER stops claude's own
+// updaters so the pinned version is the only claude in the VM, and
+// DISABLE_INSTALLATION_CHECKS stops its install checks, whose failure wording
+// points at `claude install` — a claude it would download unpinned into the
+// pinned VM (verified in a real VM on claude-code 2.1.358: with the check var
+// unset, both install warnings appear, with "1" neither).
 func TestClaudeCodeImageSpec(t *testing.T) {
 	a, _ := agent.Lookup("claude-code")
 	spec := a.ImageSpec()
 	if spec.VersionArg != "CLAUDE_CODE_VERSION" {
 		t.Errorf("VersionArg = %q, want CLAUDE_CODE_VERSION", spec.VersionArg)
 	}
-	if _, ok := spec.AgentEnv["DISABLE_AUTOUPDATER"]; !ok {
-		t.Errorf("AgentEnv = %v, want DISABLE_AUTOUPDATER key", spec.AgentEnv)
+	for want := range map[string]string{"DISABLE_AUTOUPDATER": "1", "DISABLE_INSTALLATION_CHECKS": "1"} {
+		if got := spec.AgentEnv[want]; got != "1" {
+			t.Errorf("AgentEnv[%s] = %q, want \"1\"", want, got)
+		}
+	}
+	if len(spec.AgentEnv) != 2 {
+		t.Errorf("AgentEnv = %v, want exactly the two switches", spec.AgentEnv)
 	}
 	wantInstall := `curl -fsSL https://claude.ai/install.sh | bash -s -- "$CLAUDE_CODE_VERSION" && cp -L /root/.local/bin/claude /opt/agents-sandbox/bin/claude`
 	if spec.InstallCommand != wantInstall {
@@ -227,12 +237,10 @@ func TestClaudeCodeHooksReportEachEvent(t *testing.T) {
 	}
 }
 
-// TestClaudeCodePreAnswersItsOnboardingState pins the remaining launcher keys
-// in claude-code's state file: hasCompletedOnboarding (its theme and security
-// setup re-runs on every fresh sandbox home it otherwise starts in) and
-// installMethod ("native", the record its install checks read, and the fact —
-// the image installs the native build). Both fill missing keys only, like the
-// other defaults in this file.
+// TestClaudeCodePreAnswersItsOnboardingState pins the state-file default for
+// claude-code: hasCompletedOnboarding stops its theme and security setup
+// re-running on every fresh sandbox home. It fills a missing key only, like
+// every other default in this file.
 func TestClaudeCodePreAnswersItsOnboardingState(t *testing.T) {
 	a, _ := agent.Lookup("claude-code")
 	defaulter, ok := agent.AsStateDefaulter(a)
@@ -246,35 +254,7 @@ func TestClaudeCodePreAnswersItsOnboardingState(t *testing.T) {
 	if defaults[0].Keys["hasCompletedOnboarding"] != true {
 		t.Errorf("Keys = %v, want hasCompletedOnboarding true", defaults[0].Keys)
 	}
-	if defaults[0].Keys["installMethod"] != "native" {
-		t.Errorf("Keys = %v, want installMethod \"native\"", defaults[0].Keys)
-	}
-}
-
-// TestClaudeCodeNamesItsInstallWrapper pins the guest home link the launcher
-// lays for claude-code: its own install checks look for its command at
-// ~/.local/bin/claude (reported as missing or broken otherwise), and the
-// launcher's pinned binary lives in the tool tree.
-func TestClaudeCodeNamesItsInstallWrapper(t *testing.T) {
-	a, _ := agent.Lookup("claude-code")
-	linker, ok := agent.AsGuestHomeLinker(a)
-	if !ok {
-		t.Fatal("claude-code should implement GuestHomeLinker")
-	}
-	want := []agent.GuestHomeLink{{Target: "/opt/agents-sandbox/bin/claude", Link: ".local/bin/claude"}}
-	if diff := cmp.Diff(want, linker.GuestHomeLinks()); diff != "" {
-		t.Errorf("GuestHomeLinks (-want +got):\n%s", diff)
-	}
-}
-
-// TestGuestHomeLinksStayWithClaudeCode pins that no other profile declares a
-// guest home link: the next agent that needs one adds it beside this test.
-func TestGuestHomeLinksStayWithClaudeCode(t *testing.T) {
-	for _, name := range agent.Names() {
-		profile, _ := agent.Lookup(name)
-		_, ok := agent.AsGuestHomeLinker(profile)
-		if ok != (name == "claude-code") {
-			t.Errorf("%s implements GuestHomeLinker = %v", name, ok)
-		}
+	if _, ok := defaults[0].Keys["installMethod"]; ok {
+		t.Errorf("Keys = %v, want no installMethod key (its checks are silenced by the image env)", defaults[0].Keys)
 	}
 }

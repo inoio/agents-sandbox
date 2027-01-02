@@ -667,22 +667,22 @@ func TestMergeStateDefaultKeepsStoredEnvKeyAnswers(t *testing.T) {
 			},
 		},
 		// The answers are kept byte-for-byte: with the launcher's onboarding
-		// defaults present and the trust already accepted nothing is missing,
+		// default present and the trust already accepted nothing is missing,
 		// so the merge changes nothing and rewrites no file.
 		"a stored rejection of the placeholder is left alone": {
-			`{"hasCompletedOnboarding":true,"installMethod":"native",` +
+			`{"hasCompletedOnboarding":true,` +
 				`"customApiKeyResponses":{"rejected":["${ANTHROPIC_API_KEY}"]},` + acceptedTrust + `}`,
 			false,
 			nil,
 		},
 		"a stored approval of another key is left alone": {
-			`{"hasCompletedOnboarding":true,"installMethod":"native",` +
+			`{"hasCompletedOnboarding":true,` +
 				`"customApiKeyResponses":{"approved":["` + answeredElsewhere + `"]},` + acceptedTrust + `}`,
 			false,
 			nil,
 		},
 		"an empty object is left alone": {
-			`{"hasCompletedOnboarding":true,"installMethod":"native",` +
+			`{"hasCompletedOnboarding":true,` +
 				`"customApiKeyResponses":{},` + acceptedTrust + `}`,
 			false,
 			nil,
@@ -716,13 +716,13 @@ func TestMergeStateDefaultKeepsStoredEnvKeyAnswers(t *testing.T) {
 }
 
 // TestProvisionNeverRewritesAStoredEnvKeyAnswer: a settled claude-code state
-// file holds the launcher's onboarding and install defaults, the accepted
-// trust, and the key answer it recorded; provisioning must leave exactly that
-// file on disk, byte-for-byte.
+// file holds the launcher's onboarding default, the accepted trust, and the
+// key answer it recorded; provisioning must leave exactly that file on disk,
+// byte-for-byte.
 func TestProvisionNeverRewritesAStoredEnvKeyAnswer(t *testing.T) {
 	a, _ := agent.Lookup("claude-code")
 	stateDefaults := stateDefaultsFor(a, "/home/dev")
-	settled := []byte(`{"hasCompletedOnboarding":true,"installMethod":"native",` +
+	settled := []byte(`{"hasCompletedOnboarding":true,` +
 		`"customApiKeyResponses":{"rejected":["${ANTHROPIC_API_KEY}"]},` +
 		`"projects":{"/workspace":{"hasTrustDialogAccepted":true}}}`)
 	cf := &ConfigFiles{StateDefaults: stateDefaults}

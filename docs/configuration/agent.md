@@ -137,21 +137,18 @@ started outside the worktree) still asks.
 
 Claude Code's theme and security setup would re-run in every fresh sandbox, because its record of having completed
 setup lives in `~/.claude.json` — a login store that agents-sandbox never copies from your host. agents-sandbox
-therefore writes two keys into that file when they are missing, and keeps every value Claude Code itself recorded:
+therefore pre-answers what it can, and keeps every value Claude Code itself recorded:
 
-- `hasCompletedOnboarding: true` — Claude Code goes straight to its prompt on a fresh sandbox instead of repeating the
-  text-style and security setup. If you set this key to `false` inside the sandbox, agents-sandbox keeps your value
-  and the setup asks again.
-- `installMethod: "native"` — the image installs Claude Code's native build and pins its version; with the key
-  recorded, Claude Code's `/status` install checks match what runs and stop telling you to run `claude install`,
-  which would download an unpinned Claude Code into the sandbox. Do not run `claude install` or `claude update`
-  inside the sandbox.
-
-For the pinned install to be visible to those checks, agents-sandbox also lays `~/.local/bin/claude` in the home
-volume, as a link to the binary the image installed — but only while nothing else holds that path, so an install you
-made inside the sandbox keeps running. On such a link `/status` reports Claude Code's own note about a launcher
-wrapper, which is expected and explains itself; with it, the checks no longer report the `claude` command as missing
-or broken.
+- `hasCompletedOnboarding: true` in `~/.claude.json` — Claude Code goes straight to its prompt on a fresh sandbox
+  instead of repeating the text-style and security setup. If you set this key to `false` inside the sandbox,
+  agents-sandbox keeps your value and the setup asks again.
+- `DISABLE_INSTALLATION_CHECKS=1` in the runner image's environment, Claude Code's own switch (claude-code 2.1.358
+  verified) to skip its installation checks: without it, its `/status` and `claude doctor` report the `claude`
+  command at `~/.local/bin/claude` as missing or broken and the state file's install method as not matching the
+  running install, and point you at `claude install`, which would download an unpinned Claude Code into the sandbox.
+  The runner image pins the baked claude-version and resolves upgrades itself, so the launcher sets no install-method
+  state key and lays no `~/.local/bin/claude` wrapper; the pinned binary stays at `/opt/agents-sandbox/bin/claude`.
+  Do not run `claude install` or `claude update` inside the sandbox.
 
 One of Claude Code's own questions this does not pre-answer: on a fresh home volume it asks once to make auto mode
 your default permission mode — even when your settings name another mode, such as an imported `acceptEdits`. Answer
