@@ -973,6 +973,66 @@ func TestReviewImportSaysWhatASettingDoesAndWhatAppliesWithoutIt(t *testing.T) {
 			[]UnitFile{{Path: unitJSON, Content: []byte(`{"permission":{"bash":"deny"}}`)}},
 			"permission", EffectRestricts, opencode2RuleDefault,
 		},
+		"an opencode2 rule the blanket default never granted": {
+			opencode2TransferPolicy(),
+			[]UnitFile{{Path: unitJSON, Content: []byte(
+				`{"permissions":[{"action":"artifact_publish","resource":"*","effect":"allow"}]}`)}},
+			"permissions", EffectLoosens, "opencode2 grants it only when an allow rule names it",
+		},
+		"an opencode2 rule list of two explicit actions": {
+			opencode2TransferPolicy(),
+			[]UnitFile{{Path: unitJSON, Content: []byte(`{"permissions":[{"action":"artifact_publish","resource":"*","eff` +
+				`ect":"allow"},{"action":"handoff","resource":"*","effect":"deny"}]}`)}},
+			"permissions", EffectLoosens, "opencode2 grants it only when an allow rule names it",
+		},
+		"an opencode2 rule list the blanket default grants except its explicit actions": {
+			opencode2TransferPolicy(),
+			[]UnitFile{{Path: unitJSON, Content: []byte(`{"permissions":[{"action":"read","resource":"*","effect":"allow"},` +
+				`{"action":"handoff","resource":"*","effect":"allow"}]}`)}},
+			"permissions", EffectLoosens,
+			"opencode2 allows it, and asks before it reads a .env file; it grants `handoff` only when an allow rule names it",
+		},
+		"an opencode2 rule list covering the blanket default and both explicit actions": {
+			opencode2TransferPolicy(),
+			[]UnitFile{{Path: unitJSON, Content: []byte(`{"permissions":[{"action":"read","resource":"*","effect":"deny"},` +
+				`{"action":"artifact_publish","resource":"*","effect":"allow"},` +
+				`{"action":"handoff","resource":"*","effect":"allow"}]}`)}},
+			"permissions", EffectLoosens,
+			"opencode2 allows it, and asks before it reads a .env file; it grants `artifact_publish` and `handoff` only " +
+				"when an allow rule names them",
+		},
+		"an opencode2 wildcard rule": {
+			opencode2TransferPolicy(),
+			[]UnitFile{{Path: unitJSON, Content: []byte(`{"permissions":[{"action":"*","resource":"*","effect":"allow"}]}`)}},
+			"permissions", EffectLoosens,
+			"opencode2 allows it, and asks before it reads a .env file; it grants `artifact_publish` and `handoff` only " +
+				"when an allow rule names them",
+		},
+		"an opencode2 wildcard rule beside a rule naming handoff": {
+			opencode2TransferPolicy(),
+			[]UnitFile{{Path: unitJSON, Content: []byte(`{"permissions":[{"action":"*","resource":"*","effect":"allow"},` +
+				`{"action":"handoff","resource":"*","effect":"allow"}]}`)}},
+			"permissions", EffectLoosens,
+			"opencode2 allows it, and asks before it reads a .env file; it grants `artifact_publish` and `handoff` only " +
+				"when an allow rule names them",
+		},
+		"an opencode2 v1 rule the blanket default never granted": {
+			opencode2TransferPolicy(),
+			[]UnitFile{{Path: unitJSON, Content: []byte(`{"permission":{"artifact_publish":"allow"}}`)}},
+			"permission", EffectLoosens, "opencode2 grants it only when an allow rule names it",
+		},
+		"an opencode2 v1 per-resource rule the blanket default never granted": {
+			opencode2TransferPolicy(),
+			[]UnitFile{{Path: unitJSON, Content: []byte(`{"permission":{"artifact_publish":{"*":"ask"}}}`)}},
+			"permission", EffectRestricts, "opencode2 grants it only when an allow rule names it",
+		},
+		"an opencode2 v1 wildcard rule": {
+			opencode2TransferPolicy(),
+			[]UnitFile{{Path: unitJSON, Content: []byte(`{"permission":{"*":"allow"}}`)}},
+			"permission", EffectLoosens,
+			"opencode2 allows it, and asks before it reads a .env file; it grants `artifact_publish` and `handoff` only " +
+				"when an allow rule names them",
+		},
 		"a harmless setting": {
 			claudeCodeTransferPolicy(), claudeSettings(`{"model":"opus"}`), "model", EffectHarmless, "",
 		},

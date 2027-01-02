@@ -15,6 +15,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/inoio/agents-sandbox/internal/devtool/checks"
 	"github.com/inoio/agents-sandbox/internal/devtool/gh"
 	"github.com/inoio/agents-sandbox/internal/devtool/poll"
 	"github.com/inoio/agents-sandbox/internal/devtool/proc"
@@ -110,10 +111,6 @@ func (f *fakeGH) hasCall(fragment string) bool {
 		}
 	}
 	return false
-}
-
-func (f *fakeGH) countWatchCalls() int {
-	return f.countCalls("--watch --fail-fast")
 }
 
 func (f *fakeGH) countCalls(fragment string) int {
@@ -338,18 +335,30 @@ func closingIssuesRoute(pr int, numbers ...int) *ghRoute {
 	)
 }
 
-func checksWatchRoute(pr int, results ...fakeResult) *ghRoute {
+func checksReadRoute(pr int, results ...fakeResult) *ghRoute {
 	return newRoute(
-		exactArgs("pr", "checks", strconv.Itoa(pr), "--required", "--watch", "--fail-fast"),
+		exactArgs("pr", "checks", strconv.Itoa(pr), "--json", "name,bucket,startedAt"),
 		results...,
 	)
 }
 
-func checksPlainRoute(pr int, results ...fakeResult) *ghRoute {
+func rulesBranchRoute() *ghRoute {
 	return newRoute(
-		exactArgs("pr", "checks", strconv.Itoa(pr), "--required"),
-		results...,
+		containsArgs("/rules/branches/"),
+		okResult(`[[{"type":"required_status_checks","parameters":{"required_status_checks":[{"context":"lint"}]}}]]`),
 	)
+}
+
+func checksPass() fakeResult {
+	return okResult(`[{"name":"lint","bucket":"pass"}]`)
+}
+
+func checksPending() fakeResult {
+	return okResult(`[{"name":"lint","bucket":"pending"}]`)
+}
+
+func checksFail() fakeResult {
+	return okResult(`[{"name":"lint","bucket":"fail"}]`)
 }
 
 func mergeAsyncRoute(pr int, status string) *ghRoute {
@@ -369,8 +378,8 @@ func standardRoutes(pr int) []*ghRoute {
 		branchRoute(pr, fmt.Sprintf("feat-%d", pr)),
 		baseRoute(pr, "main"),
 		closingIssuesRoute(pr),
-		checksWatchRoute(pr, okResult("pass")),
-		checksPlainRoute(pr, okResult("pass")),
+		rulesBranchRoute(),
+		checksReadRoute(pr, checksPass()),
 		mergeAsyncRoute(pr, "pending"),
 		newRoute(
 			containsArgs(fmt.Sprintf("pr edit %d --base main", pr)),
@@ -634,7 +643,7 @@ func TestRunPreflights(t *testing.T) {
 
 		assertStatus(t, result, 1)
 		assertContains(t, "stderr", result.stderr, "CHANGES_REQUESTED")
-		if !fake.hasCall("pr checks 42 --required --watch") {
+		if !fake.hasCall("pr checks 42 --json name,bucket,startedAt") {
 			t.Errorf("check watch did not run before the late decision re-read: %v", fake.joinedCalls())
 		}
 		if fake.hasCall("merge-async") {
@@ -779,15 +788,15 @@ func TestRunSkipReviewGate(t *testing.T) {
 func TestRunCheckWaitAndWatch(t *testing.T) {
 	t.Run("no checks reported retries then enqueues", func(t *testing.T) {
 		noReport := failResult(1, "no checks reported on the 'x' branch\n")
-		fake := newSingle(checksPlainRoute(42, noReport, noReport, okResult("pass")))
+		fake := newSingle(checksReadRoute(42, noReport, noReport, checksPass()))
 		gate := &gateStub{calls: nil, results: nil}
 		sleeper := &fakeSleeper{delays: nil, err: nil}
 
 		result := runEnqueue(context.Background(), testOptions(42), fake, gate, sleeper)
 
 		assertStatus(t, result, 0)
-		if count := fake.countExact("pr", "checks", "42", "--required"); count != 3 {
-			t.Errorf("plain checks calls = %d, want 3", count)
+		if count := fake.countExact("pr", "checks", "42", "--json", "name,bucket,startedAt"); count != 3 {
+			t.Errorf("checks reads = %d, want 3", count)
 		}
 		if !slices.Equal(sleeper.delays, []time.Duration{2 * time.Second, 2 * time.Second}) {
 			t.Errorf("sleeps = %v, want two 2s retry delays", sleeper.delays)
@@ -799,136 +808,112 @@ func TestRunCheckWaitAndWatch(t *testing.T) {
 
 	t.Run("no checks reported stops retrying after 30 attempts", func(t *testing.T) {
 		noReport := failResult(1, "no checks reported on the 'x' branch\n")
-		fake := newSingle(checksPlainRoute(42, noReport))
-		gate := &gateStub{calls: nil, results: nil}
-		sleeper := &fakeSleeper{delays: nil, err: nil}
-
-		result := runEnqueue(context.Background(), testOptions(42), fake, gate, sleeper)
-
-		assertStatus(t, result, 0)
-		plainCalls := 0
-		for _, call := range fake.calls {
-			if slices.Contains(call, "checks") && slices.Contains(call, "--required") &&
-				!slices.Contains(call, "--watch") {
-				plainCalls++
-			}
-		}
-		if plainCalls != 30 {
-			t.Errorf("plain checks calls = %d, want 30", plainCalls)
-		}
-		if len(sleeper.delays) != 30 {
-			t.Errorf("sleeps = %d, want 30", len(sleeper.delays))
-		}
-	})
-
-	t.Run("a plain check failure goes straight to the watch", func(t *testing.T) {
-		failed := failResult(1, "some check failed\n")
-		fake := newSingle(
-			checksWatchRoute(42, failResult(1, "")),
-			checksPlainRoute(42, failed, failed),
-		)
+		fake := newSingle(checksReadRoute(42, noReport))
 		gate := &gateStub{calls: nil, results: nil}
 		sleeper := &fakeSleeper{delays: nil, err: nil}
 
 		result := runEnqueue(context.Background(), testOptions(42), fake, gate, sleeper)
 
 		assertStatus(t, result, 1)
+		assertContains(t, "stderr", result.stderr, "could not read its required checks")
+		if count := fake.countExact("pr", "checks", "42", "--json", "name,bucket,startedAt"); count != 31 {
+			t.Errorf("checks reads = %d, want 31", count)
+		}
+		if len(sleeper.delays) != 30 {
+			t.Errorf("sleeps = %d, want 30", len(sleeper.delays))
+		}
+		if fake.hasCall("merge-async") {
+			t.Errorf("PR was enqueued without checks")
+		}
+	})
+
+	t.Run("required failure settles and confirms before refusing", func(t *testing.T) {
+		fake := newSingle(checksReadRoute(42, checksFail(), checksFail()))
+		gate := &gateStub{calls: nil, results: nil}
+		sleeper := &fakeSleeper{delays: nil, err: nil}
+
+		result := runEnqueue(context.Background(), testOptions(42), fake, gate, sleeper)
+
+		assertStatus(t, result, 1)
+		assertContains(t, "stderr", result.stderr, "required checks failed: lint")
 		assertContains(t, "stderr", result.stderr, "checks did not pass")
 		if !slices.Equal(sleeper.delays, []time.Duration{4 * time.Second}) {
 			t.Errorf("sleeps = %v, want only the settle delay", sleeper.delays)
+		}
+		if count := fake.countExact("pr", "checks", "42", "--json", "name,bucket,startedAt"); count != 2 {
+			t.Errorf("checks reads = %d, want 2", count)
 		}
 		if fake.hasCall("merge-async") {
 			t.Errorf("merge-async called after a failed check")
 		}
 	})
 
-	t.Run("pending watch exits not ready", func(t *testing.T) {
-		fake := newSingle(checksWatchRoute(42, failResult(8, "")))
-		gate := &gateStub{calls: nil, results: nil}
-
-		result := runSingle(t, fake, gate)
-
-		assertStatus(t, result, 1)
-		assertContains(t, "stderr", result.stderr, "not ready: its checks are still pending")
-		if fake.countWatchCalls() != 1 {
-			t.Errorf("watches = %d, want 1", fake.countWatchCalls())
-		}
-		assertNotContains(t, "stdout", result.stdout, "enqueueing")
-		assertNotContains(t, "stderr", result.stderr, "could not read its head commit")
-		if fake.hasCall("merge-async") {
-			t.Errorf("merge-async called for pending checks")
-		}
-	})
-
-	t.Run("watch failure on a moved head re-watches the new commit", func(t *testing.T) {
-		fake := newSingle(
-			headRoute(42, "old-head", "new-head"),
-			checksWatchRoute(42, failResult(1, ""), okResult("pass")),
-		)
+	t.Run("pending required checks wait instead of refusing", func(t *testing.T) {
+		fake := newSingle(checksReadRoute(42, checksPending(), checksPass()))
 		gate := &gateStub{calls: nil, results: nil}
 		sleeper := &fakeSleeper{delays: nil, err: nil}
 
 		result := runEnqueue(context.Background(), testOptions(42), fake, gate, sleeper)
 
 		assertStatus(t, result, 0)
-		assertContains(t, "stdout", result.stdout, "its head moved to new-head; watching the new commit")
-		if fake.countWatchCalls() != 2 {
-			t.Errorf("watches = %d, want 2", fake.countWatchCalls())
+		if !slices.Equal(sleeper.delays, []time.Duration{2 * time.Second}) {
+			t.Errorf("sleeps = %v, want one retry delay", sleeper.delays)
 		}
-		if !fake.hasCall("sha=new-head") {
-			t.Errorf("enqueue did not pin the new head: %v", fake.joinedCalls())
+		if count := fake.countExact("pr", "checks", "42", "--json", "name,bucket,startedAt"); count != 2 {
+			t.Errorf("checks reads = %d, want 2", count)
 		}
-		if !slices.Equal(sleeper.delays, []time.Duration{4 * time.Second}) {
-			t.Errorf("sleeps = %v, want one 4s settle delay", sleeper.delays)
+		if !fake.hasCall("merge-async") {
+			t.Errorf("PR was not enqueued after pending check passed")
 		}
 	})
 
-	t.Run("watch pass on a moved head re-watches before enqueueing", func(t *testing.T) {
+	t.Run("head move during the wait re-watches the new commit", func(t *testing.T) {
 		fake := newSingle(
 			headRoute(42, "old-head", "new-head"),
-			checksWatchRoute(42, okResult("pass")),
+			checksReadRoute(42, checksPass()),
 		)
 		gate := &gateStub{calls: nil, results: nil}
 
 		result := runSingle(t, fake, gate)
 
 		assertStatus(t, result, 0)
-		assertContains(t, "stdout", result.stdout, "its head moved to new-head")
-		if fake.countWatchCalls() != 2 {
-			t.Errorf("watches = %d, want 2", fake.countWatchCalls())
+		assertContains(t, "stdout", result.stdout, "its head moved to new-head; watching the new commit")
+		if count := fake.countExact("pr", "checks", "42", "--json", "name,bucket,startedAt"); count != 2 {
+			t.Errorf("checks reads = %d, want 2", count)
 		}
 		if !fake.hasCall("sha=new-head") {
 			t.Errorf("enqueue did not pin the new head: %v", fake.joinedCalls())
 		}
 	})
 
-	t.Run("unconfirmed watch failure re-watches", func(t *testing.T) {
-		fake := newSingle(checksWatchRoute(42, failResult(1, ""), okResult("pass")))
+	t.Run("unconfirmed failure re-watches", func(t *testing.T) {
+		fake := newSingle(checksReadRoute(42, checksFail(), checksPass()))
 		gate := &gateStub{calls: nil, results: nil}
+		sleeper := &fakeSleeper{delays: nil, err: nil}
 
-		result := runSingle(t, fake, gate)
+		result := runEnqueue(context.Background(), testOptions(42), fake, gate, sleeper)
 
 		assertStatus(t, result, 0)
 		assertContains(t, "stdout", result.stdout, "its checks changed after the watch; watching again")
-		if fake.countWatchCalls() != 2 {
-			t.Errorf("watches = %d, want 2", fake.countWatchCalls())
+		if count := fake.countExact("pr", "checks", "42", "--json", "name,bucket,startedAt"); count != 3 {
+			t.Errorf("checks reads = %d, want 3", count)
+		}
+		if !slices.Equal(sleeper.delays, []time.Duration{4 * time.Second}) {
+			t.Errorf("sleeps = %v, want one settle delay", sleeper.delays)
 		}
 	})
 
 	t.Run("failure on an unchanged head stands after one watch", func(t *testing.T) {
-		fake := newSingle(
-			conflictRoute(42, "MERGEABLE", "CLEAN"),
-			checksWatchRoute(42, failResult(1, "")),
-			checksPlainRoute(42, failResult(1, "")),
-		)
+		fake := newSingle(checksReadRoute(42, checksFail()))
 		gate := &gateStub{calls: nil, results: nil}
+		sleeper := &fakeSleeper{delays: nil, err: nil}
 
-		result := runSingle(t, fake, gate)
+		result := runEnqueue(context.Background(), testOptions(42), fake, gate, sleeper)
 
 		assertStatus(t, result, 1)
 		assertContains(t, "stderr", result.stderr, "checks did not pass")
-		if fake.countWatchCalls() != 1 {
-			t.Errorf("watches = %d, want 1", fake.countWatchCalls())
+		if count := fake.countExact("pr", "checks", "42", "--json", "name,bucket,startedAt"); count != 2 {
+			t.Errorf("checks reads = %d, want 2", count)
 		}
 		assertNotContains(t, "stdout", result.stdout, "enqueueing")
 		assertNotContains(t, "stderr", result.stderr, "could not read its head commit")
@@ -938,10 +923,12 @@ func TestRunCheckWaitAndWatch(t *testing.T) {
 	})
 
 	t.Run("gives up after three watches", func(t *testing.T) {
-		fake := newSingle(
-			checksWatchRoute(42, failResult(1, "")),
-			checksPlainRoute(42, okResult("pass")),
-		)
+		fake := newSingle(checksReadRoute(
+			42,
+			checksFail(), checksPass(),
+			checksFail(), checksPass(),
+			checksFail(), checksPass(),
+		))
 		gate := &gateStub{calls: nil, results: nil}
 		sleeper := &fakeSleeper{delays: nil, err: nil}
 
@@ -951,8 +938,8 @@ func TestRunCheckWaitAndWatch(t *testing.T) {
 		assertContains(t, "stderr", result.stderr, "gave up after 3 watches")
 		assertNotContains(t, "stdout", result.stdout, "enqueueing")
 		assertNotContains(t, "stderr", result.stderr, "could not read its head commit")
-		if fake.countWatchCalls() != 3 {
-			t.Errorf("watches = %d, want 3", fake.countWatchCalls())
+		if count := fake.countExact("pr", "checks", "42", "--json", "name,bucket,startedAt"); count != 6 {
+			t.Errorf("checks reads = %d, want 6", count)
 		}
 		if fake.hasCall("merge-async") {
 			t.Errorf("merge-async called after giving up")
@@ -965,7 +952,7 @@ func TestRunCheckWaitAndWatch(t *testing.T) {
 	t.Run("closed while waiting ends the watch", func(t *testing.T) {
 		fake := newSingle(
 			stateRoute(42, "OPEN", "CLOSED"),
-			checksWatchRoute(42, failResult(1, "")),
+			checksReadRoute(42, checksFail()),
 		)
 		gate := &gateStub{calls: nil, results: nil}
 
@@ -973,8 +960,8 @@ func TestRunCheckWaitAndWatch(t *testing.T) {
 
 		assertStatus(t, result, 1)
 		assertContains(t, "stderr", result.stderr, "was closed while waiting for its checks")
-		if fake.countWatchCalls() != 1 {
-			t.Errorf("watches = %d, want 1", fake.countWatchCalls())
+		if count := fake.countExact("pr", "checks", "42", "--json", "name,bucket,startedAt"); count != 1 {
+			t.Errorf("checks reads = %d, want 1", count)
 		}
 		assertNotContains(t, "stdout", result.stdout, "enqueueing")
 		assertNotContains(t, "stderr", result.stderr, "could not read its head commit")
@@ -986,7 +973,7 @@ func TestRunCheckWaitAndWatch(t *testing.T) {
 	t.Run("conflict appearing while checks register is fatal", func(t *testing.T) {
 		noReport := failResult(1, "no checks reported\n")
 		fake := newSingle(
-			checksPlainRoute(42, noReport),
+			checksReadRoute(42, noReport),
 			newRoute(
 				containsArgs("pr view 42 --json mergeable,mergeStateStatus"),
 				okResult(`{"mergeable":"MERGEABLE","mergeStateStatus":"CLEAN"}`),
@@ -999,9 +986,6 @@ func TestRunCheckWaitAndWatch(t *testing.T) {
 
 		assertStatus(t, result, 1)
 		assertContains(t, "stderr", result.stderr, "has merge conflicts")
-		if fake.hasCall("--watch --fail-fast") {
-			t.Errorf("watch started despite the conflict")
-		}
 		if fake.hasCall("merge-async") {
 			t.Errorf("merge-async called for conflicted PR")
 		}
@@ -1009,18 +993,21 @@ func TestRunCheckWaitAndWatch(t *testing.T) {
 }
 
 func TestRunCheckWaitConfirmationPendingRewatch(t *testing.T) {
-	fake := newSingle(
-		checksWatchRoute(42, failResult(1, "")),
-		checksPlainRoute(42, failResult(8, "")),
-	)
+	fake := newSingle(checksReadRoute(
+		42,
+		checksFail(), checksPending(),
+		checksFail(), checksPending(),
+		checksFail(), checksPending(),
+	))
 	gate := &gateStub{calls: nil, results: nil}
+	sleeper := &fakeSleeper{delays: nil, err: nil}
 
-	result := runSingle(t, fake, gate)
+	result := runEnqueue(context.Background(), testOptions(42), fake, gate, sleeper)
 
 	assertStatus(t, result, 1)
 	assertContains(t, "stdout", result.stdout, "its checks changed after the watch; watching again")
-	if fake.countWatchCalls() != 3 {
-		t.Errorf("watches = %d, want 3", fake.countWatchCalls())
+	if count := fake.countExact("pr", "checks", "42", "--json", "name,bucket,startedAt"); count != 6 {
+		t.Errorf("checks reads = %d, want 6", count)
 	}
 	assertContains(t, "stderr", result.stderr, "gave up after 3 watches")
 	if fake.hasCall("merge-async") {
@@ -1028,9 +1015,36 @@ func TestRunCheckWaitConfirmationPendingRewatch(t *testing.T) {
 	}
 }
 
+func TestTemporarySnapshotReadError(t *testing.T) {
+	for _, testCase := range []struct {
+		name      string
+		err       error
+		temporary bool
+	}{
+		{name: "502 gateway error", err: &proc.Error{Stderr: "gh: HTTP 502: Bad Gateway\n"}, temporary: true},
+		{name: "500 server error", err: &proc.Error{Stderr: "gh: HTTP 500: server error\n"}, temporary: true},
+		{name: "429 rate limit", err: &proc.Error{Stderr: "gh: HTTP 429: Too Many Requests\n"}, temporary: true},
+		{name: "408 timeout", err: &proc.Error{Stderr: "gh: HTTP 408: Request Timeout\n"}, temporary: true},
+		{name: "401 bad credentials", err: &proc.Error{Stderr: "gh: HTTP 401: Bad credentials\n"}, temporary: false},
+		{name: "404 not found", err: &proc.Error{Stderr: "gh: HTTP 404: Not Found\n"}, temporary: false},
+		{name: "parse error", err: fmt.Errorf("unrecognized checks payload"), temporary: false},
+	} {
+		t.Run(testCase.name, func(t *testing.T) {
+			if got := temporarySnapshotReadError(testCase.err); got != testCase.temporary {
+				t.Fatalf(
+					"temporarySnapshotReadError(%v) = %t, want %t",
+					testCase.err,
+					got,
+					testCase.temporary,
+				)
+			}
+		})
+	}
+}
+
 func TestRunCheckWaitUnexpectedFailures(t *testing.T) {
-	t.Run("watch failure reports gh stderr", func(t *testing.T) {
-		fake := newSingle(checksWatchRoute(42, failResult(4, "gh: HTTP 401: Bad credentials\n")))
+	t.Run("watch read failure reports gh stderr", func(t *testing.T) {
+		fake := newSingle(checksReadRoute(42, failResult(4, "gh: HTTP 401: Bad credentials\n")))
 		gate := &gateStub{calls: nil, results: nil}
 		sleeper := &fakeSleeper{delays: nil, err: nil}
 
@@ -1041,8 +1055,8 @@ func TestRunCheckWaitUnexpectedFailures(t *testing.T) {
 		assertContains(t, "stderr", result.stderr, "could not read its required checks")
 		assertNotContains(t, "stderr", result.stderr, "gave up after")
 		assertNotContains(t, "stdout", result.stdout, "its checks changed after the watch")
-		if fake.countWatchCalls() != 1 {
-			t.Errorf("watches = %d, want 1", fake.countWatchCalls())
+		if count := fake.countExact("pr", "checks", "42", "--json", "name,bucket,startedAt"); count != 1 {
+			t.Errorf("checks reads = %d, want 1", count)
 		}
 		if len(sleeper.delays) != 0 {
 			t.Errorf("sleeps = %v, want none after an unexpected watch failure", sleeper.delays)
@@ -1055,59 +1069,151 @@ func TestRunCheckWaitUnexpectedFailures(t *testing.T) {
 		}
 	})
 
-	t.Run("watch status one reports gh stderr", func(t *testing.T) {
-		fake := newSingle(
-			checksWatchRoute(42, failResult(1, "gh: HTTP 502: bad gateway\n"), okResult("pass")),
-			checksPlainRoute(42, okResult("pass")),
-		)
+	t.Run("temporary read failure retries then enqueues", func(t *testing.T) {
+		fake := newSingle(checksReadRoute(
+			42,
+			failResult(4, "gh: HTTP 502: Bad Gateway\n"),
+			checksPass(),
+		))
 		gate := &gateStub{calls: nil, results: nil}
+		sleeper := &fakeSleeper{delays: nil, err: nil}
 
-		result := runSingle(t, fake, gate)
+		result := runEnqueue(context.Background(), testOptions(42), fake, gate, sleeper)
 
 		assertStatus(t, result, 0)
-		assertContains(t, "stderr", result.stderr, "gh: HTTP 502: bad gateway")
-		assertNotContains(t, "stderr", result.stderr, "could not read its required checks")
-		assertContains(t, "stdout", result.stdout, "its checks changed after the watch; watching again")
-		if fake.countWatchCalls() != 2 {
-			t.Errorf("watches = %d, want 2", fake.countWatchCalls())
+		if count := fake.countExact("pr", "checks", "42", "--json", "name,bucket,startedAt"); count != 2 {
+			t.Errorf("checks reads = %d, want 2", count)
+		}
+		if !slices.Equal(sleeper.delays, []time.Duration{2 * time.Second}) {
+			t.Errorf("sleeps = %v, want one retry delay", sleeper.delays)
+		}
+		if !fake.hasCall("merge-async") {
+			t.Errorf("PR was not enqueued after the temporary read failure cleared")
 		}
 	})
 
-	t.Run("confirmation status one reports gh stderr", func(t *testing.T) {
-		fake := newSingle(
-			checksWatchRoute(42, failResult(1, "")),
-			checksPlainRoute(42, failResult(1, "gh: HTTP 500: server error\n")),
-		)
+	t.Run("temporary read failure stops after bounded retries", func(t *testing.T) {
+		fake := newSingle(checksReadRoute(42, failResult(4, "gh: HTTP 500: server error\n")))
 		gate := &gateStub{calls: nil, results: nil}
+		sleeper := &fakeSleeper{delays: nil, err: nil}
 
-		result := runSingle(t, fake, gate)
+		result := runEnqueue(context.Background(), testOptions(42), fake, gate, sleeper)
 
 		assertStatus(t, result, 1)
 		assertContains(t, "stderr", result.stderr, "gh: HTTP 500: server error")
-		assertContains(t, "stderr", result.stderr, "checks did not pass")
-		assertNotContains(t, "stderr", result.stderr, "could not read its required checks")
-		assertNotContains(t, "stdout", result.stdout, "its checks changed after the watch")
-		if fake.countWatchCalls() != 1 {
-			t.Errorf("watches = %d, want 1", fake.countWatchCalls())
+		assertContains(t, "stderr", result.stderr, "could not read its required checks")
+		if count := fake.countExact("pr", "checks", "42", "--json", "name,bucket,startedAt"); count != 31 {
+			t.Errorf("checks reads = %d, want 31", count)
+		}
+		if len(sleeper.delays) != 30 {
+			t.Errorf("sleeps = %d, want 30", len(sleeper.delays))
+		}
+		if fake.hasCall("merge-async") {
+			t.Errorf("PR was enqueued after a temporary read failure exhausted retries")
 		}
 	})
 
-	t.Run("confirmation failure reports gh stderr", func(t *testing.T) {
+	t.Run("temporary read failure stops on cancellation", func(t *testing.T) {
+		ctx, cancel := context.WithCancel(context.Background())
+		fake := newSingle(checksReadRoute(42, failResult(4, "gh: HTTP 502: Bad Gateway\n")))
+		fake.onCall = func(args []string) {
+			if strings.Join(args, " ") == "pr checks 42 --json name,bucket,startedAt" {
+				cancel()
+			}
+		}
+		gate := &gateStub{calls: nil, results: nil}
+		sleeper := &fakeSleeper{delays: nil, err: nil}
+
+		result := runEnqueue(ctx, testOptions(42), fake, gate, sleeper)
+
+		assertStatus(t, result, 1)
+		if len(sleeper.delays) != 0 {
+			t.Errorf("sleeps = %v, want none after cancellation", sleeper.delays)
+		}
+		if count := fake.countExact("pr", "checks", "42", "--json", "name,bucket,startedAt"); count != 1 {
+			t.Errorf("checks reads = %d, want 1 after cancellation", count)
+		}
+		if fake.hasCall("merge-async") {
+			t.Errorf("merge-async called after cancellation")
+		}
+	})
+
+	t.Run("temporary read failure retry sleep cancellation stops", func(t *testing.T) {
+		fake := newSingle(checksReadRoute(42, failResult(4, "gh: HTTP 502: Bad Gateway\n")))
+		sleeper := &fakeSleeper{delays: nil, err: context.Canceled}
+
+		result := runEnqueue(context.Background(), testOptions(42), fake, nil, sleeper)
+
+		assertStatus(t, result, 1)
+		if !slices.Equal(sleeper.delays, []time.Duration{2 * time.Second}) {
+			t.Errorf("sleeps = %v, want the single cancelled retry delay", sleeper.delays)
+		}
+		if count := fake.countExact("pr", "checks", "42", "--json", "name,bucket,startedAt"); count != 1 {
+			t.Errorf("checks reads = %d, want 1 after a cancelled retry sleep", count)
+		}
+		if fake.hasCall("merge-async") {
+			t.Errorf("merge-async called after a cancelled retry sleep")
+		}
+	})
+
+	t.Run("malformed checks output fails immediately", func(t *testing.T) {
+		fake := newSingle(checksReadRoute(42, okResult(`not json`)))
+		gate := &gateStub{calls: nil, results: nil}
+		sleeper := &fakeSleeper{delays: nil, err: nil}
+
+		result := runEnqueue(context.Background(), testOptions(42), fake, gate, sleeper)
+
+		assertStatus(t, result, 1)
+		assertContains(t, "stderr", result.stderr, "could not read its required checks")
+		if count := fake.countExact("pr", "checks", "42", "--json", "name,bucket,startedAt"); count != 1 {
+			t.Errorf("checks reads = %d, want 1", count)
+		}
+		if len(sleeper.delays) != 0 {
+			t.Errorf("sleeps = %v, want none for malformed output", sleeper.delays)
+		}
+		if fake.hasCall("merge-async") {
+			t.Errorf("merge-async called after malformed checks output")
+		}
+	})
+
+	t.Run("failed watch with passing confirmation re-watches", func(t *testing.T) {
+		fake := newSingle(checksReadRoute(42, checksFail(), checksPass(), checksPass()))
+		gate := &gateStub{calls: nil, results: nil}
+		sleeper := &fakeSleeper{delays: nil, err: nil}
+
+		result := runEnqueue(context.Background(), testOptions(42), fake, gate, sleeper)
+
+		assertStatus(t, result, 0)
+		assertContains(t, "stderr", result.stderr, "required checks failed: lint")
+		assertNotContains(t, "stderr", result.stderr, "could not read its required checks")
+		assertContains(t, "stdout", result.stdout, "its checks changed after the watch; watching again")
+		if count := fake.countExact("pr", "checks", "42", "--json", "name,bucket,startedAt"); count != 3 {
+			t.Errorf("checks reads = %d, want 3", count)
+		}
+		if !slices.Equal(sleeper.delays, []time.Duration{4 * time.Second}) {
+			t.Errorf("sleeps = %v, want one settle delay", sleeper.delays)
+		}
+	})
+
+	t.Run("confirmation read failure reports gh stderr", func(t *testing.T) {
 		fake := newSingle(
-			checksWatchRoute(42, failResult(1, "")),
-			checksPlainRoute(42, failResult(4, "gh: HTTP 500: server error\n")),
+			checksReadRoute(42, checksFail(), failResult(4, "gh: HTTP 500: server error\n")),
 		)
 		gate := &gateStub{calls: nil, results: nil}
+		sleeper := &fakeSleeper{delays: nil, err: nil}
 
-		result := runSingle(t, fake, gate)
+		result := runEnqueue(context.Background(), testOptions(42), fake, gate, sleeper)
 
 		assertStatus(t, result, 1)
 		assertContains(t, "stderr", result.stderr, "gh: HTTP 500: server error")
 		assertContains(t, "stderr", result.stderr, "could not read its required checks")
 		assertNotContains(t, "stderr", result.stderr, "gave up after")
 		assertNotContains(t, "stdout", result.stdout, "its checks changed after the watch")
-		if fake.countWatchCalls() != 1 {
-			t.Errorf("watches = %d, want 1", fake.countWatchCalls())
+		if count := fake.countExact("pr", "checks", "42", "--json", "name,bucket,startedAt"); count != 2 {
+			t.Errorf("checks reads = %d, want 2", count)
+		}
+		if !slices.Equal(sleeper.delays, []time.Duration{4 * time.Second}) {
+			t.Errorf("sleeps = %v, want one settle delay", sleeper.delays)
 		}
 		if fake.hasCall("merge-async") {
 			t.Errorf("merge-async called after an unexpected confirmation failure")
@@ -1121,19 +1227,103 @@ func TestRunCheckWaitUnexpectedFailures(t *testing.T) {
 	})
 }
 
-func TestRunSuccessfulCheckOutputMentioningNoChecksDoesNotRetry(t *testing.T) {
-	fake := newSingle(checksPlainRoute(42, okResult("no checks reported")))
+func TestRunCheckWaitTemporaryRefReadRetries(t *testing.T) {
+	t.Run("correlated temporary outage retries without moved head or ref failure", func(t *testing.T) {
+		outage := failResult(4, "gh: HTTP 502: Bad Gateway\n")
+		fake := newSingle(
+			newRoute(
+				containsArgs("pr view 42 --json headRefOid"),
+				outage,
+				okResult(`{"headRefOid":"head-42"}`),
+				outage,
+				okResult(`{"headRefOid":"head-42"}`),
+			),
+			newRoute(
+				containsArgs("pr view 42 --json baseRefName"),
+				outage,
+				okResult(`{"baseRefName":"main"}`),
+				outage,
+				okResult(`{"baseRefName":"main"}`),
+			),
+			checksReadRoute(42, outage, checksPass()),
+		)
+		gate := &gateStub{calls: nil, results: nil}
+		sleeper := &fakeSleeper{delays: nil, err: nil}
+
+		result := runEnqueue(context.Background(), testOptions(42), fake, gate, sleeper)
+
+		assertStatus(t, result, 0)
+		assertNotContains(t, "stdout", result.stdout, "its head moved")
+		assertNotContains(t, "stderr", result.stderr, "could not read its head commit")
+		assertNotContains(t, "stderr", result.stderr, "could not read its base branch")
+		if count := fake.countExact("pr", "checks", "42", "--json", "name,bucket,startedAt"); count != 2 {
+			t.Errorf("checks reads = %d, want 2", count)
+		}
+		headReads := fake.countExact("pr", "view", "42", "--json", "headRefOid")
+		if headReads != 4 {
+			t.Errorf("head reads = %d, want 4", headReads)
+		}
+		baseReads := fake.countExact("pr", "view", "42", "--json", "baseRefName")
+		if baseReads != 4 {
+			t.Errorf("base reads = %d, want 4", baseReads)
+		}
+		if len(sleeper.delays) != 5 {
+			t.Errorf("sleeps = %v, want 5 retry delays", sleeper.delays)
+		}
+		for _, delay := range sleeper.delays {
+			if delay != 2*time.Second {
+				t.Errorf("sleeps = %v, want only retry delays", sleeper.delays)
+				break
+			}
+		}
+		if !fake.hasCall("merge-async") {
+			t.Errorf("PR was not enqueued after the correlated outage cleared")
+		}
+	})
+
+	t.Run("transient base read during ref verification retries then enqueues", func(t *testing.T) {
+		outage := failResult(4, "gh: HTTP 502: Bad Gateway\n")
+		fake := newSingle(
+			newRoute(
+				containsArgs("pr view 42 --json baseRefName"),
+				okResult(`{"baseRefName":"main"}`),
+				outage,
+				okResult(`{"baseRefName":"main"}`),
+			),
+			checksReadRoute(42, checksPass()),
+		)
+		gate := &gateStub{calls: nil, results: nil}
+		sleeper := &fakeSleeper{delays: nil, err: nil}
+
+		result := runEnqueue(context.Background(), testOptions(42), fake, gate, sleeper)
+
+		assertStatus(t, result, 0)
+		assertNotContains(t, "stderr", result.stderr, "could not read its base branch")
+		if calls := countBaseReads(fake); calls != 3 {
+			t.Errorf("base reads = %d, want 3", calls)
+		}
+		if !slices.Equal(sleeper.delays, []time.Duration{2 * time.Second}) {
+			t.Errorf("sleeps = %v, want one retry delay", sleeper.delays)
+		}
+		if !fake.hasCall("merge-async") {
+			t.Errorf("PR was not enqueued after the transient base read cleared")
+		}
+	})
+}
+
+func TestRunEmptyChecksPayloadWaits(t *testing.T) {
+	fake := newSingle(checksReadRoute(42, okResult(`[]`), checksPass()))
 	gate := &gateStub{calls: nil, results: nil}
 	sleeper := &fakeSleeper{delays: nil, err: nil}
 
 	result := runEnqueue(context.Background(), testOptions(42), fake, gate, sleeper)
 
 	assertStatus(t, result, 0)
-	if len(sleeper.delays) != 0 {
-		t.Errorf("sleeps = %v, want none for a successful check read", sleeper.delays)
+	if !slices.Equal(sleeper.delays, []time.Duration{2 * time.Second}) {
+		t.Errorf("sleeps = %v, want one retry delay", sleeper.delays)
 	}
-	if count := fake.countExact("pr", "checks", "42", "--required"); count != 1 {
-		t.Errorf("plain checks calls = %d, want 1", count)
+	if count := fake.countExact("pr", "checks", "42", "--json", "name,bucket,startedAt"); count != 2 {
+		t.Errorf("checks reads = %d, want 2", count)
 	}
 }
 
@@ -1523,7 +1713,7 @@ func TestRunValidation(t *testing.T) {
 
 	t.Run("retry sleep cancellation stops the retry loop", func(t *testing.T) {
 		noReport := failResult(1, "no checks reported\n")
-		fake := newSingle(checksPlainRoute(42, noReport))
+		fake := newSingle(checksReadRoute(42, noReport))
 		gate := &gateStub{calls: nil, results: nil}
 		sleeper := &fakeSleeper{delays: nil, err: context.Canceled}
 
@@ -1893,19 +2083,33 @@ func stackMember(number int, state, mergedAt string) stackFixtureMember {
 const testStackNumber = 900
 
 func stackRoute(members ...stackFixtureMember) *ghRoute {
-	encoded, err := json.Marshal(struct {
-		Number       int                  `json:"number"`
-		PullRequests []stackFixtureMember `json:"pull_requests"`
-	}{
-		Number:       testStackNumber,
-		PullRequests: members,
-	})
-	if err != nil {
-		panic(err)
+	return stackRouteBases([]string{"main"}, members...)
+}
+
+func stackRouteBases(bases []string, members ...stackFixtureMember) *ghRoute {
+	results := make([]fakeResult, len(bases))
+	for index, base := range bases {
+		encoded, err := json.Marshal(struct {
+			Number int `json:"number"`
+			Base   struct {
+				Ref string `json:"ref"`
+			} `json:"base"`
+			PullRequests []stackFixtureMember `json:"pull_requests"`
+		}{
+			Number: testStackNumber,
+			Base: struct {
+				Ref string `json:"ref"`
+			}{Ref: base},
+			PullRequests: members,
+		})
+		if err != nil {
+			panic(err)
+		}
+		results[index] = okResult(string(encoded))
 	}
 	return newRoute(
 		exactArgs("api", "repos/{owner}/{repo}/stacks/900"),
-		okResult(string(encoded)),
+		results...,
 	)
 }
 
@@ -2039,7 +2243,7 @@ func TestRunManualStackRetargetRestore(t *testing.T) {
 			headRoute(41, "a41"),
 			headRoute(42, "b42"),
 			queueRoute(41, queuedOpen, mergedQueue),
-			checksWatchRoute(42, failResult(8, "")),
+			checksReadRoute(42, checksFail()),
 			newRoute(
 				containsArgs("pr edit 42 --base feat-a"),
 				okResult(""),
@@ -2081,8 +2285,8 @@ func TestRunManualStackRetargetRestore(t *testing.T) {
 
 		assertStatus(t, result, 1)
 		assertContains(t, "stderr", result.stderr, "CHANGES_REQUESTED")
-		if count := fake.countExact("pr", "checks", "42", "--required", "--watch", "--fail-fast"); count != 1 {
-			t.Errorf("PR 42 watches = %d, want 1 before the post-watch decision refusal", count)
+		if count := fake.countExact("pr", "checks", "42", "--json", "name,bucket,startedAt"); count != 1 {
+			t.Errorf("PR 42 checks reads = %d, want 1 before the post-watch decision refusal", count)
 		}
 		if !fake.hasCall("pr edit 42 --base feat-a") {
 			t.Errorf("base was not restored after the post-watch decision refusal: %v", fake.joinedCalls())
@@ -2121,8 +2325,8 @@ func TestRunManualStackRetargetRestore(t *testing.T) {
 
 		assertStatus(t, result, 1)
 		assertContains(t, "stderr", result.stderr, "review-gate: PR #42: fail (no-review)")
-		if count := fake.countExact("pr", "checks", "42", "--required", "--watch", "--fail-fast"); count != 1 {
-			t.Errorf("PR 42 watches = %d, want 1 before the post-wait gate refusal", count)
+		if count := fake.countExact("pr", "checks", "42", "--json", "name,bucket,startedAt"); count != 1 {
+			t.Errorf("PR 42 checks reads = %d, want 1 before the post-wait gate refusal", count)
 		}
 		if !fake.hasCall("pr edit 42 --base feat-a") {
 			t.Errorf("base was not restored after the post-watch gate refusal: %v", fake.joinedCalls())
@@ -2243,7 +2447,7 @@ func TestRunManualStackRetargetLifecycle(t *testing.T) {
 
 		assertStatus(t, result, 1)
 		assertContains(t, "stderr", result.stderr, "has merge conflicts")
-		if fake.countExact("pr", "checks", "42", "--required", "--watch", "--fail-fast") != 0 {
+		if fake.countExact("pr", "checks", "42", "--json", "name,bucket,startedAt") != 0 {
 			t.Errorf("PR 42 watched checks on a conflicted base")
 		}
 		if !fake.hasCall("pr edit 42 --base feat-a") {
@@ -2425,7 +2629,7 @@ func TestRunNativeStack(t *testing.T) {
 			t.Errorf("gate PRs = %v, want watch then verify order", gate.pullRequests())
 		}
 		for _, pr := range []int{41, 42, 43} {
-			if fake.countExact("pr", "checks", strconv.Itoa(pr), "--required", "--watch", "--fail-fast") != 1 {
+			if fake.countExact("pr", "checks", strconv.Itoa(pr), "--json", "name,bucket,startedAt") != 1 {
 				t.Errorf("PR %d was not watched exactly once", pr)
 			}
 		}
@@ -2573,6 +2777,35 @@ func TestRunNativeStack(t *testing.T) {
 		}
 	})
 
+	t.Run("incomplete base reads fail closed", func(t *testing.T) {
+		for name, body := range map[string]string{
+			"absent base":      `{"number":900,"pull_requests":[{"number":41,"state":"open"}]}`,
+			"null base":        `{"number":900,"base":null,"pull_requests":[{"number":41,"state":"open"}]}`,
+			"missing base ref": `{"number":900,"base":{},"pull_requests":[{"number":41,"state":"open"}]}`,
+			"empty base ref":   `{"number":900,"base":{"ref":""},"pull_requests":[{"number":41,"state":"open"}]}`,
+		} {
+			t.Run(name, func(t *testing.T) {
+				fake := newMulti(nil,
+					pullStackRoute(41),
+					newRoute(
+						exactArgs("api", "repos/{owner}/{repo}/stacks/900"),
+						okResult(body),
+					),
+				)
+				gate := &gateStub{calls: nil, results: nil}
+
+				result := runEnqueue(context.Background(), nativeOptions(41), fake, gate, nil)
+
+				assertStatus(t, result, 1)
+				assertContains(t, "stderr", result.stderr, "stack 900: could not read its members")
+				assertNotContains(t, "stdout", result.stdout, "already landed")
+				if fake.hasCall("pr checks") || fake.hasCall("merge-async") {
+					t.Errorf("incomplete base read was processed: %v", fake.joinedCalls())
+				}
+			})
+		}
+	})
+
 	t.Run("empty pull requests array is already landed", func(t *testing.T) {
 		fake := newMulti(nil,
 			pullStackRoute(41),
@@ -2645,8 +2878,7 @@ func TestRunNativeStackPreflights(t *testing.T) {
 				stackMember(42, "open", ""),
 				stackMember(43, "open", ""),
 			),
-			checksWatchRoute(42, failResult(1, "")),
-			checksPlainRoute(42, failResult(1, "")),
+			checksReadRoute(42, checksFail()),
 		)
 		gate := &gateStub{calls: nil, results: nil}
 
@@ -2964,8 +3196,12 @@ func TestRunStateReadFailureDuringFailedWatch(t *testing.T) {
 			okResult(`{"state":"OPEN"}`),
 			failResult(1, "gh: state down\n"),
 		),
-		checksWatchRoute(42, failResult(1, "")),
-		checksPlainRoute(42, failResult(1, "")),
+		newRoute(
+			containsArgs("pr view 42 --json state"),
+			okResult(`{"state":"OPEN"}`),
+			failResult(1, "gh: state down\n"),
+		),
+		checksReadRoute(42, checksFail()),
 	)
 	gate := &gateStub{calls: nil, results: nil}
 	sleeper := &fakeSleeper{delays: nil, err: nil}
@@ -2979,24 +3215,28 @@ func TestRunStateReadFailureDuringFailedWatch(t *testing.T) {
 	}
 }
 
-func TestRunMovedHeadWithUnreadableNewHead(t *testing.T) {
+func TestRunMovedHeadWithUnreadableNewHeadFailsFast(t *testing.T) {
 	fake := newSingle(
 		newRoute(
 			containsArgs("pr view 42 --json headRefOid"),
 			okResult(`{"headRefOid":"old-head"}`),
 			failResult(1, "gh: head failed\n"),
-			okResult(`{"headRefOid":"new-head"}`),
-			okResult(`{"headRefOid":"new-head"}`),
 		),
-		checksWatchRoute(42, okResult("pass"), okResult("pass")),
+		checksReadRoute(42, checksPass()),
 	)
 
 	result := runSingle(t, fake, nil)
 
-	assertStatus(t, result, 0)
-	assertContains(t, "stdout", result.stdout, "its head moved to ?; watching the new commit")
-	if !fake.hasCall("sha=new-head") {
-		t.Errorf("enqueue did not pin the new head: %v", fake.joinedCalls())
+	assertStatus(t, result, 1)
+	assertContains(t, "stderr", result.stderr, "gh: head failed")
+	assertContains(t, "stderr", result.stderr, "could not read its head commit")
+	assertNotContains(t, "stdout", result.stdout, "its head moved")
+	assertNotContains(t, "stderr", result.stderr, "gave up after")
+	if reads := fake.countExact("pr", "view", "42", "--json", "headRefOid"); reads != 2 {
+		t.Errorf("head reads = %d, want 2", reads)
+	}
+	if fake.hasCall("merge-async") {
+		t.Errorf("PR was enqueued after an unreadable new head: %v", fake.joinedCalls())
 	}
 }
 
@@ -3066,9 +3306,9 @@ func TestRunUnreviewedGateCancellation(t *testing.T) {
 
 func TestRunWaitForChecksCancellation(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
-	fake := newSingle(checksPlainRoute(42, failResult(1, "no checks reported\n")))
+	fake := newSingle(checksReadRoute(42, failResult(1, "no checks reported\n")))
 	fake.onCall = func(args []string) {
-		if strings.Join(args, " ") == "pr checks 42 --required" {
+		if strings.Join(args, " ") == "pr checks 42 --json name,bucket,startedAt" {
 			cancel()
 		}
 	}
@@ -3092,9 +3332,9 @@ func TestRunWatchAttemptCancellationAndFollowUpFailures(t *testing.T) {
 
 	t.Run("watch cancellation", func(t *testing.T) {
 		ctx, cancel := context.WithCancel(context.Background())
-		fake := newSingle(checksWatchRoute(42, failResult(1, "")))
+		fake := newSingle(checksReadRoute(42, checksFail()))
 		fake.onCall = func(args []string) {
-			if strings.Contains(strings.Join(args, " "), "--watch --fail-fast") {
+			if strings.Join(args, " ") == "pr checks 42 --json name,bucket,startedAt" {
 				cancel()
 			}
 		}
@@ -3106,8 +3346,8 @@ func TestRunWatchAttemptCancellationAndFollowUpFailures(t *testing.T) {
 		if len(sleeper.delays) != 0 {
 			t.Errorf("sleeps = %v, want none after watch cancellation", sleeper.delays)
 		}
-		if fake.countWatchCalls() != 1 {
-			t.Errorf("watches = %d, want 1 after cancellation", fake.countWatchCalls())
+		if count := fake.countExact("pr", "checks", "42", "--json", "name,bucket,startedAt"); count != 1 {
+			t.Errorf("checks reads = %d, want 1 after cancellation", count)
 		}
 		assertNotContains(t, "stderr", result.stderr, "could not read its head commit")
 		if fake.hasCall("merge-async") {
@@ -3116,7 +3356,7 @@ func TestRunWatchAttemptCancellationAndFollowUpFailures(t *testing.T) {
 	})
 
 	t.Run("settle sleep failure", func(t *testing.T) {
-		fake := newSingle(checksWatchRoute(42, failResult(1, "")))
+		fake := newSingle(checksReadRoute(42, checksFail()))
 		sleeper := &fakeSleeper{delays: nil, err: context.Canceled}
 
 		result := runEnqueue(context.Background(), testOptions(42), fake, nil, sleeper)
@@ -3125,8 +3365,8 @@ func TestRunWatchAttemptCancellationAndFollowUpFailures(t *testing.T) {
 		if !slices.Equal(sleeper.delays, []time.Duration{4 * time.Second}) {
 			t.Errorf("sleeps = %v, want the single settle delay", sleeper.delays)
 		}
-		if fake.countWatchCalls() != 1 {
-			t.Errorf("watches = %d, want 1 after the failed settle sleep", fake.countWatchCalls())
+		if count := fake.countExact("pr", "checks", "42", "--json", "name,bucket,startedAt"); count != 1 {
+			t.Errorf("checks reads = %d, want 1 after the failed settle sleep", count)
 		}
 		assertNotContains(t, "stderr", result.stderr, "could not read its head commit")
 	})
@@ -3140,15 +3380,15 @@ func TestRunWatchAttemptCancellationAndFollowUpFailures(t *testing.T) {
 				okResult(cleanConflict),
 				okResult(conflicting),
 			),
-			checksWatchRoute(42, okResult("pass")),
+			checksReadRoute(42, checksPass()),
 		)
 
 		result := runSingle(t, fake, nil)
 
 		assertStatus(t, result, 1)
 		assertContains(t, "stderr", result.stderr, "has merge conflicts")
-		if fake.countWatchCalls() != 1 {
-			t.Errorf("watches = %d, want 1", fake.countWatchCalls())
+		if count := fake.countExact("pr", "checks", "42", "--json", "name,bucket,startedAt"); count != 1 {
+			t.Errorf("checks reads = %d, want 1", count)
 		}
 		assertNotContains(t, "stderr", result.stderr, "could not read its head commit")
 		if fake.hasCall("merge-async") {
@@ -3158,15 +3398,12 @@ func TestRunWatchAttemptCancellationAndFollowUpFailures(t *testing.T) {
 
 	t.Run("confirmation cancellation", func(t *testing.T) {
 		ctx, cancel := context.WithCancel(context.Background())
-		fake := newSingle(
-			checksWatchRoute(42, failResult(1, "")),
-			checksPlainRoute(42, okResult("pass"), okResult("pass")),
-		)
-		plainCalls := 0
+		fake := newSingle(checksReadRoute(42, checksFail(), checksPass()))
+		checkCalls := 0
 		fake.onCall = func(args []string) {
-			if strings.Join(args, " ") == "pr checks 42 --required" {
-				plainCalls++
-				if plainCalls == 2 {
+			if strings.Join(args, " ") == "pr checks 42 --json name,bucket,startedAt" {
+				checkCalls++
+				if checkCalls == 2 {
 					cancel()
 				}
 			}
@@ -3177,8 +3414,8 @@ func TestRunWatchAttemptCancellationAndFollowUpFailures(t *testing.T) {
 		assertStatus(t, result, 1)
 		assertNotContains(t, "stdout", result.stdout, "its checks changed after the watch")
 		assertNotContains(t, "stderr", result.stderr, "could not read its head commit")
-		if fake.countWatchCalls() != 1 {
-			t.Errorf("watches = %d, want 1 after confirmation cancellation", fake.countWatchCalls())
+		if checkCalls != 2 {
+			t.Errorf("checks reads = %d, want 2 after confirmation cancellation", checkCalls)
 		}
 		if fake.hasCall("merge-async") {
 			t.Errorf("merge-async called after confirmation cancellation")
@@ -3193,8 +3430,7 @@ func TestRunWatchAttemptCancellationAndFollowUpFailures(t *testing.T) {
 				okResult(cleanConflict),
 				okResult(conflicting),
 			),
-			checksWatchRoute(42, failResult(1, "")),
-			checksPlainRoute(42, okResult("pass"), okResult("pass")),
+			checksReadRoute(42, checksFail(), checksPass()),
 		)
 
 		result := runSingle(t, fake, nil)
@@ -3202,8 +3438,8 @@ func TestRunWatchAttemptCancellationAndFollowUpFailures(t *testing.T) {
 		assertStatus(t, result, 1)
 		assertContains(t, "stdout", result.stdout, "its checks changed after the watch; watching again")
 		assertContains(t, "stderr", result.stderr, "has merge conflicts")
-		if fake.countWatchCalls() != 1 {
-			t.Errorf("watches = %d, want 1", fake.countWatchCalls())
+		if count := fake.countExact("pr", "checks", "42", "--json", "name,bucket,startedAt"); count != 2 {
+			t.Errorf("checks reads = %d, want 2", count)
 		}
 		assertNotContains(t, "stderr", result.stderr, "could not read its head commit")
 		assertNotContains(t, "stderr", result.stderr, "gave up after")
@@ -3313,7 +3549,7 @@ func TestRunNativeStackWatchFailuresAndQueuedFallback(t *testing.T) {
 			stackRoute(stackMember(41, "open", "")),
 			decisionRoute(41, "APPROVED", "CHANGES_REQUESTED"),
 			reviewsRoute(41, "[]"),
-			checksWatchRoute(41, okResult("pass")),
+			checksReadRoute(41, checksPass()),
 		)
 		gate := &gateStub{calls: nil, results: nil}
 
@@ -3382,7 +3618,7 @@ func TestRunNativeStackWatchFailuresAndQueuedFallback(t *testing.T) {
 		fake := newMulti([]int{41},
 			pullStackRoute(41),
 			stackRoute(stackMember(41, "open", "")),
-			checksWatchRoute(41, okResult("pass")),
+			checksReadRoute(41, checksPass()),
 			newRoute(containsArgs("/pulls/41/merge-async"), okResult("")),
 			queueRoute(41, queuedOpen, mergedQueue),
 		)
@@ -3475,10 +3711,10 @@ func TestRunNilGateUsesDefaultGate(t *testing.T) {
 func TestRunNilSleeperUsesRealSleeper(t *testing.T) {
 	options := testOptions(42)
 	options.RetryDelay = 0
-	fake := newSingle(checksPlainRoute(
+	fake := newSingle(checksReadRoute(
 		42,
 		failResult(1, "no checks reported\n"),
-		okResult("pass"),
+		checksPass(),
 	))
 	gate := &gateStub{calls: nil, results: nil}
 	var stdout, stderr bytes.Buffer
@@ -3493,6 +3729,9 @@ func TestRunNilSleeperUsesRealSleeper(t *testing.T) {
 
 	if status != 0 {
 		t.Fatalf("status = %d, want 0; stdout:\n%s\nstderr:\n%s", status, stdout.String(), stderr.String())
+	}
+	if count := fake.countExact("pr", "checks", "42", "--json", "name,bucket,startedAt"); count < 2 {
+		t.Errorf("checks reads = %d, want at least 2 (failed read and retry)", count)
 	}
 	if !fake.hasCall("merge-async") {
 		t.Errorf("PR was not enqueued with a nil sleeper: %v", fake.joinedCalls())
@@ -3743,23 +3982,59 @@ func TestRunUnreviewedGatePassCancellationRefuses(t *testing.T) {
 	}
 }
 
-func TestRunUnreadableHeadDuringWatchRewatchesUntilGaveUp(t *testing.T) {
-	fake := newSingle(
-		newRoute(
-			containsArgs("pr view 42 --json headRefOid"),
-			failResult(1, "gh: head failed\n"),
-		),
-		checksWatchRoute(42, okResult("pass")),
-	)
+func TestRunHeadReadFailureDuringWatchFailsImmediately(t *testing.T) {
+	t.Run("permanent error", func(t *testing.T) {
+		fake := newSingle(
+			newRoute(
+				containsArgs("pr view 42 --json headRefOid"),
+				failResult(1, "gh: head failed\n"),
+			),
+			checksReadRoute(42, checksPass()),
+		)
 
-	result := runSingle(t, fake, nil)
+		result := runSingle(t, fake, nil)
 
-	assertStatus(t, result, 1)
-	assertContains(t, "stdout", result.stdout, "its head moved to ?; watching the new commit")
-	assertContains(t, "stderr", result.stderr, "gave up after 3 watches")
-	if fake.hasCall("merge-async") {
-		t.Errorf("PR was enqueued after unreadable heads: %v", fake.joinedCalls())
-	}
+		assertStatus(t, result, 1)
+		assertContains(t, "stderr", result.stderr, "gh: head failed")
+		assertContains(t, "stderr", result.stderr, "could not read its head commit")
+		assertNotContains(t, "stdout", result.stdout, "its head moved")
+		assertNotContains(t, "stderr", result.stderr, "gave up after")
+		if reads := fake.countExact("pr", "view", "42", "--json", "headRefOid"); reads != 1 {
+			t.Errorf("head reads = %d, want 1", reads)
+		}
+		if count := fake.countExact("pr", "checks", "42", "--json", "name,bucket,startedAt"); count != 0 {
+			t.Errorf("checks reads = %d, want 0", count)
+		}
+		if fake.hasCall("merge-async") {
+			t.Errorf("PR was enqueued after an unreadable head: %v", fake.joinedCalls())
+		}
+	})
+
+	t.Run("empty head response", func(t *testing.T) {
+		fake := newSingle(
+			newRoute(
+				containsArgs("pr view 42 --json headRefOid"),
+				okResult(`{"headRefOid":""}`),
+			),
+			checksReadRoute(42, checksPass()),
+		)
+
+		result := runSingle(t, fake, nil)
+
+		assertStatus(t, result, 1)
+		assertContains(t, "stderr", result.stderr, "could not read its head commit")
+		assertNotContains(t, "stdout", result.stdout, "its head moved")
+		assertNotContains(t, "stderr", result.stderr, "gave up after")
+		if reads := fake.countExact("pr", "view", "42", "--json", "headRefOid"); reads != 1 {
+			t.Errorf("head reads = %d, want 1", reads)
+		}
+		if count := fake.countExact("pr", "checks", "42", "--json", "name,bucket,startedAt"); count != 0 {
+			t.Errorf("checks reads = %d, want 0", count)
+		}
+		if fake.hasCall("merge-async") {
+			t.Errorf("PR was enqueued with an empty head: %v", fake.joinedCalls())
+		}
+	})
 }
 
 func TestRunCarryBackportMarkerSkipsPartialClosingIssuesDecode(t *testing.T) {
@@ -3829,10 +4104,10 @@ func TestNativeStackPendingMembersAcceptsNumberOne(t *testing.T) {
 	fake := newFakeGH(stackRoute(stackMember(1, "open", "")))
 	r := &runner{ctx: context.Background(), ghRunner: fake}
 
-	members, ok := r.nativeStackPendingMembers(testStackNumber)
+	members, base, ok := r.nativeStackPendingMembers(testStackNumber)
 
-	if !ok || !slices.Equal(members, []int{1}) {
-		t.Fatalf("nativeStackPendingMembers = (%v, %t), want ([1], true)", members, ok)
+	if !ok || base != "main" || !slices.Equal(members, []int{1}) {
+		t.Fatalf("nativeStackPendingMembers = (%v, %q, %t), want ([1], main, true)", members, base, ok)
 	}
 }
 
@@ -3893,4 +4168,769 @@ func TestPollQueueMembersTracksStateChange(t *testing.T) {
 	if lastStates[0] != "OPEN" {
 		t.Fatalf("lastStates = %v, want [OPEN]", lastStates)
 	}
+}
+
+func newWatchRunner(
+	ctx context.Context,
+	fake *fakeGH,
+	sleeper *fakeSleeper,
+) (*runner, *bytes.Buffer, *bytes.Buffer) {
+	if sleeper == nil {
+		sleeper = &fakeSleeper{}
+	}
+	var stdout, stderr bytes.Buffer
+	current := &runner{
+		ctx:      ctx,
+		options:  testOptions(42),
+		ghRunner: fake,
+		monitor:  checks.NewMonitor(fake),
+		sleeper:  sleeper,
+		stdout:   &stdout,
+		stderr:   &stderr,
+	}
+	return current, &stdout, &stderr
+}
+
+func TestReadNativeStackBaseResults(t *testing.T) {
+	t.Run("returns the trunk base", func(t *testing.T) {
+		fake := newFakeGH(stackRoute(stackMember(41, "open", "")))
+		current, _, stderr := newWatchRunner(context.Background(), fake, nil)
+
+		base, err := current.readNativeStackBase(testStackNumber)
+
+		if base != "main" || err != nil || stderr.Len() != 0 {
+			t.Fatalf("readNativeStackBase = (%q, %v), stderr %q", base, err, stderr.String())
+		}
+	})
+
+	t.Run("read error returns the command error", func(t *testing.T) {
+		fake := newFakeGH(newRoute(
+			exactArgs("api", "repos/{owner}/{repo}/stacks/900"),
+			failResult(1, "gh: stack down\n"),
+		))
+		current, _, _ := newWatchRunner(context.Background(), fake, nil)
+
+		base, err := current.readNativeStackBase(testStackNumber)
+
+		if base != "" || err == nil {
+			t.Fatalf("readNativeStackBase = (%q, %v), want empty and error", base, err)
+		}
+		if text := proc.Stderr(err); text != "gh: stack down\n" {
+			t.Errorf("stderr = %q, want gh: stack down", text)
+		}
+	})
+
+	t.Run("empty base returns empty without error", func(t *testing.T) {
+		for name, body := range map[string]string{
+			"absent base": `{}`,
+			"empty ref":   `{"base":{"ref":""}}`,
+		} {
+			t.Run(name, func(t *testing.T) {
+				fake := newFakeGH(newRoute(
+					exactArgs("api", "repos/{owner}/{repo}/stacks/900"),
+					okResult(body),
+				))
+				current, _, _ := newWatchRunner(context.Background(), fake, nil)
+
+				base, err := current.readNativeStackBase(testStackNumber)
+
+				if base != "" || err != nil {
+					t.Fatalf("readNativeStackBase = (%q, %v), want empty and nil", base, err)
+				}
+			})
+		}
+	})
+}
+
+func TestVerifyNativeStackBaseActions(t *testing.T) {
+	t.Run("same base is stable", func(t *testing.T) {
+		fake := newFakeGH(stackRoute(stackMember(41, "open", "")))
+		current, stdout, _ := newWatchRunner(context.Background(), fake, nil)
+
+		if action := current.verifyNativeStackBase(testStackNumber, "main"); action != watchRefsStable {
+			t.Fatalf("verifyNativeStackBase = %v, want watchRefsStable", action)
+		}
+		if stdout.Len() != 0 {
+			t.Errorf("stdout = %q, want empty", stdout.String())
+		}
+	})
+
+	t.Run("transient trunk base read retries", func(t *testing.T) {
+		outage := failResult(4, "gh: HTTP 502: Bad Gateway\n")
+		fake := newFakeGH(newRoute(
+			exactArgs("api", "repos/{owner}/{repo}/stacks/900"),
+			outage,
+			okResult(`{"base":{"ref":"main"}}`),
+		))
+		sleeper := &fakeSleeper{}
+		current, stdout, stderr := newWatchRunner(context.Background(), fake, sleeper)
+
+		if action := current.verifyNativeStackBase(testStackNumber, "main"); action != watchRefsStable {
+			t.Fatalf("verifyNativeStackBase = %v, want watchRefsStable", action)
+		}
+		if stdout.Len() != 0 || stderr.Len() != 0 {
+			t.Errorf("stdout = %q, stderr = %q, want empty", stdout.String(), stderr.String())
+		}
+		if !slices.Equal(sleeper.delays, []time.Duration{2 * time.Second}) {
+			t.Errorf("sleeps = %v, want one retry delay", sleeper.delays)
+		}
+	})
+
+	t.Run("moved base fails with retry diagnostic", func(t *testing.T) {
+		fake := newFakeGH(stackRouteBases([]string{"release/1.0"}, stackMember(41, "open", "")))
+		current, stdout, _ := newWatchRunner(context.Background(), fake, nil)
+
+		if action := current.verifyNativeStackBase(testStackNumber, "main"); action != watchRefsFail {
+			t.Fatalf("verifyNativeStackBase = %v, want watchRefsFail", action)
+		}
+		assertContains(
+			t,
+			"stdout",
+			stdout.String(),
+			"its trunk base moved from main to release/1.0; run the landing again",
+		)
+	})
+
+	t.Run("base read failure fails", func(t *testing.T) {
+		fake := newFakeGH(newRoute(
+			exactArgs("api", "repos/{owner}/{repo}/stacks/900"),
+			failResult(1, "gh: stack down\n"),
+		))
+		current, _, stderr := newWatchRunner(context.Background(), fake, nil)
+
+		if action := current.verifyNativeStackBase(testStackNumber, "main"); action != watchRefsFail {
+			t.Fatalf("verifyNativeStackBase = %v, want watchRefsFail", action)
+		}
+		assertContains(t, "stderr", stderr.String(), "could not read its trunk base")
+	})
+}
+
+func TestReadWatchBaseResults(t *testing.T) {
+	t.Run("returns base on success", func(t *testing.T) {
+		fake := newFakeGH(baseRoute(42, "main"))
+		current, _, stderr := newWatchRunner(context.Background(), fake, nil)
+
+		base, ok := current.readWatchBase(42)
+
+		if base != "main" || !ok || stderr.Len() != 0 {
+			t.Fatalf("readWatchBase = (%q, %t), stderr %q", base, ok, stderr.String())
+		}
+	})
+
+	t.Run("rejects empty base", func(t *testing.T) {
+		fake := newFakeGH(newRoute(
+			containsArgs("pr view 42 --json baseRefName"),
+			okResult(`{"baseRefName":""}`),
+		))
+		current, _, stderr := newWatchRunner(context.Background(), fake, nil)
+
+		base, ok := current.readWatchBase(42)
+
+		if base != "" || ok {
+			t.Fatalf("readWatchBase = (%q, %t), want empty and false", base, ok)
+		}
+		assertContains(t, "stderr", stderr.String(), "could not read its base branch")
+	})
+
+	t.Run("reports command stderr on read error", func(t *testing.T) {
+		fake := newFakeGH(newRoute(
+			containsArgs("pr view 42 --json baseRefName"),
+			failResult(1, "gh: base down\n"),
+		))
+		current, _, stderr := newWatchRunner(context.Background(), fake, nil)
+
+		base, ok := current.readWatchBase(42)
+
+		if base != "" || ok {
+			t.Fatalf("readWatchBase = (%q, %t), want empty and false", base, ok)
+		}
+		assertContains(t, "stderr", stderr.String(), "gh: base down")
+		assertContains(t, "stderr", stderr.String(), "could not read its base branch")
+	})
+
+	t.Run("canceled context returns false without diagnostic", func(t *testing.T) {
+		ctx, cancel := context.WithCancel(context.Background())
+		cancel()
+		fake := newFakeGH()
+		current, _, stderr := newWatchRunner(ctx, fake, nil)
+
+		base, ok := current.readWatchBase(42)
+
+		if base != "" || ok || stderr.Len() != 0 {
+			t.Fatalf("readWatchBase = (%q, %t), stderr %q", base, ok, stderr.String())
+		}
+	})
+}
+
+func TestReadWatchHeadResults(t *testing.T) {
+	t.Run("returns head on success", func(t *testing.T) {
+		fake := newFakeGH(headRoute(42, "head"))
+		current, _, stderr := newWatchRunner(context.Background(), fake, nil)
+
+		head, ok := current.readWatchHead(42)
+
+		if head != "head" || !ok || stderr.Len() != 0 {
+			t.Fatalf("readWatchHead = (%q, %t), stderr %q", head, ok, stderr.String())
+		}
+	})
+
+	t.Run("transient read failure exhausts retries and reports stderr", func(t *testing.T) {
+		outage := failResult(4, "gh: HTTP 502: Bad Gateway\n")
+		fake := newFakeGH(newRoute(
+			containsArgs("pr view 42 --json headRefOid"),
+			outage,
+		))
+		sleeper := &fakeSleeper{}
+		current, _, stderr := newWatchRunner(context.Background(), fake, sleeper)
+
+		head, ok := current.readWatchHead(42)
+
+		if head != "" || ok {
+			t.Fatalf("readWatchHead = (%q, %t), want empty and false", head, ok)
+		}
+		assertContains(t, "stderr", stderr.String(), "gh: HTTP 502")
+		assertContains(t, "stderr", stderr.String(), "could not read its head commit")
+		if reads := fake.countExact("pr", "view", "42", "--json", "headRefOid"); reads != waitForChecksAttempts+1 {
+			t.Errorf("head reads = %d, want %d", reads, waitForChecksAttempts+1)
+		}
+		if len(sleeper.delays) != waitForChecksAttempts {
+			t.Errorf("sleeps = %d, want %d", len(sleeper.delays), waitForChecksAttempts)
+		}
+	})
+
+	t.Run("permanent read error fails immediately with command stderr", func(t *testing.T) {
+		fake := newFakeGH(newRoute(
+			containsArgs("pr view 42 --json headRefOid"),
+			failResult(1, "gh: head forbidden\n"),
+		))
+		sleeper := &fakeSleeper{}
+		current, _, stderr := newWatchRunner(context.Background(), fake, sleeper)
+
+		head, ok := current.readWatchHead(42)
+
+		if head != "" || ok {
+			t.Fatalf("readWatchHead = (%q, %t), want empty and false", head, ok)
+		}
+		assertContains(t, "stderr", stderr.String(), "gh: head forbidden")
+		assertContains(t, "stderr", stderr.String(), "could not read its head commit")
+		assertNotContains(t, "stderr", stderr.String(), "its head moved")
+		if reads := fake.countExact("pr", "view", "42", "--json", "headRefOid"); reads != 1 {
+			t.Errorf("head reads = %d, want 1", reads)
+		}
+		if len(sleeper.delays) != 0 {
+			t.Errorf("sleeps = %v, want none", sleeper.delays)
+		}
+	})
+
+	t.Run("empty head response fails immediately", func(t *testing.T) {
+		for name, body := range map[string]string{
+			"empty head":   `{"headRefOid":""}`,
+			"missing head": `{}`,
+		} {
+			t.Run(name, func(t *testing.T) {
+				fake := newFakeGH(newRoute(
+					containsArgs("pr view 42 --json headRefOid"),
+					okResult(body),
+				))
+				sleeper := &fakeSleeper{}
+				current, _, stderr := newWatchRunner(context.Background(), fake, sleeper)
+
+				head, ok := current.readWatchHead(42)
+
+				if head != "" || ok {
+					t.Fatalf("readWatchHead = (%q, %t), want empty and false", head, ok)
+				}
+				assertContains(t, "stderr", stderr.String(), "could not read its head commit")
+				assertNotContains(t, "stderr", stderr.String(), "its head moved")
+				if reads := fake.countExact("pr", "view", "42", "--json", "headRefOid"); reads != 1 {
+					t.Errorf("head reads = %d, want 1", reads)
+				}
+				if len(sleeper.delays) != 0 {
+					t.Errorf("sleeps = %v, want none", sleeper.delays)
+				}
+			})
+		}
+	})
+
+	t.Run("interrupted retry sleep stops without diagnostic", func(t *testing.T) {
+		outage := failResult(4, "gh: HTTP 502: Bad Gateway\n")
+		fake := newFakeGH(newRoute(
+			containsArgs("pr view 42 --json headRefOid"),
+			outage,
+		))
+		sleeper := &fakeSleeper{err: context.Canceled}
+		current, _, stderr := newWatchRunner(context.Background(), fake, sleeper)
+
+		head, ok := current.readWatchHead(42)
+
+		if head != "" || ok || stderr.Len() != 0 {
+			t.Fatalf("readWatchHead = (%q, %t), stderr %q", head, ok, stderr.String())
+		}
+		if len(sleeper.delays) != 1 || len(fake.calls) != 1 {
+			t.Errorf("sleeps = %v, reads = %d, want one of each", sleeper.delays, len(fake.calls))
+		}
+	})
+
+	t.Run("canceled context returns false without diagnostic", func(t *testing.T) {
+		ctx, cancel := context.WithCancel(context.Background())
+		cancel()
+		fake := newFakeGH()
+		current, _, stderr := newWatchRunner(ctx, fake, nil)
+
+		head, ok := current.readWatchHead(42)
+
+		if head != "" || ok || stderr.Len() != 0 {
+			t.Fatalf("readWatchHead = (%q, %t), stderr %q", head, ok, stderr.String())
+		}
+	})
+}
+
+func TestWatchAttemptBaseFailureReturnsFinished(t *testing.T) {
+	fake := newSingle(newRoute(
+		containsArgs("pr view 42 --json baseRefName"),
+		failResult(1, "gh: base down\n"),
+		okResult(`{"baseRefName":"main"}`),
+	))
+	current, _, _ := newWatchRunner(context.Background(), fake, nil)
+
+	head, finished, ok := current.watchAttempt(42)
+
+	if head != "" || !finished || ok {
+		t.Fatalf("watchAttempt = (%q, %t, %t), want empty, true, false", head, finished, ok)
+	}
+}
+
+func TestWatchAttemptOnBaseActions(t *testing.T) {
+	t.Run("ref verification failure is fatal", func(t *testing.T) {
+		fake := newSingle(newRoute(
+			containsArgs("pr view 42 --json baseRefName"),
+			failResult(1, "gh: base down\n"),
+		))
+		current, _, _ := newWatchRunner(context.Background(), fake, nil)
+
+		head, finished, ok := current.watchAttemptOnBase(42, "main", true, 0)
+
+		if head != "" || !finished || ok {
+			t.Fatalf("watchAttemptOnBase = (%q, %t, %t), want empty, true, false", head, finished, ok)
+		}
+	})
+
+	t.Run("canceled pending sleep is fatal", func(t *testing.T) {
+		fake := newSingle(checksReadRoute(42, checksPending()))
+		current, _, _ := newWatchRunner(context.Background(), fake, &fakeSleeper{err: context.Canceled})
+
+		head, finished, ok := current.watchAttemptOnBase(42, "main", true, 0)
+
+		if head != "" || !finished || ok {
+			t.Fatalf("watchAttemptOnBase = (%q, %t, %t), want empty, true, false", head, finished, ok)
+		}
+	})
+}
+
+func TestAcquireSnapshotActions(t *testing.T) {
+	t.Run("cancelled context fails", func(t *testing.T) {
+		ctx, cancel := context.WithCancel(context.Background())
+		cancel()
+		fake := newSingle()
+		current, _, _ := newWatchRunner(ctx, fake, nil)
+		attempts := 0
+
+		snapshot, action := current.acquireSnapshot(42, "main", &attempts)
+
+		if action != snapshotFail || snapshot.Required != checks.RequiredPending ||
+			len(snapshot.MissingRequired) != 0 || len(snapshot.FailedRequired) != 0 {
+			t.Fatalf("acquireSnapshot = (%+v, %v), want zero snapshot and snapshotFail", snapshot, action)
+		}
+	})
+
+	t.Run("success resets retry attempts", func(t *testing.T) {
+		fake := newSingle()
+		current, _, _ := newWatchRunner(context.Background(), fake, nil)
+		attempts := 5
+
+		snapshot, action := current.acquireSnapshot(42, "main", &attempts)
+
+		if action != snapshotReady || attempts != 0 || snapshot.Required != checks.RequiredPass {
+			t.Fatalf(
+				"acquireSnapshot = (%+v, %v), attempts %d; want ready pass and reset attempts",
+				snapshot,
+				action,
+				attempts,
+			)
+		}
+	})
+}
+
+func TestVerifyWatchRefsActions(t *testing.T) {
+	t.Run("moved head with conflict fails", func(t *testing.T) {
+		fake := newSingle(
+			headRoute(42, "new-head"),
+			conflictRoute(42, "CONFLICTING", "DIRTY"),
+		)
+		current, _, stderr := newWatchRunner(context.Background(), fake, nil)
+
+		head, action := current.verifyWatchRefs(42, "old-head", "main", true, 0)
+
+		if head != "" || action != watchRefsFail {
+			t.Fatalf("verifyWatchRefs = (%q, %v), want empty and watchRefsFail", head, action)
+		}
+		assertContains(t, "stderr", stderr.String(), "has merge conflicts")
+	})
+
+	t.Run("moved head without conflict retries attempt", func(t *testing.T) {
+		fake := newSingle(
+			headRoute(42, "new-head"),
+			conflictRoute(42, "MERGEABLE", "CLEAN"),
+		)
+		current, stdout, _ := newWatchRunner(context.Background(), fake, nil)
+
+		head, action := current.verifyWatchRefs(42, "old-head", "main", true, 0)
+
+		if head != "" || action != watchRefsRetryAttempt {
+			t.Fatalf("verifyWatchRefs = (%q, %v), want empty and watchRefsRetryAttempt", head, action)
+		}
+		assertContains(t, "stdout", stdout.String(), "its head moved to new-head")
+	})
+
+	t.Run("untracked base returns stable head", func(t *testing.T) {
+		fake := newSingle(headRoute(42, "head"))
+		current, _, _ := newWatchRunner(context.Background(), fake, nil)
+
+		head, action := current.verifyWatchRefs(42, "head", "main", false, 0)
+
+		if head != "head" || action != watchRefsStable {
+			t.Fatalf("verifyWatchRefs = (%q, %v), want head and watchRefsStable", head, action)
+		}
+	})
+
+	t.Run("transient head read error retries without reporting a move", func(t *testing.T) {
+		outage := failResult(4, "gh: HTTP 502: Bad Gateway\n")
+		fake := newSingle(newRoute(
+			containsArgs("pr view 42 --json headRefOid"),
+			outage,
+			okResult(`{"headRefOid":"head"}`),
+		))
+		sleeper := &fakeSleeper{}
+		current, stdout, stderr := newWatchRunner(context.Background(), fake, sleeper)
+
+		head, action := current.verifyWatchRefs(42, "head", "main", false, 0)
+
+		if head != "head" || action != watchRefsStable {
+			t.Fatalf("verifyWatchRefs = (%q, %v), want head and watchRefsStable", head, action)
+		}
+		assertNotContains(t, "stdout", stdout.String(), "its head moved")
+		assertNotContains(t, "stderr", stderr.String(), "could not read its head commit")
+		if !slices.Equal(sleeper.delays, []time.Duration{2 * time.Second}) {
+			t.Errorf("sleeps = %v, want one retry delay", sleeper.delays)
+		}
+	})
+
+	t.Run("transient base read error retries", func(t *testing.T) {
+		outage := failResult(4, "gh: HTTP 502: Bad Gateway\n")
+		fake := newSingle(
+			headRoute(42, "head"),
+			newRoute(
+				containsArgs("pr view 42 --json baseRefName"),
+				outage,
+				okResult(`{"baseRefName":"main"}`),
+			),
+		)
+		sleeper := &fakeSleeper{}
+		current, _, stderr := newWatchRunner(context.Background(), fake, sleeper)
+
+		head, action := current.verifyWatchRefs(42, "head", "main", true, 0)
+
+		if head != "head" || action != watchRefsStable {
+			t.Fatalf("verifyWatchRefs = (%q, %v), want head and watchRefsStable", head, action)
+		}
+		assertNotContains(t, "stderr", stderr.String(), "could not read its base branch")
+		if !slices.Equal(sleeper.delays, []time.Duration{2 * time.Second}) {
+			t.Errorf("sleeps = %v, want one retry delay", sleeper.delays)
+		}
+	})
+
+	t.Run("base read error fails with command stderr", func(t *testing.T) {
+		fake := newSingle(
+			headRoute(42, "head"),
+			newRoute(
+				containsArgs("pr view 42 --json baseRefName"),
+				failResult(1, "gh: base down\n"),
+			),
+		)
+		current, _, stderr := newWatchRunner(context.Background(), fake, nil)
+
+		head, action := current.verifyWatchRefs(42, "head", "main", true, 0)
+
+		if head != "" || action != watchRefsFail {
+			t.Fatalf("verifyWatchRefs = (%q, %v), want empty and watchRefsFail", head, action)
+		}
+		assertContains(t, "stderr", stderr.String(), "gh: base down")
+		assertContains(t, "stderr", stderr.String(), "could not read its base branch")
+	})
+
+	t.Run("empty base fails", func(t *testing.T) {
+		fake := newSingle(
+			headRoute(42, "head"),
+			newRoute(
+				containsArgs("pr view 42 --json baseRefName"),
+				okResult(`{"baseRefName":""}`),
+			),
+		)
+		current, _, stderr := newWatchRunner(context.Background(), fake, nil)
+
+		head, action := current.verifyWatchRefs(42, "head", "main", true, 0)
+
+		if head != "" || action != watchRefsFail {
+			t.Fatalf("verifyWatchRefs = (%q, %v), want empty and watchRefsFail", head, action)
+		}
+		assertContains(t, "stderr", stderr.String(), "could not read its base branch")
+	})
+
+	t.Run("canceled base read fails", func(t *testing.T) {
+		ctx, cancel := context.WithCancel(context.Background())
+		defer cancel()
+		fake := newSingle(headRoute(42, "head"))
+		fake.onCall = cancelOnNthBaseRead(cancel, 1)
+		current, _, stderr := newWatchRunner(ctx, fake, nil)
+
+		head, action := current.verifyWatchRefs(42, "head", "main", true, 0)
+
+		if head != "" || action != watchRefsFail {
+			t.Fatalf("verifyWatchRefs = (%q, %v), want empty and watchRefsFail", head, action)
+		}
+		assertNotContains(t, "stderr", stderr.String(), "could not read its base branch")
+	})
+
+	t.Run("interrupted head retry fails", func(t *testing.T) {
+		outage := failResult(4, "gh: HTTP 502: Bad Gateway\n")
+		fake := newSingle(newRoute(
+			containsArgs("pr view 42 --json headRefOid"),
+			outage,
+		))
+		sleeper := &fakeSleeper{err: context.Canceled}
+		current, _, stderr := newWatchRunner(context.Background(), fake, sleeper)
+
+		head, action := current.verifyWatchRefs(42, "head", "main", false, 0)
+
+		if head != "" || action != watchRefsFail || stderr.Len() != 0 {
+			t.Fatalf("verifyWatchRefs = (%q, %v), stderr %q", head, action, stderr.String())
+		}
+	})
+}
+
+func TestSettleFailedAttemptOutcomes(t *testing.T) {
+	t.Run("empty head confirms as moved", func(t *testing.T) {
+		fake := newSingle(
+			headRoute(42, ""),
+			conflictRoute(42, "MERGEABLE", "CLEAN"),
+		)
+		current, stdout, _ := newWatchRunner(context.Background(), fake, &fakeSleeper{})
+
+		head, finished, ok := current.settleFailedAttempt(42, "", "main", []string{"lint"}, false)
+
+		if head != "" || finished || ok {
+			t.Fatalf("settleFailedAttempt = (%q, %t, %t), want empty, false, false", head, finished, ok)
+		}
+		assertContains(t, "stdout", stdout.String(), "its head moved to ?; watching the new commit")
+	})
+
+	t.Run("moved head with conflict is fatal", func(t *testing.T) {
+		fake := newSingle(
+			headRoute(42, "new-head"),
+			conflictRoute(42, "CONFLICTING", "DIRTY"),
+		)
+		current, stdout, stderr := newWatchRunner(context.Background(), fake, &fakeSleeper{})
+
+		head, finished, ok := current.settleFailedAttempt(42, "old-head", "main", []string{"lint"}, false)
+
+		if head != "" || !finished || ok {
+			t.Fatalf("settleFailedAttempt = (%q, %t, %t), want empty, true, false", head, finished, ok)
+		}
+		assertContains(t, "stdout", stdout.String(), "its head moved to new-head")
+		assertContains(t, "stderr", stderr.String(), "has merge conflicts")
+	})
+
+	t.Run("base move retries without confirmation read", func(t *testing.T) {
+		fake := newSingle(
+			headRoute(42, "head"),
+			newRoute(
+				containsArgs("pr view 42 --json baseRefName"),
+				okResult(`{"baseRefName":"release/1.0"}`),
+			),
+			checksReadRoute(42, checksPass()),
+		)
+		current, stdout, _ := newWatchRunner(context.Background(), fake, &fakeSleeper{})
+
+		head, finished, ok := current.settleFailedAttempt(42, "head", "main", []string{"lint"}, true)
+
+		if head != "" || finished || ok {
+			t.Fatalf("settleFailedAttempt = (%q, %t, %t), want empty, false, false", head, finished, ok)
+		}
+		assertContains(t, "stdout", stdout.String(), "its base moved to release/1.0")
+		assertNotContains(t, "stdout", stdout.String(), "its checks changed after the watch")
+		if count := fake.countExact("pr", "checks", "42", "--json", "name,bucket,startedAt"); count != 0 {
+			t.Errorf("checks reads = %d, want 0 after a base move", count)
+		}
+	})
+
+	t.Run("changed confirmation with conflict is fatal", func(t *testing.T) {
+		fake := newSingle(
+			headRoute(42, "head"),
+			conflictRoute(42, "CONFLICTING", "DIRTY"),
+			checksReadRoute(42, checksPass()),
+		)
+		current, stdout, stderr := newWatchRunner(context.Background(), fake, &fakeSleeper{})
+
+		head, finished, ok := current.settleFailedAttempt(42, "head", "main", []string{"lint"}, false)
+
+		if head != "" || !finished || ok {
+			t.Fatalf("settleFailedAttempt = (%q, %t, %t), want empty, true, false", head, finished, ok)
+		}
+		assertContains(t, "stdout", stdout.String(), "its checks changed after the watch; watching again")
+		assertContains(t, "stderr", stderr.String(), "has merge conflicts")
+	})
+}
+
+func TestVerifySettleBaseActions(t *testing.T) {
+	t.Run("read error fails with command stderr", func(t *testing.T) {
+		fake := newFakeGH(newRoute(
+			containsArgs("pr view 42 --json baseRefName"),
+			failResult(1, "gh: base down\n"),
+		))
+		current, _, stderr := newWatchRunner(context.Background(), fake, nil)
+
+		action := current.verifySettleBase(42, "main")
+
+		if action != watchRefsFail {
+			t.Fatalf("verifySettleBase = %v, want watchRefsFail", action)
+		}
+		assertContains(t, "stderr", stderr.String(), "gh: base down")
+		assertContains(t, "stderr", stderr.String(), "could not read its base branch")
+	})
+
+	t.Run("empty base fails", func(t *testing.T) {
+		fake := newFakeGH(newRoute(
+			containsArgs("pr view 42 --json baseRefName"),
+			okResult(`{"baseRefName":""}`),
+		))
+		current, _, stderr := newWatchRunner(context.Background(), fake, nil)
+
+		action := current.verifySettleBase(42, "main")
+
+		if action != watchRefsFail {
+			t.Fatalf("verifySettleBase = %v, want watchRefsFail", action)
+		}
+		assertContains(t, "stderr", stderr.String(), "could not read its base branch")
+	})
+
+	t.Run("moved base retries", func(t *testing.T) {
+		fake := newFakeGH(newRoute(
+			containsArgs("pr view 42 --json baseRefName"),
+			okResult(`{"baseRefName":"release/1.0"}`),
+		))
+		current, stdout, _ := newWatchRunner(context.Background(), fake, nil)
+
+		action := current.verifySettleBase(42, "main")
+
+		if action != watchRefsRetryAttempt {
+			t.Fatalf("verifySettleBase = %v, want watchRefsRetryAttempt", action)
+		}
+		assertContains(t, "stdout", stdout.String(), "its base moved to release/1.0")
+	})
+
+	t.Run("same base is stable", func(t *testing.T) {
+		fake := newFakeGH(baseRoute(42, "main"))
+		current, _, _ := newWatchRunner(context.Background(), fake, nil)
+
+		action := current.verifySettleBase(42, "main")
+
+		if action != watchRefsStable {
+			t.Fatalf("verifySettleBase = %v, want watchRefsStable", action)
+		}
+	})
+}
+
+func cancelOnNthBaseRead(cancel context.CancelFunc, target int) func([]string) {
+	calls := 0
+	return func(args []string) {
+		if strings.Join(args, " ") != "pr view 42 --json baseRefName" {
+			return
+		}
+		calls++
+		if calls == target {
+			cancel()
+		}
+	}
+}
+
+func countBaseReads(fake *fakeGH) int {
+	calls := 0
+	for _, call := range fake.joinedCalls() {
+		if call == "pr view 42 --json baseRefName" {
+			calls++
+		}
+	}
+	return calls
+}
+
+func TestVerifyWatchRefsHeadReadFailures(t *testing.T) {
+	t.Run("interrupted head retry sleep fails refs", func(t *testing.T) {
+		outage := failResult(4, "gh: HTTP 502: Bad Gateway\n")
+		fake := newFakeGH(newRoute(
+			containsArgs("pr view 42 --json headRefOid"),
+			outage,
+		))
+		sleeper := &fakeSleeper{err: context.Canceled}
+		current, _, _ := newWatchRunner(context.Background(), fake, sleeper)
+
+		head, action := current.verifyWatchRefs(42, "head", "main", false, 0)
+
+		if head != "" || action != watchRefsFail {
+			t.Fatalf("verifyWatchRefs = (%q, %v), want empty and watchRefsFail", head, action)
+		}
+	})
+
+	t.Run("canceled context fails refs", func(t *testing.T) {
+		ctx, cancel := context.WithCancel(context.Background())
+		cancel()
+		current, _, _ := newWatchRunner(ctx, newFakeGH(), nil)
+
+		head, action := current.verifyWatchRefs(42, "head", "main", false, 0)
+
+		if head != "" || action != watchRefsFail {
+			t.Fatalf("verifyWatchRefs = (%q, %v), want empty and watchRefsFail", head, action)
+		}
+	})
+}
+
+func TestVerifyNativeStackBaseReadFailures(t *testing.T) {
+	t.Run("interrupted trunk retry sleep fails", func(t *testing.T) {
+		outage := failResult(4, "gh: HTTP 502: Bad Gateway\n")
+		fake := newFakeGH(newRoute(
+			exactArgs("api", "repos/{owner}/{repo}/stacks/900"),
+			outage,
+		))
+		sleeper := &fakeSleeper{err: context.Canceled}
+		current, _, stderr := newWatchRunner(context.Background(), fake, sleeper)
+
+		if action := current.verifyNativeStackBase(testStackNumber, "main"); action != watchRefsFail {
+			t.Fatalf("verifyNativeStackBase = %v, want watchRefsFail", action)
+		}
+		if stderr.Len() != 0 {
+			t.Errorf("stderr = %q, want empty", stderr.String())
+		}
+	})
+
+	t.Run("empty trunk base fails with diagnostic", func(t *testing.T) {
+		fake := newFakeGH(newRoute(
+			exactArgs("api", "repos/{owner}/{repo}/stacks/900"),
+			okResult(`{"base":{}}`),
+		))
+		current, _, stderr := newWatchRunner(context.Background(), fake, nil)
+
+		if action := current.verifyNativeStackBase(testStackNumber, "main"); action != watchRefsFail {
+			t.Fatalf("verifyNativeStackBase = %v, want watchRefsFail", action)
+		}
+		assertContains(t, "stderr", stderr.String(), "could not read its trunk base")
+	})
 }

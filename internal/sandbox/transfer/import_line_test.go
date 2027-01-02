@@ -958,7 +958,7 @@ func TestWriteBackSettingMarksAnUnreviewedLineAskedWithItsReason(t *testing.T) {
 
 	require.True(t, setting.Unreviewed)
 	require.True(t, setting.Asked)
-	require.Equal(t, "the agent wrote it; agents-sandbox has not reviewed it", setting.ConsentDescription)
+	require.Equal(t, "the agent wrote it", setting.ConsentDescription)
 	require.Equal(t, "a table with 1 entry", setting.Shown)
 }
 
@@ -1086,4 +1086,52 @@ func TestShownTypeKeepsTheCountedTypeWhenTheEntryNamesDoNotFit(t *testing.T) {
 
 	require.Equal(t, "a table with 3 entries", shown)
 	require.NotContains(t, shown, "plainname")
+}
+
+func TestClaudeMCPLineShowsTheServerURLOnlyForAServerInTheProjectionDocument(t *testing.T) {
+	t.Parallel()
+	document, err := configdecode.ParseTransfer(configdecode.FormatJSON,
+		[]byte(`{"mcpServers":{"docs":{"type":"http","url":"https://docs.example/mcp"}}}`), 1<<20)
+	require.NoError(t, err)
+	docs := lookupMember(document, "mcpServers", "docs")
+	noURLDocument, err := configdecode.ParseTransfer(configdecode.FormatJSON,
+		[]byte(`{"mcpServers":{"tools":{"command":"npx"}}}`), 1<<20)
+	require.NoError(t, err)
+	tools := lookupMember(noURLDocument, "mcpServers", "tools")
+	texts := &lineTexts{
+		files: map[string][]byte{}, stored: map[string][]HeaderSecret{}, secrets: nil,
+		shortSecrets: nil, unnamed: 0,
+	}
+
+	for name, test := range map[string]struct {
+		file      string
+		document  *configdecode.TransferDocument
+		node      *configdecode.TransferValue
+		mcpServer string
+		want      string
+	}{
+		"projection server with url": {
+			claudeMCPProjectionPath, document, docs, "docs", "https://docs.example/mcp",
+		},
+		"projection setting without a server": {
+			claudeMCPProjectionPath, document, docs, "", "a table with 2 entries: `type`, `url`",
+		},
+		"projection server without url": {
+			claudeMCPProjectionPath, noURLDocument, tools, "tools", "a table with 1 entry: `command`",
+		},
+		"another file with url": {
+			claudeSettingsPath, document, docs, "docs", "a table with 2 entries: `type`, `url`",
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			setting := unitSetting{file: test.file, document: test.document, part: settingPart{
+				paths: [][]string{{"mcpServers", test.mcpServer}},
+				nodes: []*configdecode.TransferValue{test.node}, effects: nil,
+				effect: harmless, leftOut: "", mcpServer: test.mcpServer, savedTogether: false, unreviewed: false,
+			}}
+
+			require.Equal(t, test.want, texts.shown(setting, false))
+		})
+	}
 }

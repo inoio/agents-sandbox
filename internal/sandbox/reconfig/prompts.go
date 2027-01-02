@@ -12,26 +12,23 @@ const (
 	restartKey = "r"
 )
 
-// SelectUI is the role set PromptA and PromptB need: one interactive choice.
+// SelectUI is the role set the VM prompts need: one interactive choice.
 type SelectUI interface {
 	Select(prompt string, choices []termio.Choice, defaultKey string) (string, error)
-}
-
-// PromptA handles the VM recreation prompt when there are active sessions.
-func PromptA(ui SelectUI, changes []Change, n int) (string, error) {
-	return promptVM(ui, changes, n, "rebuilding the VM")
 }
 
 // PromptRestartVM handles the VM stop/start prompt for a live mount
 // modification when there are active sessions.
 func PromptRestartVM(ui SelectUI, changes []Change, n int) (string, error) {
-	return promptVM(ui, changes, n, "restarting the VM")
+	return promptVM(ui, configChangeList(changes), "restarting the VM", n)
 }
 
-func promptVM(ui SelectUI, changes []Change, n int, action string) (string, error) {
+// promptVM asks the keep/quit question for a VM action other clients are
+// attached to. body says what changed.
+func promptVM(ui SelectUI, body, action string, n int) (string, error) {
 	prompt := fmt.Sprintf(
 		"%s\nApplying requires %s, which would disconnect %d active session(s).",
-		configChangeList(changes),
+		body,
 		action,
 		n,
 	)

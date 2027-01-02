@@ -41,9 +41,9 @@ read_if: 'Finding or continuing an active implementation plan; checking whether 
 - `plans/2026-12-31-opencode2-commands.md`
   - Description: Plan for #1407: opencode2 local MCP commands first, `cwd`/`environment` right after so the docs example imports, `formatter` entries next, scripts import last.
   - Read If: #1407 or #1458 step M; opencode2 strict-transfer `mcp`/`formatter` rows; the command offer; a per-profile hookcheck agent.
-- `plans/2027-01-01-claude-mcp-import.md`
-  - Description: Plan for #1772: import claude-code's user-scope MCP servers into a launcher `mcp.json` merged into the VM `~/.claude.json`.
-  - Read If: #1772; claude-code MCP servers; a host import or launcher write involving `~/.claude.json`.
+- `plans/2027-01-02-ask-loosening.md`
+  - Description: Plan for #1830: a learn-mode save asks about a loosening instead of refusing the whole save.
+  - Read If: #1830; `writeback-changed` for permission modes or rules, codex `approval_policy`/`model_provider`/`profile`, or removed restrictions on save.
 - `plans/2027-01-01-ci-capacity-merge-queue.md`
   - Description: CI-capacity subspec 3: label preflight semantics, integration build on the merge queue, release-branch merge queue parity, and a 120m queue timeout.
   - Read If: run-integration/run-msb-journeys labels; integration on merge_group; release/* merge queue; check_response_timeout_minutes; ruleset required contexts.
