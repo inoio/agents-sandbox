@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/google/go-cmp/cmp"
 	"github.com/stretchr/testify/require"
 
 	"github.com/inoio/agents-sandbox/internal/agent"
@@ -59,6 +60,52 @@ func TestManifestChangedDetectsContentAndPresence(t *testing.T) {
 	next, _ := TakeManifest(home, "opencode2")
 	if got := next.Changed(base); len(got) != 1 || got[0] != ".config/opencode/opencode.jsonc" {
 		t.Fatalf("got %v", got)
+	}
+}
+
+func TestManifestChangedIgnoresMetadataWhenHashedContentMatches(t *testing.T) {
+	const (
+		modelsPath = ".pi/agent/models.json"
+		mcpPath    = ".pi/agent/mcp.json"
+	)
+	home := t.TempDir()
+	writeFile(t, home, modelsPath, `{"providers":{"openai":{"model":"a"}}}`)
+	writeFile(t, home, mcpPath, `{"mcpServers":{"docs":{"url":"https://docs.example"}}}`)
+
+	baselineTime := time.Now().Add(-time.Hour)
+	for _, key := range []string{modelsPath, mcpPath} {
+		file := filepath.Join(home, key)
+		require.NoError(t, os.Chtimes(file, baselineTime, baselineTime))
+	}
+	baseline := mustManifest(t, home, "pi")
+
+	nextTime := baselineTime.Add(time.Second)
+	for _, key := range []string{modelsPath, mcpPath} {
+		file := filepath.Join(home, key)
+		require.NoError(t, os.Chtimes(file, nextTime, nextTime))
+	}
+	next := mustManifest(t, home, "pi")
+
+	if diff := cmp.Diff([]string(nil), next.Changed(baseline)); diff != "" {
+		t.Errorf("metadata-only rewrites changed the manifest (-want +got):\n%s", diff)
+	}
+}
+
+func TestManifestChangedDetectsContentWhenMetadataMatches(t *testing.T) {
+	const key = ".pi/agent/models.json"
+	home := t.TempDir()
+	writeFile(t, home, key, `{"providers":{"openai":{"model":"a"}}}`)
+	file := filepath.Join(home, key)
+	modTime := time.Now().Add(-time.Hour)
+	require.NoError(t, os.Chtimes(file, modTime, modTime))
+	baseline := mustManifest(t, home, "pi")
+
+	writeFile(t, home, key, `{"providers":{"openai":{"model":"b"}}}`)
+	require.NoError(t, os.Chtimes(file, modTime, modTime))
+	next := mustManifest(t, home, "pi")
+
+	if diff := cmp.Diff([]string{key}, next.Changed(baseline)); diff != "" {
+		t.Errorf("content change with matching metadata was not detected (-want +got):\n%s", diff)
 	}
 }
 
@@ -363,15 +410,15 @@ func TestChangedSortsItsKeys(t *testing.T) {
 	require.Equal(t, []string{"a", "b", "c"}, next.Changed(baseline))
 }
 
-// TestDiffersComparesFileOnSizeAndMtime: for a file entry, a size or mtime
-// change is a difference even when the hash is unchanged.
-func TestDiffersComparesFileOnSizeAndMtime(t *testing.T) {
-	base := ManifestEntry{Key: "f", Size: 1, ModTime: time.Unix(1, 0), Hash: "h"}
+// TestDiffersComparesOpaqueFileOnSizeAndMtime: an opaque file has no hash, so
+// its size or mtime changes remain evidence.
+func TestDiffersComparesOpaqueFileOnSizeAndMtime(t *testing.T) {
+	base := ManifestEntry{Key: "f", Size: 1, ModTime: time.Unix(1, 0)}
 
 	require.False(t, differs(base, base))
-	require.True(t, differs(ManifestEntry{Key: "f", Size: 2, ModTime: base.ModTime, Hash: "h"}, base),
+	require.True(t, differs(ManifestEntry{Key: "f", Size: 2, ModTime: base.ModTime}, base),
 		"a size change differs")
-	require.True(t, differs(ManifestEntry{Key: "f", Size: 1, ModTime: time.Unix(2, 0), Hash: "h"}, base),
+	require.True(t, differs(ManifestEntry{Key: "f", Size: 1, ModTime: time.Unix(2, 0)}, base),
 		"an mtime change differs")
 }
 
