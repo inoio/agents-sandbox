@@ -8,7 +8,9 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"syscall"
 	"testing"
+	"time"
 
 	"github.com/google/go-cmp/cmp"
 
@@ -1080,6 +1082,87 @@ func TestChangedLoopBuildsDevtoolOnce(t *testing.T) {
 				t.Fatalf("devtool temp dir %s still exists after loop: err=%v", builtDir, err)
 			}
 		})
+	}
+}
+
+// TestChangedLoopCleansDevtoolTempOnSignal pins that an interrupted fast-loop
+// recipe removes its temporary devtool build directory.
+func TestChangedLoopCleansDevtoolTempOnSignal(t *testing.T) {
+	t.Parallel()
+	repo := New(t)
+	makefile, err := os.ReadFile(filepath.Join(repositoryRoot(t), "Makefile"))
+	if err != nil {
+		t.Fatalf("read Makefile: %v", err)
+	}
+	repo.Write("Makefile", string(makefile))
+	repo.Commit("base")
+
+	binDir := t.TempDir()
+	marker := filepath.Join(t.TempDir(), "started")
+	goStub := "#!/bin/sh\n" +
+		"printf started > \"$FAKE_GO_MARKER\"\n" +
+		"sleep 30\n"
+	testutil.WriteExecutable(t, filepath.Join(binDir, "go"), []byte(goStub))
+	tempParent := t.TempDir()
+
+	environ := overlayEnvironment(
+		testutil.GitIsolationEnvironment(
+			os.Environ(),
+		), //testenv:allow the fixture make needs the caller's PATH and toolchain selection
+		map[string]string{
+			"DEVTOOL":        "",
+			"TMPDIR":         tempParent,
+			"FAKE_GO_MARKER": marker,
+			"PATH":           binDir + string(os.PathListSeparator) + envOption("PATH"),
+		},
+	)
+	filtered := make([]string, 0, len(environ)+1)
+	for _, entry := range environ {
+		if !strings.HasPrefix(entry, "MAKEFLAGS=") {
+			filtered = append(filtered, entry)
+		}
+	}
+	filtered = append(filtered, "MAKEFLAGS=")
+
+	cmd := exec.Command(
+		"make", "-s", "-C", repo.Dir(), "-f", filepath.Join(repositoryRoot(t), "Makefile"),
+		"MEMORY_GIB=8", "check-local-changes",
+	)
+	cmd.Env = filtered
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	if err := cmd.Start(); err != nil {
+		t.Fatalf("start make: %v", err)
+	}
+	defer func() {
+		_ = syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL) //testenv:allow the test reaps the process group it started
+	}()
+
+	deadline := time.Now().Add(10 * time.Second)
+	for {
+		if _, err := os.Stat(marker); err == nil {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("timed out waiting for the recipe to start the devtool build")
+		}
+		time.Sleep(10 * time.Millisecond) //testenv:allow the test polls the fake build marker
+	}
+	if err := syscall.Kill(
+		-cmd.Process.Pid,
+		syscall.SIGTERM,
+	); err != nil { //testenv:allow the test interrupts the process group it started
+		t.Fatalf("signal process group: %v", err)
+	}
+	waitErr := cmd.Wait()
+	if waitErr == nil {
+		t.Fatal("make exited 0 after SIGTERM")
+	}
+	entries, err := os.ReadDir(tempParent)
+	if err != nil {
+		t.Fatalf("read temp parent: %v", err)
+	}
+	if len(entries) != 0 {
+		t.Fatalf("temp parent left %d entries after SIGTERM: %v", len(entries), entries)
 	}
 }
 

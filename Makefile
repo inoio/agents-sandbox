@@ -784,9 +784,14 @@ verify:
 # means the script succeeded and found none. The changelog-presence check always
 # runs beside the selected targets: the presence rule otherwise fires only in CI.
 check-local-changes:
-	@if [ -z "$${DEVTOOL:-}" ]; then \
+	@loop_tmp=""; \
+	cleanup() { if [ -n "$$loop_tmp" ]; then rm -rf "$$loop_tmp"; fi; }; \
+	trap cleanup 0; \
+	trap 'cleanup; exit 129' HUP; \
+	trap 'cleanup; exit 130' INT; \
+	trap 'cleanup; exit 143' TERM; \
+	if [ -z "$${DEVTOOL:-}" ]; then \
 		loop_tmp="$$(mktemp -d "$${TMPDIR:-/tmp}/agents-sandbox-devtool.XXXXXX")" || exit 1; \
-		trap 'rm -rf "$$loop_tmp"' 0; \
 		env -u GOOS -u GOARCH CGO_ENABLED=1 GOFLAGS="-trimpath$${GOFLAGS:+ $$GOFLAGS}" \
 			go build -tags microsandbox_ffi_path -o "$$loop_tmp/devtool" ./cmd/devtool || exit 1; \
 		DEVTOOL="$$loop_tmp/devtool"; export DEVTOOL; \
@@ -801,9 +806,14 @@ check-local-changes:
 	$(MAKE) --no-print-directory check-selected TARGETS="$$selected" MODE=local
 
 check-branch-changes:
-	@if [ -z "$${DEVTOOL:-}" ]; then \
+	@loop_tmp=""; \
+	cleanup() { if [ -n "$$loop_tmp" ]; then rm -rf "$$loop_tmp"; fi; }; \
+	trap cleanup 0; \
+	trap 'cleanup; exit 129' HUP; \
+	trap 'cleanup; exit 130' INT; \
+	trap 'cleanup; exit 143' TERM; \
+	if [ -z "$${DEVTOOL:-}" ]; then \
 		loop_tmp="$$(mktemp -d "$${TMPDIR:-/tmp}/agents-sandbox-devtool.XXXXXX")" || exit 1; \
-		trap 'rm -rf "$$loop_tmp"' 0; \
 		env -u GOOS -u GOARCH CGO_ENABLED=1 GOFLAGS="-trimpath$${GOFLAGS:+ $$GOFLAGS}" \
 			go build -tags microsandbox_ffi_path -o "$$loop_tmp/devtool" ./cmd/devtool || exit 1; \
 		DEVTOOL="$$loop_tmp/devtool"; export DEVTOOL; \
@@ -860,8 +870,8 @@ changelog-presence:
 	if [ -n "$$pr" ]; then set -- "$$@" --pr "$$pr"; fi; \
 	ci/check-changelog.sh "$$@"
 
-# Devtool-related test/scripts harnesses in one go test invocation: they all
-# call t.Parallel(), so one process still runs them concurrently.
+# Devtool-related test/scripts harnesses in one go test invocation: the
+# parallel top-level tests still run concurrently in that process.
 devtool-harness-test:
 	$(GOFLAGS_TRIMPATH) CGO_ENABLED=1 go test -tags $(NO_EMBEDDED_FFI_TAG) -count=1 ./test/scripts/ -run 'BackportAudit|ChangedFiles|ChangedPackages|ChangedTargets|CheckDocs|DocsExamples|OpenBackport|EnqueuePr|TestReviewGate|TestPrReview|TestCoderabbitAllowance|TestRequestCoderabbit|TestWaitForChecks|TestWaitForGreptile|TestWaitForReview'
 
