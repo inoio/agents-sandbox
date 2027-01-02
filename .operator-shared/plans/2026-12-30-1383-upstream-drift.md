@@ -90,4 +90,4 @@ paths...>` indented two spaces.
 ## Non-goals
 
 - Changing drift semantics or fetching a configurable remote.
-- Porting `ci/event-base.sh`.
+- Porting the bash base-SHA resolver (later ported in `devtool event-base`).

@@ -465,15 +465,24 @@ func TestCIGuards(t *testing.T) {
 	t.Run("changes re-inlining the merge-base", func(t *testing.T) {
 		t.Parallel()
 		f := newCIGuardsFixture(t)
-		f.replace(".github/workflows/ci.yml", "ci/event-base.sh", `git merge-base origin/main "$GITHUB_SHA"`)
-		ciGuardsExpect(t, f.root, 1, "'changes' does not call ci/event-base.sh")
+		f.replace(
+			".github/workflows/ci.yml",
+			"./scripts/devtool.sh event-base",
+			`git merge-base origin/main "$GITHUB_SHA"`,
+		)
+		ciGuardsExpect(t, f.root, 1, "'changes' does not call ./scripts/devtool.sh event-base")
 	})
 
-	t.Run("changelog not calling ci/event-base.sh", func(t *testing.T) {
+	t.Run("changelog not calling ./scripts/devtool.sh event-base", func(t *testing.T) {
 		t.Parallel()
 		f := newCIGuardsFixture(t)
-		f.replaceNth(".github/workflows/ci.yml", "ci/event-base.sh", `git merge-base origin/main "$GITHUB_SHA"`, 2)
-		ciGuardsExpect(t, f.root, 1, "'changelog' does not call ci/event-base.sh")
+		f.replaceNth(
+			".github/workflows/ci.yml",
+			"./scripts/devtool.sh event-base",
+			`git merge-base origin/main "$GITHUB_SHA"`,
+			2,
+		)
+		ciGuardsExpect(t, f.root, 1, "'changelog' does not call ./scripts/devtool.sh event-base")
 	})
 
 	t.Run("changelog dropping the pull request's own base", func(t *testing.T) {
@@ -514,8 +523,8 @@ func TestCIGuards(t *testing.T) {
 		f := newCIGuardsFixture(t)
 		f.replaceInJob(
 			"changelog",
-			`base=$(GITHUB_SHA="$PR_HEAD_SHA" ci/event-base.sh)`,
-			`base=$(ci/event-base.sh)`,
+			`base=$(GITHUB_SHA="$PR_HEAD_SHA" ./scripts/devtool.sh event-base)`,
+			`base=$(./scripts/devtool.sh event-base)`,
 			false,
 		)
 		ciGuardsExpect(t, f.root, 1, "does not forward PR_HEAD_SHA as GITHUB_SHA")
@@ -562,8 +571,8 @@ func TestCIGuards(t *testing.T) {
 		f := newCIGuardsFixture(t)
 		f.replaceInJob(
 			"changelog",
-			"base=$(GITHUB_SHA=\"$PR_HEAD_SHA\" ci/event-base.sh)\n",
-			"base=$(ci/event-base.sh || true)\n",
+			"base=$(GITHUB_SHA=\"$PR_HEAD_SHA\" ./scripts/devtool.sh event-base)\n",
+			"base=$(./scripts/devtool.sh event-base || true)\n",
 			false,
 		)
 		ciGuardsExpect(t, f.root, 1, "hides a failed base behind '||'")
@@ -586,8 +595,8 @@ func TestCIGuards(t *testing.T) {
 		f := newCIGuardsFixture(t)
 		f.replaceInJob(
 			"changelog",
-			"base=$(GITHUB_SHA=\"$PR_HEAD_SHA\" ci/event-base.sh)\n",
-			"base=$(ci/event-base.sh || :)\n",
+			"base=$(GITHUB_SHA=\"$PR_HEAD_SHA\" ./scripts/devtool.sh event-base)\n",
+			"base=$(./scripts/devtool.sh event-base || :)\n",
 			false,
 		)
 		ciGuardsExpect(t, f.root, 1, "hides a failed base behind '||'")
@@ -610,8 +619,8 @@ func TestCIGuards(t *testing.T) {
 		f := newCIGuardsFixture(t)
 		f.replaceInJob(
 			"changelog",
-			"base=$(GITHUB_SHA=\"$PR_HEAD_SHA\" ci/event-base.sh)\n",
-			"base=$(ci/event-base.sh | cat) || true\n",
+			"base=$(GITHUB_SHA=\"$PR_HEAD_SHA\" ./scripts/devtool.sh event-base)\n",
+			"base=$(./scripts/devtool.sh event-base | cat) || true\n",
 			false,
 		)
 		ciGuardsExpect(t, f.root, 1, "hides a failed base behind '||'")
@@ -654,8 +663,8 @@ func TestCIGuards(t *testing.T) {
 		f := newCIGuardsFixture(t)
 		f.replaceInJob(
 			"changelog",
-			"base=$(GITHUB_SHA=\"$PR_HEAD_SHA\" ci/event-base.sh)\n",
-			"set +Ee\n          base=$(GITHUB_SHA=\"$PR_HEAD_SHA\" ci/event-base.sh)\n",
+			"base=$(GITHUB_SHA=\"$PR_HEAD_SHA\" ./scripts/devtool.sh event-base)\n",
+			"set +Ee\n          base=$(GITHUB_SHA=\"$PR_HEAD_SHA\" ./scripts/devtool.sh event-base)\n",
 			false,
 		)
 		ciGuardsExpect(t, f.root, 1, "disables errexit")
@@ -678,8 +687,8 @@ func TestCIGuards(t *testing.T) {
 		f := newCIGuardsFixture(t)
 		f.replaceInJob(
 			"changelog",
-			"base=$(GITHUB_SHA=\"$PR_HEAD_SHA\" ci/event-base.sh)\n",
-			"set +o errexit\n          base=$(GITHUB_SHA=\"$PR_HEAD_SHA\" ci/event-base.sh)\n",
+			"base=$(GITHUB_SHA=\"$PR_HEAD_SHA\" ./scripts/devtool.sh event-base)\n",
+			"set +o errexit\n          base=$(GITHUB_SHA=\"$PR_HEAD_SHA\" ./scripts/devtool.sh event-base)\n",
 			false,
 		)
 		ciGuardsExpect(t, f.root, 1, "disables errexit")
@@ -690,8 +699,8 @@ func TestCIGuards(t *testing.T) {
 		f := newCIGuardsFixture(t)
 		f.replaceInJob(
 			"changelog",
-			"base=$(GITHUB_SHA=\"$PR_HEAD_SHA\" ci/event-base.sh)\n",
-			"# Never wrap this in `git diff ... || true`: presence is the gate.\n          base=$(GITHUB_SHA=\"$PR_HEAD_SHA\" ci/event-base.sh)\n",
+			"base=$(GITHUB_SHA=\"$PR_HEAD_SHA\" ./scripts/devtool.sh event-base)\n",
+			"# Never wrap this in `git diff ... || true`: presence is the gate.\n          base=$(GITHUB_SHA=\"$PR_HEAD_SHA\" ./scripts/devtool.sh event-base)\n",
 			false,
 		)
 		ciGuardsExpect(t, f.root, 0, "")
@@ -1066,8 +1075,23 @@ func TestCIGuards(t *testing.T) {
 	t.Run("msb PR workflow dropping the gate's base resolver", func(t *testing.T) {
 		t.Parallel()
 		f := newCIGuardsFixture(t)
-		f.removeLines(".github/workflows/msb-pr.yml", "ci/event-base.sh", false)
-		ciGuardsExpect(t, f.root, 1, "msb-pr.yml: the harness gate does not call ci/event-base.sh")
+		f.removeLines(".github/workflows/msb-pr.yml", "./scripts/devtool.sh event-base", false)
+		ciGuardsExpect(t, f.root, 1, "msb-pr.yml: the harness gate does not call ./scripts/devtool.sh event-base")
+	})
+
+	t.Run("msb PR harness event-base token outside harness does not satisfy the gate", func(t *testing.T) {
+		t.Parallel()
+		f := newCIGuardsFixture(t)
+		f.replace(
+			".github/workflows/msb-pr.yml",
+			"if base=$(./scripts/devtool.sh event-base); then",
+			`if base=$(git merge-base origin/main "$GITHUB_SHA"); then`,
+		)
+		f.write(
+			".github/workflows/msb-pr.yml",
+			f.contents(".github/workflows/msb-pr.yml")+"# ./scripts/devtool.sh event-base\n",
+		)
+		ciGuardsExpect(t, f.root, 1, "msb-pr.yml: the harness gate does not call ./scripts/devtool.sh event-base")
 	})
 
 	t.Run("msb PR workflow ungating the suite", func(t *testing.T) {
@@ -2432,7 +2456,7 @@ jobs:
           cache: true
       - name: Classify
         run: |
-          if base=$(ci/event-base.sh); then
+          if base=$(./scripts/devtool.sh event-base); then
             ./scripts/devtool.sh classify-changes /tmp/changed.txt
           fi
 
@@ -2521,7 +2545,7 @@ jobs:
           set -euo pipefail
           code=false
           harness=false
-          if base=$(ci/event-base.sh) && git diff --no-renames --name-only "$base" "$GITHUB_SHA" > /tmp/changed.txt; then
+          if base=$(./scripts/devtool.sh event-base) && git diff --no-renames --name-only "$base" "$GITHUB_SHA" > /tmp/changed.txt; then
             output="$(./scripts/devtool.sh classify-changes /tmp/changed.txt)"
             code="$(sed -n 's/^code=//p' <<<"$output")"
             harness="$(sed -n 's/^harness=//p' <<<"$output")"
@@ -2561,7 +2585,7 @@ jobs:
           PR_AUTHOR: ${{ github.event.pull_request.user.login }}
         run: |
           set -euo pipefail
-          base=$(GITHUB_SHA="$PR_HEAD_SHA" ci/event-base.sh)
+          base=$(GITHUB_SHA="$PR_HEAD_SHA" ./scripts/devtool.sh event-base)
           git diff --no-renames --name-status "$base" "$PR_HEAD_SHA" > /tmp/changed.txt
           args=(--changed-status /tmp/changed.txt --author "$PR_AUTHOR")
           if [ -n "${PR_NUMBER:-}" ]; then

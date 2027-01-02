@@ -25,7 +25,7 @@ read_if: 'Executing #1383 upstream-drift: internal/devtool/drift runner, cmd/dev
 - No merge-base prints `upstream-drift: no merge-base between <base> and HEAD` exit 2; other merge-base failures propagate git stderr and status.
 - Any later unexpected git failure propagates captured stderr and `git.ExitStatus(err)`.
 - Report success always exits 0, drift or not. Do not add to `cancellationAwareCommands`; CLI uses `context.Background()` and `git.DefaultRunner()`.
-- Preserve exact spacing/labels/blank lines and the clean-rebase message; do not touch `ci/event-base.sh`.
+- Preserve exact spacing/labels/blank lines and the clean-rebase message; do not touch the base-SHA resolver (later ported to `devtool event-base`).
 
 ## Review Focus
 

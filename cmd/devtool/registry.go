@@ -475,6 +475,22 @@ var commands = []command{
 			)
 		},
 	},
+	{
+		name:                    "event-base",
+		helpLine:                "  event-base                 Print the base commit SHA for the current GitHub event.",
+		cancellationAware:       false,
+		cancelsChildrenOnSignal: true,
+		run: func(execution commandContext) int {
+			return runEventBase(
+				execution.ctx,
+				execution.args,
+				execution.stdout,
+				execution.stderr,
+				execution.getenv,
+				workingDirectory,
+			)
+		},
+	},
 }
 
 const (

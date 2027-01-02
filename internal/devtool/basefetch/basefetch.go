@@ -147,6 +147,7 @@ func Fetch(ctx context.Context, runner Runner, repo, remote, branch string) (str
 		"core.hooksPath="+hooksDir,
 		"fetch",
 		"--quiet",
+		"--no-tags",
 		"--no-auto-maintenance",
 		"--",
 		remote,

@@ -2,14 +2,14 @@ package scripts
 
 import (
 	"maps"
-	"path/filepath"
 	"testing"
 
 	"github.com/go-git/go-git/v5/plumbing"
 )
 
-// TestEventBase ports every case of the bash harness ci/test-check-event-base.sh,
-// asserting the same exit codes and stdout/stderr substrings for ci/event-base.sh.
+// TestEventBase drives devtool event-base against fixture repositories and
+// asserts the same exit codes and stdout/stderr substrings as the retired bash
+// harness, plus the git-failure propagation contract.
 func TestEventBase(t *testing.T) {
 	t.Parallel()
 	// The resolver decides the base SHA from the GitHub event environment and the
@@ -156,6 +156,25 @@ func TestEventBase(t *testing.T) {
 			t.Errorf("stdout = %q, want %q", result.Stdout, f.tip.String()+"\n")
 		}
 	})
+
+	t.Run("pull_request fetch failure forwards git stderr and fails", func(t *testing.T) {
+		t.Parallel()
+		f := seedEventBaseFixture(t)
+
+		result := runEventBase(t, f, "pull_request", map[string]string{
+			"GITHUB_BASE_REF": "missing",
+			"GITHUB_SHA":      f.feature.String(),
+		})
+
+		if result.Status == 0 {
+			t.Fatalf("status = 0, want non-zero; stdout=%q", result.Stdout)
+		}
+		if result.Stdout != "" {
+			t.Errorf("stdout = %q, want empty", result.Stdout)
+		}
+		assertContains(t, "stderr", result.Stderr, "fatal:")
+		assertContains(t, "stderr", result.Stderr, "event-base: pull_request: cannot fetch origin/missing")
+	})
 }
 
 // eventBaseFixture is the repository and commit hashes the resolver's cases need:
@@ -194,7 +213,7 @@ func seedEventBaseFixture(tb testing.TB) eventBaseFixture {
 	return eventBaseFixture{repo: repo, base: base, tip: tip, feature: feature, child: child}
 }
 
-// runEventBase runs ci/event-base.sh in the fixture with a scrubbed event
+// runEventBase runs devtool event-base in the fixture with a scrubbed event
 // environment, overlaying the event's variables.
 func runEventBase(t *testing.T, f eventBaseFixture, event string, extra map[string]string) ScriptResult {
 	t.Helper()
@@ -207,6 +226,5 @@ func runEventBase(t *testing.T, f eventBaseFixture, event string, extra map[stri
 		"GITHUB_SHA":                  "",
 	}
 	maps.Copy(env, extra)
-	script := filepath.Join(repositoryRoot(t), "ci", "event-base.sh")
-	return RunScript(t, f.repo.Dir(), env, script)
+	return RunDevtool(t, f.repo.Dir(), env, "event-base")
 }

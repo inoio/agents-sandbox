@@ -110,6 +110,7 @@ Subcommands:
   check-base-merge          Verify HEAD merges with the base branch and compiles.
   check-deadcode            Run the dead-code gate over the pinned analysis.
   check-changelog           Validate changelog fragment names, presence, and PR slugs.
+  event-base                 Print the base commit SHA for the current GitHub event.
 
 Exit status: 0 on success (each command documents its other clean or domain
 exit codes); 2 on a usage error; git and gh failures propagate their stderr and

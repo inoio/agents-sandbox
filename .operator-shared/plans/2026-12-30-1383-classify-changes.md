@@ -7,7 +7,7 @@ read_if: 'Implementing #1383 or devtool classify-changes; change classification 
 
 Part of [#1380](https://github.com/inoio/agents-sandbox/issues/1380). This slice is atomic: the Go package, CLI,
 devtool's in-process classifier, workflow calls, and the CI guard's source of truth must move together or there would be
-two classifiers or a broken gate. `ci/event-base.sh` stays in bash (see the #1383 decision) and is not touched.
+two classifiers or a broken gate. The base-SHA resolver stays untouched in this slice (it was later ported to `devtool event-base`).
 
 ## Goal
 
@@ -64,7 +64,7 @@ harness=<true|false>
 - `.github/workflows/ci.yml` `changes` job: add pinned `actions/setup-go` (`go-version-file: .go-version`, `cache: true`,
   same SHA as other jobs) before the classify step; replace `ci/classify-changes.sh /tmp/changed.txt` with
   `./scripts/devtool.sh classify-changes /tmp/changed.txt`, keeping the three-line extraction and fail-closed/tag logic.
-  Keep the `changes` run body pipe-free. `changelog` still calls `ci/event-base.sh` and gains no setup-go.
+  Keep the `changes` run body pipe-free. `changelog` still calls the base resolver and gains no setup-go in that slice; both later move to devtool.
 - `.github/workflows/msb-pr.yml` `harness` job: add pinned `actions/setup-go`; replace
   `ci/classify-changes.sh /tmp/changed.txt | sed -n 's/^harness=//p'` with
   `./scripts/devtool.sh classify-changes /tmp/changed.txt | sed -n 's/^harness=//p'`; keep fail-closed otherwise.
@@ -98,7 +98,7 @@ harness=<true|false>
   `.operator-shared/specs/ci/ci-pipeline.md`, `.operator-shared/specs/ci/quality-gates.md`,
   `.operator-shared/specs/ci/review-gate.md`, `.operator-shared/specs/ci/hosted-msb-workflows.md`,
   `.operator-shared/index/cmd.md`, `.operator-shared/index/tooling.md` and
-  `.operator-shared/specs/testing/shell-script-harnesses.md`. Document that `ci/event-base.sh` remains bash.
+  `.operator-shared/specs/testing/shell-script-harnesses.md`. Document that the base-SHA resolver remains bash in that slice (later ported to `devtool event-base`).
 - `Makefile`: `classify-changes-test` tests the new command; keep `ci-guards-check` targets.
 - Add `changelog.d/<PR>.changed.md`.
 
@@ -110,5 +110,5 @@ harness=<true|false>
 
 ## Non-goals
 
-- Porting `ci/event-base.sh` (stays bash).
+- Porting the bash base-SHA resolver (later ported in `devtool event-base`).
 - Removing the now-unused `DEVTOOL_REPO_ROOT` classifier plumbing from PR-review/CodeRabbit commands (next slice).

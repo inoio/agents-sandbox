@@ -132,10 +132,10 @@ func (c *checker) checkFastPath(
 	changesBlock := ci.block("changes")
 	changelogBlock := ci.block("changelog")
 
-	c.hasToken(changesBlock, "ci/event-base.sh",
-		"ci.yml: 'changes' does not call ci/event-base.sh (the merge-base must not be re-inlined)")
-	c.hasToken(changelogBlock, "ci/event-base.sh",
-		"ci.yml: 'changelog' does not call ci/event-base.sh (the merge-base must not be re-inlined)")
+	c.hasToken(changesBlock, "./scripts/devtool.sh event-base",
+		"ci.yml: 'changes' does not call ./scripts/devtool.sh event-base (the merge-base must not be re-inlined)")
+	c.hasToken(changelogBlock, "./scripts/devtool.sh event-base",
+		"ci.yml: 'changelog' does not call ./scripts/devtool.sh event-base (the merge-base must not be re-inlined)")
 	c.checkChangelogJob(changelogBlock)
 	c.checkChangesStep(changesBlock)
 
@@ -177,8 +177,8 @@ func (c *checker) checkChangelogJob(changelogBlock string) {
 	)
 	c.hasToken(
 		changelogBlock,
-		`base=$(GITHUB_SHA="$PR_HEAD_SHA" ci/event-base.sh)`,
-		"ci.yml: 'changelog' does not forward PR_HEAD_SHA as GITHUB_SHA to ci/event-base.sh; the resolver would read the merge ref",
+		`base=$(GITHUB_SHA="$PR_HEAD_SHA" ./scripts/devtool.sh event-base)`,
+		"ci.yml: 'changelog' does not forward PR_HEAD_SHA as GITHUB_SHA to ./scripts/devtool.sh event-base; the resolver would read the merge ref",
 	)
 	if !blockMatches(changelogBlock, changelogHeadDiffPattern) {
 		c.report("ci.yml: 'changelog' diff does not target PR_HEAD_SHA; a stacked PR would diff the merge ref")
@@ -1011,8 +1011,10 @@ func (c *checker) checkMSBPRGating(content string) {
 	if !blockMatchesFixed(harness, "actions/setup-go@") {
 		c.report("msb-pr.yml: 'harness' is missing actions/setup-go before invoking devtool")
 	}
-	if !blockMatchesFixed(content, "ci/event-base.sh") {
-		c.report("msb-pr.yml: the harness gate does not call ci/event-base.sh (the merge-base must not be re-inlined)")
+	if !blockMatchesFixed(harness, "./scripts/devtool.sh event-base") {
+		c.report(
+			"msb-pr.yml: the harness gate does not call ./scripts/devtool.sh event-base (the merge-base must not be re-inlined)",
+		)
 	}
 	msbJobIf := joinLines(matchingLines(jobs.block("msb"), jobIfPattern))
 	if !strings.Contains(msbJobIf, "needs.harness.outputs.required == 'true'") {

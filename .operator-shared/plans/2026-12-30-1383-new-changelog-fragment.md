@@ -91,4 +91,4 @@ Command: `devtool new-changelog-fragment <type> <description> [<number>]`
 ## Non-goals
 
 - Numbered (`-1`) fragment creation, changing the fragment shape rules, or changing the `gh` query.
-- Porting `ci/event-base.sh`.
+- Porting the bash base-SHA resolver (later ported in `devtool event-base`).

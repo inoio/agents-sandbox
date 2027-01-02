@@ -65,4 +65,4 @@ longer for classification.
 
 - Removing or changing `DEVTOOL_REPO_ROOT` for the launcher or `changed-targets`.
 - Re-splitting classifier logic or changing classification results.
-- Porting `ci/event-base.sh` (stays bash).
+- Porting the bash base-SHA resolver (later ported in `devtool event-base`).

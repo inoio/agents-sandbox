@@ -26,7 +26,7 @@ read_if: 'Executing #1383 classify-changes: rules constants, classify package, p
   - exec: `code=true` or any path matches `^docs/`; the derivation in `classify.go` must contain the exact line `if code || docsPattern.MatchString(path) {`.
   - harness: `^(cmd/agents-sandbox/|internal/agent/|internal/runoptions/|internal/termio/|internal/configpaths/|internal/git/|internal/hostlock/|internal/sysinfo/|internal/sandbox/(analyser/|channel/|detached/|docker/|image/|learn/|learnapply/|msb/|naming/|options/|prepare/|pressure/|readback/|reprovision/|runtime/|session/|transfer/|vm/)|test/msb/|scripts/with-run-lock\.sh$|Makefile$|\.github/workflows/msb)|^go\.(mod|sum)$`.
 - `internal/devtool/classify/rules.go` exposes raw-string constants `InertPattern`, `DocsPattern`, `HarnessPattern`.
-- Do not add `classify-changes` to `cancellationAwareCommands`. `ci/event-base.sh` stays bash and untouched.
+- Do not add `classify-changes` to `cancellationAwareCommands`. The base resolver was later ported separately to `devtool event-base`.
 - Slice is atomic: package, CLI, prreview in-process switch, workflows, guards, fixtures land together. Keep `Classifier` seam and `RepoRoot` plumbing for slice 7.
 
 ## Review Focus
@@ -206,7 +206,7 @@ git commit -m "move change classification workflows to devtool"
 
 **Interfaces:**
 - Consumes: green package/CLI/workflows/guards from prior tasks.
-- Produces: parity through `RunDevtool`, target mapping to new package/command/harness, docs saying `ci/event-base.sh` remains bash.
+- Produces: parity through `RunDevtool`, target mapping to new package/command/harness, docs noting the base resolver was still bash at that point (later ported to `devtool event-base`).
 
 - [ ] **Step 1: Convert parity tests**
 
@@ -214,7 +214,7 @@ Replace `RunScript`/`classifyChangesScript` with `RunDevtool(t, tb.TempDir(), ni
 
 - [ ] **Step 2: Update target mapping and docs**
 
-In `changed.go`, remove `ci/classify-changes.sh` entry; map `internal/devtool/classify/*` to `classify-changes-test` and `ci-guards-check` plus generic Go targets; map `cmd/devtool/classify_changes.go`/test and harness test appropriately; keep `ci/classify-changes.sh` references removed. Update `changed_targets_test.go` cases. Update docs listed to devtool command and note `ci/event-base.sh` remains bash. Add `changelog.d/1383.changed.md`.
+In `changed.go`, remove `ci/classify-changes.sh` entry; map `internal/devtool/classify/*` to `classify-changes-test` and `ci-guards-check` plus generic Go targets; map `cmd/devtool/classify_changes.go`/test and harness test appropriately; keep `ci/classify-changes.sh` references removed. Update `changed_targets_test.go` cases. Update docs listed to devtool command (the base resolver later moved to `devtool event-base`). Add `changelog.d/1383.changed.md`.
 
 - [ ] **Step 3: Run final acceptance**
 

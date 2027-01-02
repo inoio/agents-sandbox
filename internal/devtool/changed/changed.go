@@ -229,8 +229,7 @@ var exactTargetGroups = map[string][]string{
 	"test/scripts/ci_guards_test.go":                {ciGuardsCheck, "ci-guards-check-test"},
 	"ci/check-shell-portability.sh":                 {"shell-portability", "shell-portability-test"},
 	"test/scripts/check_shell_portability_test.go":  {"shell-portability", "shell-portability-test"},
-	"ci/event-base.sh":                              {"event-base-test", ciGuardsCheck},
-	"test/scripts/event_base_test.go":               {"event-base-test", ciGuardsCheck},
+	"test/scripts/event_base_test.go":               {"event-base-test"},
 	"test/scripts/classify_changes_test.go":         {"classify-changes-test", ciGuardsCheck},
 	"ci/report-scheduled-failure.sh":                {"scheduled-failure-test"},
 	"test/scripts/scheduled_failure_test.go":        {"scheduled-failure-test"},
@@ -342,8 +341,12 @@ func addNamedTargets(path string, add func(...string)) bool {
 		path == "cmd/devtool/check_deadcode.go",
 		path == "cmd/devtool/check_deadcode_test.go":
 		return addAndReport(add, deadcodeTest)
+	case shellMatch("internal/devtool/eventbase/*", path),
+		path == "cmd/devtool/event_base.go",
+		path == "cmd/devtool/event_base_test.go":
+		return addAndReport(add, "event-base-test")
 	case shellMatch("internal/devtool/basefetch/*", path):
-		return addAndReport(add, fetchBaseTest)
+		return addAndReport(add, fetchBaseTest, "event-base-test")
 	case shellMatch("cmd/devtool/*.go", path), shellMatch("internal/devtool/*.go", path):
 		add(
 			"backport-audit-test",
