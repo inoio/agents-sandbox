@@ -487,9 +487,9 @@ then follows a policy reviewed against codex 0.180.0, and the file is copied who
   a few display switches, and `model_providers` entries. `keyring` and `ephemeral` are yours to decide: the sandbox
   probably has no keyring, and an ephemeral login is lost. Comments are not copied.
 - `sandbox_mode` imports `read-only` and `danger-full-access`. A host `workspace-write` value is left out, and the
-  [import summary](#choosing-what-to-import) names it with its reason: codex's own sandbox is redundant, the VM is
-  the boundary for codex's commands. Without it, codex keeps the launcher's default (`danger-full-access`), and
-  codex with no sandbox of its own turns `web_search = "cached"` into live search.
+  [import summary](#choosing-what-to-import) names it with its reason: the VM is the boundary for codex's commands.
+  Without it, codex keeps the launcher's default (`danger-full-access`), and codex with no sandbox of its own turns
+  `web_search = "cached"` into live search.
 - Of `features`, only these switches are copied: `shell_tool`, `view_image`, `sleep_tool`, `unified_exec`,
   `shell_snapshot`, `multi_agent`, `goals`, `fast_mode`, `ultrafast_mode`, `image_generation`, `mentions_v2`,
   `prevent_idle_sleep`, `enable_request_compression`, `unbounded_connection_retries` and

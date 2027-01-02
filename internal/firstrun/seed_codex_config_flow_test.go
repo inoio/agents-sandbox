@@ -284,9 +284,9 @@ func TestCodexSeedCopiesAnUnreviewedSettingWithoutTheStrictSwitch(t *testing.T) 
 }
 
 // The seed leaves codex's workspace-write sandbox out and the import summary
-// names it with its reason: the VM is the boundary, so codex's own sandbox is
-// redundant there. The other settings import, and the managed config holds no
-// sandbox_mode, so codex runs as the launcher's system config sets.
+// names it with its reason: the VM is the boundary. The other settings import,
+// and the managed config holds no sandbox_mode, so codex runs as the
+// launcher's system config sets.
 func TestCodexSeedLeavesWorkspaceWriteSandboxOutAndNamesIt(t *testing.T) {
 	host := newCodexHost(
 		t,
@@ -302,14 +302,14 @@ func TestCodexSeedLeavesWorkspaceWriteSandboxOutAndNamesIt(t *testing.T) {
 	require.NotNil(t, sandbox.Refusal, "the summary offers the workspace-write sandbox")
 	require.Equal(
 		t,
-		"codex's own sandbox is redundant: the VM is the boundary, and codex then searches the web live unless `web_search` is `disabled` or `indexed`",
+		"the VM is the boundary, and codex then searches the web live unless `web_search` is `disabled` or `indexed`",
 		sandbox.Refusal.Explanation(),
 	)
 	require.Equal(t, []string{"sandbox_mode"}, result.LeftOutSettings)
 	require.Equal(t, []NotImported{
 		{
 			Item:   "sandbox_mode",
-			Reason: "codex's own sandbox is redundant: the VM is the boundary, and codex then searches the web live unless `web_search` is `disabled` or `indexed`",
+			Reason: "the VM is the boundary, and codex then searches the web live unless `web_search` is `disabled` or `indexed`",
 			File:   host.managed("config.toml"),
 		},
 	}, result.NotImported)
@@ -335,7 +335,7 @@ func TestCodexSeedWithoutATerminalLeavesWorkspaceWriteSandboxOut(t *testing.T) {
 	require.Equal(t, []NotImported{
 		{
 			Item:   "sandbox_mode",
-			Reason: "codex's own sandbox is redundant: the VM is the boundary, and codex then searches the web live unless `web_search` is `disabled` or `indexed`",
+			Reason: "the VM is the boundary, and codex then searches the web live unless `web_search` is `disabled` or `indexed`",
 			File:   host.managed("config.toml"),
 		},
 	}, result.NotImported)
