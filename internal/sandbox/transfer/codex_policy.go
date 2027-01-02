@@ -215,14 +215,15 @@ func (codexPolicy) OmittableEntries(document *configdecode.TransferDocument) [][
 // codexPreviousTarget is the value of keyPath the launch config holds while it
 // matches the baseline, or absenceTarget when both hold none, so a switch can
 // name its old target. ok is false when the launch config no longer holds what
-// the baseline records, so the old target cannot be named.
+// the baseline records, or the held value is no name a question may print, so
+// the old target cannot be named.
 func codexPreviousTarget(ctx *PolicyContext, keyPath []string, absenceTarget string) (string, bool) {
 	if ctx == nil || ctx.Baseline == nil || ctx.Current == nil {
 		return "", false
 	}
 	held := lookupMember(ctx.Current, keyPath...)
 	if held != nil {
-		if held.Kind != configdecode.TransferString {
+		if held.Kind != configdecode.TransferString || !PrintableName(held.Scalar) {
 			return "", false
 		}
 		if comparison, _ := ctx.Baseline.Compare(keyPath, held); comparison != NodeEqual {

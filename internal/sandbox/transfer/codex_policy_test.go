@@ -245,6 +245,13 @@ func TestCodexModelProviderConsentAsksAboutASwitch(t *testing.T) {
 			candidate: codexProviderSwitchCandidate("dove"),
 			current:   "model = \"gpt-5\"\nmodel_provider = \"corp\"\n" + corpProvider(),
 		},
+		"switch whose launch provider is unshowable": {
+			candidate: codexProviderSwitchCandidate("dove"),
+			context: func(t *testing.T, candidate string) *PolicyContext {
+				unshowable := codexProviderSwitchCandidate("corp-abcdef0123456789")
+				return codexConsentContext(t, unshowable, candidate, unshowable)
+			},
+		},
 		"switch without a baseline or launch config": {
 			candidate: codexProviderSwitchCandidate("ollama"),
 			current:   codexProviderSwitchBaseline,
@@ -344,6 +351,11 @@ func TestCodexProfileSwitchConsentNamesBothProfiles(t *testing.T) {
 			baseline:  baseline,
 			candidate: candidateOf(baseline, "corp-abcdef0123456789"),
 			current:   baseline,
+		},
+		"unshowable previous profile": {
+			baseline:  candidateOf(baseline, "corp-abcdef0123456789"),
+			candidate: candidateOf(baseline, "home"),
+			current:   candidateOf(baseline, "corp-abcdef0123456789"),
 		},
 		"non-string target": {
 			baseline:  baseline,

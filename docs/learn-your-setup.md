@@ -552,7 +552,7 @@ refusing: the question names the old and the new target, the old one being what 
 agents-sandbox still recognizes it as the value the session started with, and `openai` when it holds none, because
 codex uses the OpenAI provider without `model_provider`. A switch to a provider id the launcher config no longer
 serves, or to a provider whose entry the session changed, refuses the save; a profile name a line cannot show
-refuses too. The full `profiles` table is fixed: any session change under it refuses the whole save, as does
+refuses too, as does a switch whose old target the line cannot show. The full `profiles` table is fixed: any session change under it refuses the whole save, as does
 removing `profile`, the table or one of its entries. If the session removes an existing `model_provider`, or
 changes or removes an existing `model_providers` entry, or another fixed setting, agents-sandbox
 saves nothing from that session. Removing `sandbox_mode`, `approval_policy` or
