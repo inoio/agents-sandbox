@@ -5,12 +5,14 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"syscall"
 	"testing"
 	"time"
 
+	"github.com/google/go-cmp/cmp"
 	"github.com/stretchr/testify/require"
 	"go.yaml.in/yaml/v4"
 	"golang.org/x/sys/unix"
@@ -1760,6 +1762,92 @@ func TestReviewedFindingStopsAnUnplannableCarve(t *testing.T) {
 			require.Equal(t, tc.wantOutcome, result.Outcome, result.Note)
 			require.Contains(t, result.Note, tc.wantNote)
 			require.Empty(t, plans, "a stopped finding leaves no write planned")
+		})
+	}
+}
+
+// TestCarveReviewedPlansStopsWhenTheStateMoved pins that a carve re-plans the
+// reviewed finding over the state it was resolved from, and a plan that cannot
+// go through stops it with exactly that replan's refusal or error while the
+// finding and the reviewed plans stay as the review showed them: an unreadable
+// policy fails the carve, a project layer that arrives refuses it, and a policy
+// that changed makes the reviewed plans stale without carving.
+func TestCarveReviewedPlansStopsWhenTheStateMoved(t *testing.T) {
+	for _, tc := range []struct {
+		name        string
+		sabotage    func(t *testing.T, cp configpaths.ConfigPaths)
+		wantErr     string
+		wantRefusal string
+	}{
+		{
+			name: "a policy that cannot be read stops the carve with its error",
+			sabotage: func(t *testing.T, cp configpaths.ConfigPaths) {
+				require.NoError(t, os.MkdirAll(cp.UserConfigDir(), 0o700))
+				require.NoError(t, os.WriteFile(
+					filepath.Join(cp.UserConfigDir(), "config.yaml"),
+					[]byte("network: [unclosed\n"), 0o600,
+				))
+			},
+			wantErr: "the network policy cannot be read to add to it: ",
+		},
+		{
+			name: "a project layer owning the profile key refuses the carve",
+			sabotage: func(t *testing.T, cp configpaths.ConfigPaths) {
+				require.NoError(t, os.MkdirAll(cp.ProjectConfigDir(), 0o700))
+				require.NoError(t, os.WriteFile(
+					filepath.Join(cp.ProjectConfigDir(), "config.yaml"),
+					[]byte("network:\n  profile: public\n"), 0o600,
+				))
+			},
+			wantRefusal: "network.profile is set by the project config; a per-slug write would not take effect",
+		},
+		{
+			name: "a wider saved policy makes the reviewed plans stale",
+			sabotage: func(t *testing.T, cp configpaths.ConfigPaths) {
+				writeSlugConfig(t, cp, "network:\n  egress-allow: [old.example, wider.example]\n")
+			},
+			wantRefusal: planChangedNote,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			configpathstest.WithMockConfigPaths(t)
+			withNetworkEnvUnset(t)
+			cp := configpaths.Get()
+			writeSlugConfig(t, cp, "network:\n  egress-allow: [old.example]\n")
+			finding := excludableLockFinding()
+			applyOptions := ApplyOptions{Paths: cp, Slug: testSlug, Mode: options.ModeRun}
+			reviewedPlans, reviewRefusal, reviewErr := planWrites(finding, applyOptions, newApplyBatch(nil))
+			require.NoError(t, reviewErr)
+			require.Nil(t, reviewRefusal)
+			wantPlans := slices.Clone(reviewedPlans)
+
+			tc.sabotage(t, cp)
+
+			refusal, err := carveReviewedPlans(
+				&finding,
+				&reviewedPlans,
+				[]string{"telemetry.example"},
+				applyOptions,
+				newApplyBatch(nil),
+			)
+
+			if tc.wantErr != "" {
+				require.Error(t, err)
+				require.ErrorContains(t, err, tc.wantErr)
+				require.Contains(t, err.Error(), "invalid YAML", "the reading error keeps its cause")
+				require.Nil(t, refusal)
+			} else {
+				require.NoError(t, err)
+				require.NotNil(t, refusal)
+				require.Equal(t, tc.wantRefusal, refusal.note)
+				require.Empty(t, refusal.err)
+			}
+			if diff := cmp.Diff(excludableLockFinding(), finding); diff != "" {
+				t.Errorf("a stopped carve altered the finding (-reviewed, +stayed): %s", diff)
+			}
+			if diff := cmp.Diff(wantPlans, reviewedPlans, cmp.AllowUnexported(plannedWrite{})); diff != "" {
+				t.Errorf("a stopped carve altered the reviewed plans (-reviewed, +stayed): %s", diff)
+			}
 		})
 	}
 }

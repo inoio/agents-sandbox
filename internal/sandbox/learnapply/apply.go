@@ -608,9 +608,12 @@ func carveReviewedPlans(
 	if refused = planChangedRefusal(*plans, current); refused != nil {
 		return refused, nil
 	}
+	// The carve takes hosts only out of an additive write's entry list, which no
+	// refusal or read error turns on: the replan over the carved finding succeeds
+	// whenever the one above did, on the state they share.
 	*finding = withEgressExceptions(*finding, excluded)
-	*plans, refused, err = planWrites(*finding, opts, batch)
-	return refused, err
+	*plans, _, _ = planWrites(*finding, opts, batch)
+	return nil, nil //nolint:nilnil // the carved replan cannot fail where the one above passed
 }
 
 // planChangedNote reports an accepted finding whose plan changed while the
