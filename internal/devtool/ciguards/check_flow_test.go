@@ -476,16 +476,28 @@ func TestCIGuards(t *testing.T) {
 	t.Run("changes re-inlining the merge-base", func(t *testing.T) {
 		t.Parallel()
 		f := newCIGuardsFixture(t)
-		f.replace(".github/workflows/ci.yml", "./scripts/devtool.sh event-base", `git merge-base origin/main "$GITHUB_SHA"`)
+		f.replace(
+			".github/workflows/ci.yml",
+			"./scripts/devtool.sh event-base",
+			`git merge-base origin/main "$GITHUB_SHA"`,
+		)
 		ciGuardsExpect(t, f.root, 1, "'changes' does not call ./scripts/devtool.sh event-base")
 	})
 
 	t.Run("changelog not calling ./scripts/devtool.sh event-base", func(t *testing.T) {
 		t.Parallel()
 		f := newCIGuardsFixture(t)
-		f.replaceNth(".github/workflows/ci.yml", "./scripts/devtool.sh event-base", `git merge-base origin/main "$GITHUB_SHA"`, 2)
+		f.replaceNth(
+			".github/workflows/ci.yml",
+			"./scripts/devtool.sh event-base",
+			`git merge-base origin/main "$GITHUB_SHA"`,
+			2,
+		)
 		if got := strings.Count(f.contents(".github/workflows/ci.yml"), "./scripts/devtool.sh event-base"); got != 1 {
-			t.Fatalf("ci.yml has %d ./scripts/devtool.sh event-base occurrences after replacing the second, want 1", got)
+			t.Fatalf(
+				"ci.yml has %d ./scripts/devtool.sh event-base occurrences after replacing the second, want 1",
+				got,
+			)
 		}
 		ciGuardsExpect(t, f.root, 1, "'changelog' does not call ./scripts/devtool.sh event-base")
 	})
