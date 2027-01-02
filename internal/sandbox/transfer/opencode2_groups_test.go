@@ -6,6 +6,8 @@ import (
 
 	"github.com/google/go-cmp/cmp"
 	"github.com/stretchr/testify/require"
+
+	"github.com/inoio/agents-sandbox/internal/configdecode"
 )
 
 // askConsentOf asks the write-back consent of keyPath with baseline as the
@@ -309,4 +311,152 @@ func TestOpencode2GroupConsentIgnoresWhatAnotherKeyPathAsksAbout(t *testing.T) {
 	t.Parallel()
 	_, asks := askConsentOf(t, `{}`, []string{"mcp"}, `{"mcp":{}}`)
 	require.False(t, asks)
+}
+
+// TestOpencode2GroupTextBuildersRefuseShapesTheyCannotName pins the unit
+// contract behind the consent guards: the text builders refuse a shape no
+// reviewed walk hands them, so the line never asks on a shortened wording.
+func TestOpencode2GroupTextBuildersRefuseShapesTheyCannotName(t *testing.T) {
+	t.Parallel()
+	scalar := func(kind configdecode.TransferKind, value string) *configdecode.TransferValue {
+		return &configdecode.TransferValue{Kind: kind, Scalar: value}
+	}
+	object := func(members ...configdecode.TransferMember) *configdecode.TransferValue {
+		return &configdecode.TransferValue{Kind: configdecode.TransferObject, Members: members}
+	}
+	list := func(elements ...*configdecode.TransferValue) *configdecode.TransferValue {
+		return &configdecode.TransferValue{Kind: configdecode.TransferArray, Elements: elements}
+	}
+	member := func(key string, value *configdecode.TransferValue) configdecode.TransferMember {
+		return configdecode.TransferMember{Key: key, Value: value}
+	}
+	text := func(key, value string) configdecode.TransferMember {
+		return member(key, scalar(configdecode.TransferString, value))
+	}
+	oddResource := strings.Repeat("r", 210)
+
+	for name, call := range map[string]func() (string, bool){
+		"no consent context at all": func() (string, bool) {
+			_, ok := consentedGroupOldSide([]string{"permission"}, nil)
+			return "", ok
+		},
+		"no candidate at all": func() (string, bool) { return permissionGroupChangesText(nil, nil) },
+		"a scalar permission group": func() (string, bool) {
+			return permissionGroupChangesText(nil, scalar(configdecode.TransferNumber, "1"))
+		},
+		"a rule list holding a scalar": func() (string, bool) {
+			return permissionGroupChangesText(nil, list(scalar(configdecode.TransferString, "edit")))
+		},
+		"a rule list whose old side is a map": func() (string, bool) {
+			return rulesetListChangesText(
+				object(configdecode.TransferMember{Key: "bash", Value: scalar(configdecode.TransferString, "ask")}),
+				list())
+		},
+		"a rule list the old rule cannot spell": func() (string, bool) {
+			return rulesetListChangesText(list(scalar(configdecode.TransferString, "edit")), list())
+		},
+		"no old rule list": func() (string, bool) {
+			_, ok := ruleListSides(nil)
+			return "", ok
+		},
+		"a rule that is not an object": func() (string, bool) {
+			return permissionRuleText(scalar(configdecode.TransferString, "edit"))
+		},
+		"a rule whose effect is missing": func() (string, bool) {
+			return permissionRuleText(object(text(keyAction, "edit"), text(keyResource, "*")))
+		},
+		"a rule whose resource is no string": func() (string, bool) {
+			return permissionRuleText(object(
+				text(keyEffect, "allow"), text(keyAction, "edit"),
+				member(keyResource, scalar(configdecode.TransferNumber, "1")),
+			))
+		},
+		"a rule element no parser produces": func() (string, bool) {
+			_, ok := ruleListSides(list(object(
+				text(keyEffect, "allow"), text(keyAction, "edit"),
+				member(keyResource, scalar(configdecode.TransferString, "\xff")),
+			)))
+			return "", ok
+		},
+		"a rule map whose candidate is a scalar": func() (string, bool) {
+			return rulesetMapChangesText(
+				object(configdecode.TransferMember{Key: "bash", Value: scalar(configdecode.TransferString, "ask")}),
+				scalar(configdecode.TransferString, "edit"))
+		},
+		"a rule map whose old side is a scalar": func() (string, bool) {
+			return rulesetMapChangesText(scalar(configdecode.TransferString, "ask"),
+				object(configdecode.TransferMember{Key: "bash", Value: scalar(configdecode.TransferString, "ask")}))
+		},
+		"a per-resource rule the added side cannot spell": func() (string, bool) {
+			return groupRulesAddedText(object(
+				configdecode.TransferMember{Key: "bash", Value: list(scalar(configdecode.TransferString, "edit"))}))
+		},
+		"a rule map whose old value cannot be named": func() (string, bool) {
+			return rulesetMapChangesText(
+				object(configdecode.TransferMember{
+					Key: "bash", Value: list(scalar(configdecode.TransferString, "edit")),
+				}),
+				object(configdecode.TransferMember{Key: "bash", Value: scalar(configdecode.TransferString, "ask")}))
+		},
+		"a rule map whose new value cannot be named": func() (string, bool) {
+			return rulesetMapChangesText(
+				object(configdecode.TransferMember{Key: "bash", Value: scalar(configdecode.TransferString, "ask")}),
+				object(configdecode.TransferMember{
+					Key: "bash", Value: list(scalar(configdecode.TransferString, "edit")),
+				}))
+		},
+		"no ruleset map at all": func() (string, bool) {
+			_, ok := mapRuleSides(nil)
+			return "", ok
+		},
+		"a ruleset value no parser produces": func() (string, bool) {
+			_, ok := mapRuleSides(object(
+				configdecode.TransferMember{Key: "bash", Value: scalar(configdecode.TransferString, "\xff")}))
+			return "", ok
+		},
+		"a per-resource value holding a non-string effect": func() (string, bool) {
+			return ruleValueSideText(object(
+				configdecode.TransferMember{Key: "git *", Value: scalar(configdecode.TransferNumber, "1")}))
+		},
+		"a v1 rule value that is a list": func() (string, bool) {
+			return ruleValueSideText(list(scalar(configdecode.TransferString, "ask")))
+		},
+		"no v1 rule value at all": func() (string, bool) { return ruleValueSideText(nil) },
+		"a per-resource rule whose entries cannot join the line": func() (string, bool) {
+			_, ok := permissionValueText(object(
+				configdecode.TransferMember{Key: "one", Value: scalar(configdecode.TransferString, oddResource)}))
+			return "", ok
+		},
+		"no provider list at all": func() (string, bool) {
+			return providerListChangesText(nil, nil)
+		},
+		"a provider list whose old side is a scalar": func() (string, bool) {
+			return providerListChangesText(scalar(configdecode.TransferString, "openai"), list())
+		},
+		"a provider list whose old side holds a non-string": func() (string, bool) {
+			return providerListChangesText(list(scalar(configdecode.TransferNumber, "1")), list())
+		},
+		"no provider list to name": func() (string, bool) {
+			_, ok := providerListTexts(nil)
+			return "", ok
+		},
+		"a provider list holding a non-string": func() (string, bool) {
+			_, ok := providerListTexts(list(scalar(configdecode.TransferNumber, "1")))
+			return "", ok
+		},
+		"a default agent whose candidate is a number": func() (string, bool) {
+			return defaultAgentChangesText(nil, scalar(configdecode.TransferNumber, "1"))
+		},
+		"a default agent whose old word is a number": func() (string, bool) {
+			return defaultAgentChangesText(scalar(configdecode.TransferNumber, "1"),
+				scalar(configdecode.TransferString, "build"))
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			if text, ok := call(); ok {
+				t.Fatalf("the unit named %q for %s", text, name)
+			}
+		})
+	}
 }

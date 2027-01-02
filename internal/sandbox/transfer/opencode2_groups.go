@@ -140,7 +140,6 @@ func permissionGroupChangesText(old, candidate *configdecode.TransferValue) (str
 		return rulesetMapChangesText(old, candidate)
 	case configdecode.TransferString, configdecode.TransferNumber, configdecode.TransferBool,
 		configdecode.TransferNull:
-		return "", false
 	}
 	return "", false
 }
@@ -414,7 +413,6 @@ func permissionValueText(value *configdecode.TransferValue) (string, bool) {
 		return effect, true
 	case configdecode.TransferArray, configdecode.TransferNumber, configdecode.TransferBool,
 		configdecode.TransferNull:
-		return "", false
 	}
 	return "", false
 }
