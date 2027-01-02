@@ -117,7 +117,9 @@ highest preference score (lower stack depth, functional changes, semantic change
 review, larger diff since the last review), then oldest head, then lowest PR number; `--list` shows
 each score's breakdown. A stacked PR with a prior review, or a PR whose base changed since the last
 review, keeps the since-review semantic and diff components neutral because its review-time base
-cannot be reconstructed. It labels every unlabelled candidate `review-ready`, comments
+cannot be reconstructed; compare, timeline, and secondary-classification read failures degrade the
+affected components to neutral without blocking a request, and a per-file line comparison over
+1,000,000 cells falls back to a neutral diff component. It labels every unlabelled candidate `review-ready`, comments
 `@coderabbitai review` on an already-labelled PR, and re-reads the head and landing state
 before writing; a PR that becomes queued, auto-merged, merged, or closed in between prints a nothing
 line and exits 0.

@@ -1616,7 +1616,7 @@ func TestRequestCoderabbitReviewOrderingAndOutput(t *testing.T) {
 		h.assertWrites("pr comment 42 --body @coderabbitai review")
 	})
 
-	t.Run("selection prefers labelled, then oldest head, then lowest number", func(t *testing.T) {
+	t.Run("selection tie-breakers prefer labelled, then oldest head, then lowest number", func(t *testing.T) {
 		cases := []struct {
 			name  string
 			prs   []sweepPRFixture

@@ -45,9 +45,11 @@ without an active rate-limit or skip notice.
 Selection prefers labelled candidates, then the highest preference score
 (lower stack depth, functional changes, semantic changes since the last review,
 larger diff since the last review; a PR with a prior review that is stacked or
-whose base changed since that review leaves the since-review components
-neutral), then the oldest head commit, then the lowest
-PR number. --list prints every eligible pull request in that order, one
+whose base changed since that review leaves the since-review components neutral,
+and a per-file comparison over 1,000,000 changed-line cells falls back to a
+neutral diff component), then the oldest head commit, then the lowest
+PR number. Preference-only compare, timeline, and secondary-classification read
+failures degrade the affected components to neutral without blocking a request. --list prints every eligible pull request in that order, one
 would-label or would-comment line each with its score breakdown, without
 checking the allowance or writing. The head and landing state are re-read before writing; a push, or a PR
 that becomes queued, auto-merged, merged, or closed in between prints a nothing
@@ -72,7 +74,9 @@ Environment:
                                             seconds (default: 900).
 
 Exit status: 0 when a trigger was written, dry-run printed, or nothing was
-needed; 1 on a read/write/allowance failure; 2 on a usage error.
+needed; 1 on a read/write/allowance failure (preference-only compare, timeline,
+and secondary-classification failures degrade to neutral instead); 2 on a usage
+error.
 `
 
 func runRequestCoderabbitReview(
