@@ -405,7 +405,10 @@ func (r *sweepRun) evaluateCandidate(candidate *sweepCandidate) (bool, int) {
 	if code != 0 {
 		return false, code
 	}
-	baseChanged := baseChangedSince(events, reviewedEpoch)
+	timeline, timelineRead := r.readTimeline(*candidate)
+	baseChanged := !timelineRead ||
+		baseChangedSince(events, reviewedEpoch) ||
+		baseChangedSince(timeline, reviewedEpoch)
 	recent, code := r.hasRecentTrigger(*candidate, headEpoch, comments, events)
 	if code != 0 {
 		// gomutants:disable-next-line RETURN_TRUE reason="the run loop returns on code != 0 without reading the eligible flag"
@@ -638,19 +641,22 @@ func (r *sweepRun) readEvents(candidate sweepCandidate) ([]gh.IssueEvent, int) {
 			firstLine(commandErrorText(err)),
 		))
 	}
+	return events, 0
+}
+
+func (r *sweepRun) readTimeline(candidate sweepCandidate) ([]gh.IssueEvent, bool) {
 	timeline, err := gh.APIPaginatedRaw[gh.IssueEvent](
 		r.ctx,
 		r.deps.GH,
 		fmt.Sprintf("repos/{owner}/{repo}/issues/%d/timeline", candidate.number),
 	)
 	if err != nil {
-		return nil, r.fail(fmt.Sprintf(
-			"could not read PR #%d timeline: %s",
-			candidate.number,
-			firstLine(commandErrorText(err)),
-		))
+		// Timeline only refines preference scoring; its failure must not block
+		// the request. Reporting the read as failed makes the caller treat the
+		// base as changed, keeping since-review scores neutral.
+		return nil, false
 	}
-	return append(events, timeline...), 0
+	return timeline, true
 }
 
 func (r *sweepRun) hasRecentTrigger(

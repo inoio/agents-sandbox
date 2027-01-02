@@ -1907,12 +1907,6 @@ func TestRequestCoderabbitReviewReadAndWriteFailures(t *testing.T) {
 				fixture: sweepPRFixture{number: 42, head: "head42"},
 			},
 			{
-				name:    "timeline",
-				pattern: "/issues/42/timeline",
-				want:    "could not read PR #42 timeline: HTTP 502",
-				fixture: sweepPRFixture{number: 42, head: "head42"},
-			},
-			{
 				name:    "changed files",
 				pattern: "/pulls/42/files",
 				want:    "could not read PR #42 changed files: HTTP 502",
@@ -3198,6 +3192,46 @@ func TestRequestCoderabbitReviewPreferenceNeutralFallback(t *testing.T) {
 			t.Fatalf("score = %+v, want %+v", score, want)
 		}
 	})
+
+	t.Run("timeline failure leaves reviewed candidate neutral and eligible", func(t *testing.T) {
+		h := newSweepHarness(t)
+		h.addPR(sweepPRFixture{number: 42, head: "new", files: []string{"internal/foo.go"}})
+		h.setReviews(42, review)
+		h.setCompare("main", "new", sweepComparePayload(7, "changed"))
+		h.fake.readErrors = append(h.fake.readErrors, sweepFakeError{
+			pattern: "/issues/42/timeline",
+			err:     errors.New("HTTP 502"),
+		})
+
+		score := evaluateCandidateScore(t, h)
+
+		want := sweepScore{stack: 0, functional: 4, semantic: 0, diff: 0}
+		if score != want {
+			t.Fatalf("score = %+v, want %+v", score, want)
+		}
+		for _, call := range h.fake.recordedCalls() {
+			if strings.Contains(call, "/compare/") {
+				t.Fatalf("unexpected compare call on timeline failure: %s", call)
+			}
+		}
+	})
+
+	t.Run("timeline failure without review keeps full contribution", func(t *testing.T) {
+		h := newSweepHarness(t)
+		h.addPR(sweepPRFixture{number: 42, head: "new", files: []string{"internal/foo.go"}})
+		h.setCompare("main", "new", sweepComparePayload(7, "full"))
+		h.fake.readErrors = append(h.fake.readErrors, sweepFakeError{
+			pattern: "/issues/42/timeline",
+			err:     errors.New("HTTP 502"),
+		})
+
+		score := evaluateCandidateScore(t, h)
+
+		want := sweepScore{stack: 0, functional: 4, semantic: 3, diff: 2}
+		if score != want {
+			t.Fatalf("score = %+v, want %+v", score, want)
+		}
+	})
 }
 
 func TestRequestCoderabbitReviewPreferenceLatestReviewedHead(t *testing.T) {
@@ -3654,7 +3688,6 @@ func TestEvaluateCandidateErrorReturns(t *testing.T) {
 		{name: "comments", pattern: "/issues/42/comments"},
 		{name: "checks", pattern: "--json statusCheckRollup"},
 		{name: "events", pattern: "/issues/42/events"},
-		{name: "timeline", pattern: "/issues/42/timeline"},
 		{name: "changed files", pattern: "/pulls/42/files"},
 	}
 	for _, testCase := range cases {
