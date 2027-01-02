@@ -15,13 +15,13 @@ The scanned languages mirror what default setup covered: `actions`, `go`, and `r
 
 | Trigger | Notes |
 |---|---|
-| `pull_request` | filtered by `paths-ignore`; `actions` and `go` only |
+| `pull_request` | filtered by `paths-ignore`; `actions` and `go` only; draft PRs skip `analyze` until `ready_for_review` |
 | `schedule`, weekly (`27 4 * * 1`) | the depth/coverage run; all three languages |
 | `workflow_dispatch` | a manual scan; ignores the paths filter; all three languages |
 
 The `paths-ignore` list is the complement of `ci.yml`'s `changes` **`code`** set and matches `mutation.yml`'s: `**.md`, `docs/**`, `.operator-shared/**`, `Formula/**`, `.github/ISSUE_TEMPLATE/**`, `.agents-sandbox/**`, `.agents/**`, `.idea/**`, `opencode.jsonc`, `.coderabbit.yaml`, `.gitignore`. A change to the workflow files or any code is not ignored, so `codeql.yml` edits scan themselves. Because `docs/**` is ignored wholesale, the Jekyll Gemfile is scanned only by the schedule/dispatch runs. CodeQL is **not** a required branch check, so a skipped or failing scan never blocks a merge.
 
-Invariants: default setup stays disabled while this workflow is the scanner (re-enabling it silently breaks the upload); a language dropped from the matrix is a coverage loss invisible to CI, so all three stay until deliberately retired; `ci/check-ci-guards.sh` pins no `push` trigger and the matrix line that omits `ruby` on `pull_request`.
+Invariants: default setup stays disabled while this workflow is the scanner (re-enabling it silently breaks the upload); a language dropped from the matrix is a coverage loss invisible to CI, so all three stay until deliberately retired; `on.pull_request.types` repeats the defaults and includes `ready_for_review`, and the `analyze` job carries the shared draft gate (`github.event_name != 'pull_request' || github.event.pull_request.draft != true`) so drafts skip the scan while `ready_for_review` re-triggers it; `devtool ci-guards` pins the `types:` list, the draft gate, no `push` trigger, and the matrix line that omits `ruby` on `pull_request`.
 
 ## Fuzz workflow
 

@@ -151,10 +151,10 @@ This project defaults to **test-driven development**:
   at most ten), a sticky PR comment with the totals and the complete survivor list, and a `mutation-report` artifact.
   Because gomutants has no threshold, the job stays green on survivors; a red run means the sweep failed, and nothing is
   ever gated on it.
-- The `integration`-tagged docker-build suite is excluded from `make test` (~10 minutes). It runs on every code-affecting PR
-  as a **required** check, cached through a GHCR BuildKit cache (`main` writes the `buildcache` tags and re-exports only
-  changed layers; PRs restore from it), and on releases; a code-affecting merge to `main` runs only the cache-writer job
-  rather than re-running validation. Run it locally with `make test-integration`. The nightly workflow runs the scheduled
+- The `integration`-tagged docker-build suite is excluded from `make test` (~10 minutes). It runs on every code-affecting non-draft PR
+  as a **required** check, cached through a GHCR BuildKit cache (an image-affecting `main` push writes the `buildcache` tags and re-exports only
+  changed layers; PRs restore from it), and on releases; an image-affecting code merge to `main` runs only the cache-writer job
+  rather than re-running validation (a code-affecting non-image merge runs only `changes`). Run it locally with `make test-integration`. The nightly workflow runs the scheduled
   cold (uncached) build (`integration-fresh`) and the podman engine build off the merge path. The same suite also runs
   against rootless podman, kept opt-in behind the `run-integration-podman` label and run on the nightly schedule: podman
   advertises only the classic builder, so it neither exercises the BuildKit path nor uses the cache, and it stays a tested
@@ -207,13 +207,14 @@ combined tree, and merges it only if they pass. This is what stops two independe
 together, without anyone hand-rebasing before merging.
 
 If a required check fails on that combined build, the queue drops your PR and leaves the reason on the timeline; fix it
-and re-add the PR. `race`, `deadcode`, and `changelog` are required and always run their job — a job-level skip would
-report success without running, so a docs-only change runs them too. `changelog` runs its whole body; the four Go jobs
-(`lint`, `test`, `race`, `deadcode`) skip only their heavy toolchain steps inside the job for an execution-inert
-changeset, but the check itself still runs. `hermetic` is required and, like `integration`, skipped on the queue (a
+and re-add the PR. `race`, `deadcode`, and `changelog` are required and run their job on every non-draft PR and
+merge-group event — a job-level skip would report success without running, so a docs-only change runs them too.
+`changelog` runs its whole body; the four Go jobs (`lint`, `test`, `race`, `deadcode`) skip only their heavy toolchain
+steps inside the job for an execution-inert changeset, but the check itself still runs (`test`, `race`, and `deadcode`
+skip draft PRs wholesale). `hermetic` is required and, like `integration`, skipped on the queue (a
 skipped required check reports success). The `integration` check is required but skipped on the queue
-(a skipped required check reports success), so the cached docker build runs on `main` after the merge (and on releases)
-rather than in the queue; the podman suite is not in the queue either.
+(a skipped required check reports success), so the cached docker build runs on an image-affecting `main` push after the
+merge (and on releases) rather than in the queue; the podman suite is not in the queue either.
 
 ## Changelog & versioning
 
