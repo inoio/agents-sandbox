@@ -186,8 +186,8 @@ func seedSetupFromHost(
 		} else if facts.StrictTransfer {
 			ui.Warnf("To try the host import again, run: agents-sandbox run --agent %s --setup", facts.Agent)
 		}
-	case seeded.Secrets > 0:
-		ui.Infof("first-run setup: seeded %d secret(s) from your host config", seeded.Secrets)
+	case seeded.Secrets+len(seeded.CreatedSecrets) > 0:
+		ui.Infof("first-run setup: seeded %d secret(s) from your host", seeded.Secrets+len(seeded.CreatedSecrets))
 	}
 	addNode(ui, node, seeded)
 	for _, secret := range seeded.HeaderSecrets {

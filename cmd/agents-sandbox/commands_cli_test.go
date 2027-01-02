@@ -157,7 +157,8 @@ func TestFirstRunMenuWarnsWhenSeedingIsIncomplete(t *testing.T) {
 }
 
 // TestFirstRunMenuLogsSeededSecrets pins the successful host-seed path: the
-// count of migrated secrets is reported, so the user can see the seed worked.
+// count of secrets seeded from the host is reported, so the user can see the
+// seed worked.
 func TestFirstRunMenuLogsSeededSecrets(t *testing.T) {
 	configpathstest.WithMockConfigPaths(t)
 	writeFirstRunHostConfig(
