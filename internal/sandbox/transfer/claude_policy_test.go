@@ -1266,6 +1266,7 @@ func TestClaudeCodeProjectionStoresLiteralHeaderTokensAsScopedSecrets(t *testing
 			require.NotContains(t, string(result.Content), "opaque-token-value")
 			require.Len(t, result.Credentials, 1)
 			credential := result.Credentials[0]
+			require.Equal(t, "mcp-my-docs", credential.Provider)
 			require.Equal(t, test.envVar, credential.EnvVar)
 			require.Equal(t, "opaque-token-value", credential.Value)
 			require.Equal(t, []string{"docs.example"}, credential.Hosts)
@@ -1298,6 +1299,25 @@ func TestClaudeCodeProjectionFollowsTheDeclarationOfAHeaderReference(t *testing.
 		EnvVar: "DOCS_TOKEN", Host: "docs.example", HeaderFields: []string{"authorization"},
 		Path: []string{"mcpServers", "my-docs", "headers", "Authorization"},
 	}}, undeclared.Missing)
+}
+
+// A declared ${NAME} header resolves from the environment, so the runtime's
+// port interception does not gate it; only an undeclared reference needs the
+// secret offer an unintercepted port cannot make.
+func TestClaudeCodeProjectionKeepsADeclaredHeaderReferenceOnAnUninterceptedPort(t *testing.T) {
+	t.Parallel()
+	document := claudeMCPHeaderDocument("https://docs.example:8443/mcp", "Authorization", "Bearer ${DOCS_TOKEN}")
+	result := Transfer(TransferRequest{
+		Path: claudeMCPProjectionPath, Content: []byte(document), Policy: claudeCodeTransferPolicy(),
+		Direction: TransferSeed, UserPatterns: nil,
+		DeclaredEnvVars: map[string][]string{"DOCS_TOKEN": {"docs.example"}},
+	})
+
+	require.Empty(t, result.Refusals)
+	require.Contains(t, string(result.Content), "Bearer ${DOCS_TOKEN}")
+	if diff := cmp.Diff([]string{"DOCS_TOKEN"}, slices.Compact(result.Dependencies)); diff != "" {
+		t.Errorf("dependencies mismatch (-want +got):\n%s", diff)
+	}
 }
 
 func TestClaudeCodeProjectionLeavesOutHeadersNoSecretCanHold(t *testing.T) {
@@ -1912,6 +1932,14 @@ func TestClaudeMCPDecisionHelpersReturnExactDecisions(t *testing.T) {
 			claudeRefusedDecision(ReasonExcludedPath,
 				"holds a header credential, which needs a secret; declare it in `env.secret.yaml` and "+
 					"reference it as `${NAME}`"),
+		},
+		"secret header env reference refused": {
+			claudeMCPHeadersDecision(
+				[]string{"mcpServers", "docs", "headers", "Authorization"},
+				claudeMCPTextValue("Bearer {env:DOCS_TOKEN}"), nil,
+			),
+			claudeRefusedDecision(ReasonUnauthorizedReference,
+				"uses `{env:NAME}` in `headers`, which is not imported"),
 		},
 	} {
 		t.Run(name, func(t *testing.T) {

@@ -751,19 +751,15 @@ func claudeMCPHeadersDecision(
 func claudeMCPHeaderSecretDecision(
 	keyPath []string, node *configdecode.TransferValue, ctx *PolicyContext,
 ) Decision {
-	if meaning, isReference := claudeMCPReferenceMeaning(
-		keyHeaders,
-		node.Scalar,
-	); isReference &&
-		!claudeMCPDollarReferencesOnly(node.Scalar) {
+	if !claudeMCPDollarReferencesOnly(node.Scalar) {
+		meaning, _ := claudeMCPReferenceMeaning(keyHeaders, node.Scalar)
 		return claudeMCPRefuse(ReasonUnauthorizedReference, meaning)
 	}
 	server, header := keyPath[:2], keyPath[3]
 	address := append(slices.Clone(server), keyURL)
 	host, reachable := remoteMCPHost(lookupMember(ctx.Document, address...))
 	prefix, token := mcpSplitScheme(node.Scalar)
-	form, envVar, isReference := authorizableReference(token)
-	isReference = isReference && form == ReferenceDollar
+	_, envVar, isReference := authorizableReference(token)
 	if !reachable || token == "" || strings.ContainsFunc(token, unicode.IsSpace) ||
 		!isReference && holdsReference(token) {
 		return claudeMCPRefuse(ReasonMCPHeaderUnsupported,
