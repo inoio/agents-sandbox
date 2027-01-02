@@ -96,7 +96,7 @@ func TestScopedTargetRecipes(t *testing.T) {
 		},
 		{
 			target:  "validate-fmt-changed",
-			flags:   []string{"golangci-lint fmt -d ", "GOFLAGS=\"-trimpath\""},
+			flags:   []string{"golangci-lint fmt -d ", "GOFLAGS=", "-trimpath"},
 			command: []string{"scripts/devtool.sh changed-packages"},
 		},
 	} {

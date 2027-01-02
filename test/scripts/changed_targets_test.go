@@ -22,7 +22,14 @@ var goDocs = []string{"compile-changed", "docs-linkcheck", "lint-changed", "test
 var testScriptsGoTargets = []string{"compile-changed", "lint-changed", "test-changed", "validate-fmt-changed"}
 
 // devtoolTargets is the target set a devtool source edit selects.
-var devtoolTargets = []string{"compile-changed", "devtool-harness-test", "docs-linkcheck", "lint-changed", "test-changed", "validate-fmt-changed"}
+var devtoolTargets = []string{
+	"compile-changed",
+	"devtool-harness-test",
+	"docs-linkcheck",
+	"lint-changed",
+	"test-changed",
+	"validate-fmt-changed",
+}
 
 // TestChangedTargets ports every case of the bash harness scripts/test-changed-targets.sh.
 func TestChangedTargets(t *testing.T) {
@@ -1055,8 +1062,9 @@ func TestChangedLoopBuildsDevtoolOnce(t *testing.T) {
 			assertStatus(t, result, 0)
 
 			var builds []string
-			for _, line := range strings.Split(readText(t, goLog), "\n") {
-				if strings.Contains(line, "build -tags microsandbox_ffi_path") && strings.Contains(line, "./cmd/devtool") {
+			for line := range strings.SplitSeq(readText(t, goLog), "\n") {
+				if strings.Contains(line, "build -tags microsandbox_ffi_path") &&
+					strings.Contains(line, "./cmd/devtool") {
 					builds = append(builds, line)
 				}
 			}

@@ -291,7 +291,15 @@ func TestFiles(t *testing.T) {
 }
 
 func TestMapTargets(t *testing.T) {
-	all := []string{"validate-fmt", "validate-fmt-changed", "lint", "lint-changed", "test", "compile-all", "fallback-only"}
+	all := []string{
+		"validate-fmt",
+		"validate-fmt-changed",
+		"lint",
+		"lint-changed",
+		"test",
+		"compile-all",
+		"fallback-only",
+	}
 	goTargets := []string{"compile-changed", "lint-changed", "test-changed", "validate-fmt-changed"}
 	devtoolTargets := []string{
 		"compile-changed",
@@ -319,7 +327,13 @@ func TestMapTargets(t *testing.T) {
 		{
 			name:  "go file under internal",
 			files: []string{"internal/foo/foo.go"},
-			want:  []string{"compile-changed", "docs-linkcheck", "lint-changed", "test-changed", "validate-fmt-changed"},
+			want: []string{
+				"compile-changed",
+				"docs-linkcheck",
+				"lint-changed",
+				"test-changed",
+				"validate-fmt-changed",
+			},
 		},
 		{
 			name:  "go file outside cmd and internal",
@@ -329,7 +343,13 @@ func TestMapTargets(t *testing.T) {
 		{
 			name:  "cmd go file unions docs",
 			files: []string{"cmd/app/main.go"},
-			want:  []string{"compile-changed", "docs-linkcheck", "lint-changed", "test-changed", "validate-fmt-changed"},
+			want: []string{
+				"compile-changed",
+				"docs-linkcheck",
+				"lint-changed",
+				"test-changed",
+				"validate-fmt-changed",
+			},
 		},
 		{
 			name:  "module input drops scoped lint",
