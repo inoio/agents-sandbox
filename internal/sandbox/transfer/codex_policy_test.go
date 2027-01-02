@@ -414,6 +414,28 @@ func TestCodexSecurityHelpersGuardTheirInputs(t *testing.T) {
 		[]string{"approval_policy", "nested"},
 		&configdecode.TransferValue{Kind: configdecode.TransferString, Scalar: "never"},
 	))
+	require.False(t, policy.unreviewedForSave(
+		[]string{"approval_policy"},
+		&configdecode.TransferValue{Kind: configdecode.TransferString, Scalar: "never"},
+	))
+	require.True(t, policy.unreviewedForSave(
+		[]string{"approval_policy"},
+		&configdecode.TransferValue{Kind: configdecode.TransferString, Scalar: "sometimes"},
+	))
+	neverConsent, ok := codexSecurityConsent(opencode2Policy{}, []string{"approval_policy"},
+		&configdecode.TransferValue{Kind: configdecode.TransferString, Scalar: "never"}, nil)
+	require.True(t, ok)
+	if diff := cmp.Diff(Consent{
+		Kind: ConsentSecurity, Provider: "", Host: "", EnvVar: "", Integration: "approval_policy",
+		Effect: "codex then runs commands without asking",
+	}, neverConsent); diff != "" {
+		t.Errorf("never approval consent (-want +got):\n%s", diff)
+	}
+	for _, scalar := range []string{"untrusted", "sometimes"} {
+		_, ok := codexSecurityConsent(opencode2Policy{}, []string{"approval_policy"},
+			&configdecode.TransferValue{Kind: configdecode.TransferString, Scalar: scalar}, nil)
+		require.False(t, ok, scalar)
+	}
 	consent, ok := codexSecurityConsent(opencode2Policy{}, []string{"web_search"},
 		&configdecode.TransferValue{Kind: configdecode.TransferString, Scalar: "live"}, nil)
 	require.True(t, ok)
@@ -436,18 +458,23 @@ web_search = "cached"
 	require.Equal(t, [][]string{{"model"}}, result.Changes)
 }
 
-func TestCodexWriteBackKeepsUnreviewedApprovalPolicyUnreviewed(t *testing.T) {
+func TestCodexWriteBackAsksForApprovalPolicyNever(t *testing.T) {
 	t.Parallel()
+	neverConsent := Consent{
+		Kind: ConsentSecurity, Provider: "", Host: "", EnvVar: "", Integration: "approval_policy",
+		Effect: "codex then runs commands without asking",
+	}
 	added := codexWriteBack(t,
 		`model = "gpt-5"`,
 		"model = \"gpt-5.6\"\napproval_policy = \"never\"\n",
 	)
 	require.Empty(t, added.Refusals)
-	require.Empty(t, added.Consents)
-	require.Equal(t, [][]string{{"model"}}, added.Changes)
-	require.Equal(t, []string{"approval_policy"}, added.LeftOut)
-	require.Nil(t, lookupMember(added.Effect, "approval_policy"))
-	require.Len(t, added.Effect.Root.Members, 1)
+	if diff := cmp.Diff([]Consent{neverConsent}, added.Consents); diff != "" {
+		t.Fatalf("added consent (-want +got):\n%s", diff)
+	}
+	require.ElementsMatch(t, [][]string{{"model"}, {"approval_policy"}}, added.Changes)
+	require.Empty(t, added.LeftOut)
+	require.Equal(t, "never", codexResultSettings(t, added)["approval_policy"])
 
 	unchanged := codexWriteBack(t,
 		"model = \"gpt-5\"\napproval_policy = \"never\"\n",
@@ -461,6 +488,40 @@ func TestCodexWriteBackKeepsUnreviewedApprovalPolicyUnreviewed(t *testing.T) {
 	changed := codexWriteBack(t,
 		"model = \"gpt-5\"\napproval_policy = \"on-request\"\n",
 		"model = \"gpt-5.6\"\napproval_policy = \"never\"\n",
+	)
+	require.Empty(t, changed.Refusals)
+	if diff := cmp.Diff([]Consent{neverConsent}, changed.Consents); diff != "" {
+		t.Fatalf("changed consent (-want +got):\n%s", diff)
+	}
+	require.ElementsMatch(t, [][]string{{"model"}, {"approval_policy"}}, changed.Changes)
+	require.Equal(t, "never", codexResultSettings(t, changed)["approval_policy"])
+}
+
+func TestCodexWriteBackKeepsOtherUnreviewedApprovalPolicyValuesUnreviewed(t *testing.T) {
+	t.Parallel()
+	added := codexWriteBack(t,
+		`model = "gpt-5"`,
+		"model = \"gpt-5.6\"\napproval_policy = \"sometimes\"\n",
+	)
+	require.Empty(t, added.Refusals)
+	require.Empty(t, added.Consents)
+	require.Equal(t, [][]string{{"model"}}, added.Changes)
+	require.Equal(t, []string{"approval_policy"}, added.LeftOut)
+	require.Nil(t, lookupMember(added.Effect, "approval_policy"))
+	require.Len(t, added.Effect.Root.Members, 1)
+
+	unchanged := codexWriteBack(t,
+		"model = \"gpt-5\"\napproval_policy = \"sometimes\"\n",
+		"model = \"gpt-5.6\"\napproval_policy = \"sometimes\"\n",
+	)
+	require.Empty(t, unchanged.Refusals)
+	require.Empty(t, unchanged.Consents)
+	require.Equal(t, [][]string{{"model"}}, unchanged.Changes)
+	require.Empty(t, unchanged.LeftOut)
+
+	changed := codexWriteBack(t,
+		"model = \"gpt-5\"\napproval_policy = \"on-request\"\n",
+		"model = \"gpt-5.6\"\napproval_policy = \"sometimes\"\n",
 	)
 	require.Equal(t, []TransferReason{ReasonWriteBackChanged}, refusalReasons(changed))
 	require.Empty(t, changed.Changes)
@@ -518,6 +579,48 @@ web_search = "live"
 	}})
 	require.Empty(t, partial.Refusals)
 	require.Equal(t, [][]string{{"model"}}, partial.Changes, "a security setting is chosen only with the whole part")
+
+	whole := codexWriteBackSelecting(t, baseline, candidate, &WriteBackSelection{Parts: []PartSelection{
+		{Paths: security[0].Paths},
+	}})
+	require.Empty(t, whole.Refusals)
+	require.ElementsMatch(t, [][]string{
+		{"sandbox_mode"}, {"approval_policy"}, {"web_search"},
+	}, whole.Changes)
+}
+
+func TestCodexWriteBackKeepsApprovalPolicyNeverInsideTheSecurityPart(t *testing.T) {
+	t.Parallel()
+	const baseline = `model = "gpt-5"
+sandbox_mode = "danger-full-access"
+web_search = "cached"
+`
+	const candidate = `model = "gpt-5.6"
+sandbox_mode = "workspace-write"
+approval_policy = "never"
+web_search = "live"
+`
+	all := codexWriteBack(t, baseline, candidate)
+	require.Empty(t, all.Refusals)
+	security := all.SettingsFor([][]string{{"sandbox_mode"}, {"approval_policy"}, {"web_search"}})
+	require.Len(t, security, 1)
+	if diff := cmp.Diff(
+		[][]string{{"approval_policy"}, {"sandbox_mode"}, {"web_search"}},
+		security[0].Paths,
+	); diff != "" {
+		t.Fatalf("security part paths (-want +got):\n%s", diff)
+	}
+	require.Contains(t, all.Consents, Consent{
+		Kind: ConsentSecurity, Provider: "", Host: "", EnvVar: "", Integration: "approval_policy",
+		Effect: "codex then runs commands without asking",
+	})
+
+	modelOnly := codexWriteBackSelecting(t, baseline, candidate,
+		&WriteBackSelection{Parts: []PartSelection{{Paths: [][]string{{"model"}}}}})
+	require.Empty(t, modelOnly.Refusals)
+	if diff := cmp.Diff([][]string{{"model"}}, modelOnly.Changes); diff != "" {
+		t.Fatalf("model-only changes (-want +got):\n%s", diff)
+	}
 
 	whole := codexWriteBackSelecting(t, baseline, candidate, &WriteBackSelection{Parts: []PartSelection{
 		{Paths: security[0].Paths},
@@ -1949,4 +2052,16 @@ func TestCodexVocabularyRowsRefuseWrongTypesAndReferences(t *testing.T) {
 			require.Equal(t, []TransferReason{test.reason}, reasons(codexSeed(t, test.document).Refusals))
 		})
 	}
+}
+
+func TestCodexNamesTheApprovalEffectOnlyForApprovalPolicy(t *testing.T) {
+	t.Parallel()
+	document := parsedEffect(t, `{"sandbox_mode":"never"}`)
+
+	consent, asked := codexSecurityConsent(
+		opencode2Policy{}, []string{"sandbox_mode"}, lookupMember(document, "sandbox_mode"), nil,
+	)
+
+	require.True(t, asked)
+	require.Empty(t, consent.Effect)
 }

@@ -260,9 +260,10 @@ func renderManagedConfigSelection(
 	selection *transfer.SelectionList,
 	notes []string,
 ) string {
+	// The question is separated from the text before it, as every dialog is.
 	lines := []string{
+		"",
 		fmt.Sprintf("Save the session's changes to `%s`?", termio.EscapeControl(managed.Name)),
-		"The per-slug config applies to every clone of this repository.",
 	}
 	lines = append(lines, notes...)
 	var save, leave []string

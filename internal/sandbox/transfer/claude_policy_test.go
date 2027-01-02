@@ -30,6 +30,25 @@ func claudeRefusalReasons(result TransferResult) []TransferReason {
 	return reasons
 }
 
+func TestClaudeDefaultModeMeaningNamesTheImportEffect(t *testing.T) {
+	t.Parallel()
+	expected := map[string]string{
+		"default":           "the agent asks before it edits files or runs commands",
+		"plan":              "the agent plans before it changes anything",
+		"dontAsk":           "whatever would ask is denied",
+		"acceptEdits":       "the agent edits files without asking",
+		"auto":              "the agent hardly ever asks",
+		"bypassPermissions": "the agent hardly ever asks",
+	}
+	for _, mode := range claudeDefaultModes {
+		want, ok := expected[mode]
+		require.True(t, ok, "mode %s states its meaning", mode)
+		if diff := cmp.Diff(want, ClaudeDefaultModeMeaning(mode)); diff != "" {
+			t.Errorf("%s meaning (-want +got):\n%s", mode, diff)
+		}
+	}
+}
+
 func TestClaudeCodePolicyIsRegisteredForTheSettingsUnit(t *testing.T) {
 	t.Parallel()
 	policy, ok := PolicyFor("claude-code")

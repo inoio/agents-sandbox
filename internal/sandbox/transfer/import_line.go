@@ -121,7 +121,7 @@ func writeBackSettingLines(
 		if narrowed.unreviewed {
 			line.Unreviewed = true
 			line.Asked = true
-			line.ConsentDescription = "the agent wrote it; agents-sandbox has not reviewed it"
+			line.ConsentDescription = "the agent wrote it"
 			line.Shown = settingTypeText(narrowedSetting)
 		}
 		settings = append(settings, line)

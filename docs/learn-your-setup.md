@@ -164,7 +164,8 @@ For claude-code the setting covers the first-run copy of `~/.claude/settings.jso
 changes in it (see [What it proposes](#what-it-proposes)). The copy admits `model`, `theme`, `verbose`, `includeCoAuthoredBy`,
 `cleanupPeriodDays`, `$schema` with the SchemaStore address, the `permissions` rule lists (`allow`, `ask`, `deny`) and
 the `permissions.defaultMode` values `default`, `acceptEdits`, `plan` and `dontAsk`. `auto` and `bypassPermissions` are
-listed with what they do and left out unless you switch them on; a learning session never saves a change to either. An `ANTHROPIC_API_KEY` or `ANTHROPIC_AUTH_TOKEN` in the `env` table becomes a
+listed with what they do and left out unless you switch them on; a learning session asks about a change to either,
+naming the effect, with the line under **Leave out**. An `ANTHROPIC_API_KEY` or `ANTHROPIC_AUTH_TOKEN` in the `env` table becomes a
 secret scoped to the endpoint's host and to the one header claude-code sends it in; the file then holds the
 `${NAME}` placeholder. The host is `api.anthropic.com`, or the host of your `ANTHROPIC_BASE_URL` when that is a plain
 `https` URL (a lowercase DNS name, no port, userinfo or query). A base URL on another host, such as a gateway's, or
@@ -531,9 +532,10 @@ With `experimental.strict-config-transfer` on, agents-sandbox saves changed `mod
 `model_reasoning_effort`, `plan_mode_reasoning_effort`, `model_reasoning_summary`, `model_verbosity`,
 `hide_agent_reasoning`, `show_raw_agent_reasoning`, `file_opener`, the reviewed TUI settings (`tui.theme`,
 `tui.animations`, `tui.show_tooltips`, `tui.vim_mode_default`), and `features.shell_tool` from a Codex session, and the
-reviewed security settings: `sandbox_mode` with its three values, `approval_policy = "on-request"`, and `web_search`
-with its reviewed values. The security settings are offered as one choice and start under **Leave out** until you switch
-them on, because they change each other's meaning. For the same reason, if agents-sandbox cannot save one of the changed
+reviewed security settings: `sandbox_mode` with its three values, `approval_policy = "on-request"` or `"never"`, and
+`web_search` with its reviewed values. The security settings are offered as one choice and start under **Leave out** until
+you switch them on, because they change each other's meaning; `approval_policy = "never"` names that codex then runs
+commands without asking, and **Save all** does not take it. For the same reason, if agents-sandbox cannot save one of the changed
 security settings, it saves none of them and names them. It names and leaves out size limits and other reviewed `features`. A
 removed setting is not removed from your managed config.
 
@@ -542,9 +544,8 @@ is asked as one choice with its `model_provider` and model; a literal token beco
 limited to `authorization`, and requires port 443 as on import.
 Every other reviewed setting is fixed. If the session changes or removes an existing `model_provider`, `model_providers`
 entry, or another fixed setting, agents-sandbox saves nothing from that session. Removing `sandbox_mode`, `approval_policy` or
-`web_search` refuses the whole save too, and so does replacing a reviewed value with `approval_policy = "never"`.
-`approval_policy = "never"` stays unreviewed: an added value is named and left out, and `approval_policy = "untrusted"` or
-a non-string `approval_policy`, such as a `granular` table, refuses the save. The `profile` selector and the full
+`web_search` refuses the whole save too, and so does `approval_policy = "untrusted"` or a non-string `approval_policy`,
+such as a `granular` table. Other unrecognized `approval_policy` values are named and left out. The `profile` selector and the full
 `profiles` table are fixed too, so any session change under them refuses the whole save. Profile `openai_base_url` and
 `chatgpt_base_url`, provider `auth`, and MCP or telemetry header helpers also refuse the save. Settings agents-sandbox
 has not reviewed are offered as asked lines in the save selection, like opencode2 and Claude Code; a setting that
@@ -836,8 +837,8 @@ certificate; if a private CA intercepts your host's egress, see the
 [Observation channel]({% link configuration/networking.md %}#observation-channel) settings.
 
 Set up your agent as you normally would — sign in to a provider, add an API key, reach a private endpoint — and use it.
-When you exit at an interactive terminal, agents-sandbox reports what it learned. If it recorded a learning session, it
-offers four choices:
+When you exit at an interactive terminal, agents-sandbox reports what it learned, including a line that names the
+per-slug config dir the settings are saved in. If it recorded a learning session, it offers four choices:
 
 | Choice | What it does |
 | --- | --- |
