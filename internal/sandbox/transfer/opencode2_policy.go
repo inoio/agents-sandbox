@@ -126,17 +126,17 @@ var (
 var (
 	opencode2SchemaURLs = []string{"https://opencode.ai/config.json", "https://v2.opencode.ai/config.json"}
 	opencode2Effects    = []string{"allow", claudePermissionAsk, claudePermissionDeny}
-	// opencode2Actions are the permission actions observed in v2.2.5 and the
-	// names v2.7.0 adds, minus mcp.use, plugin.use, and integration.connect,
-	// which may belong to the separate policies vocabulary.
+	// opencode2Actions are the permission actions the reviewed v2.7.0 release
+	// checks for. The `policies` actions name no permission check
+	// (packages/schema/src/config/policy.ts), so `provider.use`, `tool.use`,
+	// and `skill.use` stay out beside the other `policies`-only ones.
 	opencode2Actions = []string{
 		"artifact_publish", "browser", "edit", "execute", "external_directory", "generate_image",
 		"generate_video", "glob", "grep", "handoff", "machine_forward", "opencode_api",
 		"opencode_list_mcp_events", "opencode_list_mcp_resources", "opencode_read_mcp_resource",
 		"opencode_session_create", "opencode_session_interrupt", "opencode_session_move",
-		"opencode_session_prompt", "opencode_session_rename", "opencode_watch_mcp_event", "provider.use",
-		"question", "read", keyShell, "skill", "skill.use", "subagent", "tool.use", "webfetch",
-		keyWebsearch, "*",
+		"opencode_session_prompt", "opencode_session_rename", "opencode_watch_mcp_event",
+		"question", "read", keyShell, "skill", "subagent", "webfetch", keyWebsearch, "*",
 	}
 	// opencode2V1Aliases are the v1 permission keys opencode2 translates.
 	opencode2V1Aliases = []string{"bash", "write", "patch", "task"}
@@ -389,7 +389,7 @@ func providerOption(document *configdecode.TransferDocument, provider, name stri
 func canonicalProviderID(id string) string {
 	switch id {
 	case "azure-cognitive-services":
-		return "azure"
+		return azureProvider
 	case "google-vertex-anthropic":
 		return "google-vertex"
 	}
@@ -1507,6 +1507,7 @@ var systemVariableNames = []string{
 	"GOPROXY",
 	"CI",
 	"DISABLE_AUTOUPDATER",
+	"DISABLE_INSTALLATION_CHECKS",
 	"GROK_DISABLE_AUTOUPDATER",
 	"HERMES_HOME",
 	"CODEX_HOME",

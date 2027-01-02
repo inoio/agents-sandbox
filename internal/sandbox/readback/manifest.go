@@ -240,11 +240,12 @@ func describeFile(key string, file homeFile) ManifestEntry {
 	return entry
 }
 
-// Changed returns the keys whose size, mtime, or hash differs from prev, plus
-// keys present in one manifest and not the other, sorted. A probe entry carries
-// neither a size nor an mtime, so it is compared on its hash alone. A file under
-// a glob that is overfull in either manifest is not reported: only the glob
-// entry's own appearance or disappearance is.
+// Changed returns the keys whose hashed content differs, or whose size or mtime
+// differs when the content is opaque, plus keys present in one manifest and not
+// the other, sorted. A probe entry carries neither a size nor an mtime, so it is
+// compared on its hash alone. A file under a glob that is overfull in either
+// manifest is not reported: only the glob entry's own appearance or
+// disappearance is.
 func (m Manifest) Changed(prev Manifest) []string {
 	previous := indexEntries(prev.Entries)
 	current := indexEntries(m.Entries)
@@ -314,26 +315,19 @@ func indexEntries(entries []ManifestEntry) map[string]ManifestEntry {
 	return indexed
 }
 
-// differs reports whether the current entry's size, mtime, or hash differs from
-// the previous one. A probe entry is compared on its hash alone, and so is pi's
-// settings entry: its digest is the state-free encoding of the content (see
-// piStateFreeHash), and every rewrite of pi's own save moves the file's size and
-// mtime without a change, so the state-free content alone decides.
+// differs reports whether the current entry's content differs from the previous
+// one, or whether the metadata differs when the content is opaque. A hashed
+// entry uses its digest alone; pi's settings digest is the state-free encoding
+// of the content (see piStateFreeHash). Opaque files have no digest, so their
+// size and mtime decide.
 func differs(current, previous ManifestEntry) bool {
 	if current.Hash != previous.Hash {
 		return true
 	}
-	if isProbe(current) || isPiSettingsDigest(current) {
+	if current.Hash != "" {
 		return false
 	}
 	return current.Size != previous.Size || !current.ModTime.Equal(previous.ModTime)
-}
-
-// isPiSettingsDigest reports whether the entry is a pi settings digest, taken
-// over the content without pi's own state. An opaque entry (no digest was
-// taken) compares by its metadata like any other file.
-func isPiSettingsDigest(entry ManifestEntry) bool {
-	return entry.Hash != "" && entry.Key == piSettingsKey
 }
 
 // sortEntries orders entries by key, so a manifest is deterministic.

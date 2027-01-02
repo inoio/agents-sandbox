@@ -414,6 +414,28 @@ func TestCodexSecurityHelpersGuardTheirInputs(t *testing.T) {
 		[]string{"approval_policy", "nested"},
 		&configdecode.TransferValue{Kind: configdecode.TransferString, Scalar: "never"},
 	))
+	require.False(t, policy.unreviewedForSave(
+		[]string{"approval_policy"},
+		&configdecode.TransferValue{Kind: configdecode.TransferString, Scalar: "never"},
+	))
+	require.True(t, policy.unreviewedForSave(
+		[]string{"approval_policy"},
+		&configdecode.TransferValue{Kind: configdecode.TransferString, Scalar: "sometimes"},
+	))
+	neverConsent, ok := codexSecurityConsent(opencode2Policy{}, []string{"approval_policy"},
+		&configdecode.TransferValue{Kind: configdecode.TransferString, Scalar: "never"}, nil)
+	require.True(t, ok)
+	if diff := cmp.Diff(Consent{
+		Kind: ConsentSecurity, Provider: "", Host: "", EnvVar: "", Integration: "approval_policy",
+		Effect: "codex then runs commands without asking",
+	}, neverConsent); diff != "" {
+		t.Errorf("never approval consent (-want +got):\n%s", diff)
+	}
+	for _, scalar := range []string{"untrusted", "sometimes"} {
+		_, ok := codexSecurityConsent(opencode2Policy{}, []string{"approval_policy"},
+			&configdecode.TransferValue{Kind: configdecode.TransferString, Scalar: scalar}, nil)
+		require.False(t, ok, scalar)
+	}
 	consent, ok := codexSecurityConsent(opencode2Policy{}, []string{"web_search"},
 		&configdecode.TransferValue{Kind: configdecode.TransferString, Scalar: "live"}, nil)
 	require.True(t, ok)
@@ -436,18 +458,23 @@ web_search = "cached"
 	require.Equal(t, [][]string{{"model"}}, result.Changes)
 }
 
-func TestCodexWriteBackKeepsUnreviewedApprovalPolicyUnreviewed(t *testing.T) {
+func TestCodexWriteBackAsksForApprovalPolicyNever(t *testing.T) {
 	t.Parallel()
+	neverConsent := Consent{
+		Kind: ConsentSecurity, Provider: "", Host: "", EnvVar: "", Integration: "approval_policy",
+		Effect: "codex then runs commands without asking",
+	}
 	added := codexWriteBack(t,
 		`model = "gpt-5"`,
 		"model = \"gpt-5.6\"\napproval_policy = \"never\"\n",
 	)
 	require.Empty(t, added.Refusals)
-	require.Empty(t, added.Consents)
-	require.Equal(t, [][]string{{"model"}}, added.Changes)
-	require.Equal(t, []string{"approval_policy"}, added.LeftOut)
-	require.Nil(t, lookupMember(added.Effect, "approval_policy"))
-	require.Len(t, added.Effect.Root.Members, 1)
+	if diff := cmp.Diff([]Consent{neverConsent}, added.Consents); diff != "" {
+		t.Fatalf("added consent (-want +got):\n%s", diff)
+	}
+	require.ElementsMatch(t, [][]string{{"model"}, {"approval_policy"}}, added.Changes)
+	require.Empty(t, added.LeftOut)
+	require.Equal(t, "never", codexResultSettings(t, added)["approval_policy"])
 
 	unchanged := codexWriteBack(t,
 		"model = \"gpt-5\"\napproval_policy = \"never\"\n",
@@ -461,6 +488,40 @@ func TestCodexWriteBackKeepsUnreviewedApprovalPolicyUnreviewed(t *testing.T) {
 	changed := codexWriteBack(t,
 		"model = \"gpt-5\"\napproval_policy = \"on-request\"\n",
 		"model = \"gpt-5.6\"\napproval_policy = \"never\"\n",
+	)
+	require.Empty(t, changed.Refusals)
+	if diff := cmp.Diff([]Consent{neverConsent}, changed.Consents); diff != "" {
+		t.Fatalf("changed consent (-want +got):\n%s", diff)
+	}
+	require.ElementsMatch(t, [][]string{{"model"}, {"approval_policy"}}, changed.Changes)
+	require.Equal(t, "never", codexResultSettings(t, changed)["approval_policy"])
+}
+
+func TestCodexWriteBackKeepsOtherUnreviewedApprovalPolicyValuesUnreviewed(t *testing.T) {
+	t.Parallel()
+	added := codexWriteBack(t,
+		`model = "gpt-5"`,
+		"model = \"gpt-5.6\"\napproval_policy = \"sometimes\"\n",
+	)
+	require.Empty(t, added.Refusals)
+	require.Empty(t, added.Consents)
+	require.Equal(t, [][]string{{"model"}}, added.Changes)
+	require.Equal(t, []string{"approval_policy"}, added.LeftOut)
+	require.Nil(t, lookupMember(added.Effect, "approval_policy"))
+	require.Len(t, added.Effect.Root.Members, 1)
+
+	unchanged := codexWriteBack(t,
+		"model = \"gpt-5\"\napproval_policy = \"sometimes\"\n",
+		"model = \"gpt-5.6\"\napproval_policy = \"sometimes\"\n",
+	)
+	require.Empty(t, unchanged.Refusals)
+	require.Empty(t, unchanged.Consents)
+	require.Equal(t, [][]string{{"model"}}, unchanged.Changes)
+	require.Empty(t, unchanged.LeftOut)
+
+	changed := codexWriteBack(t,
+		"model = \"gpt-5\"\napproval_policy = \"on-request\"\n",
+		"model = \"gpt-5.6\"\napproval_policy = \"sometimes\"\n",
 	)
 	require.Equal(t, []TransferReason{ReasonWriteBackChanged}, refusalReasons(changed))
 	require.Empty(t, changed.Changes)
@@ -518,6 +579,48 @@ web_search = "live"
 	}})
 	require.Empty(t, partial.Refusals)
 	require.Equal(t, [][]string{{"model"}}, partial.Changes, "a security setting is chosen only with the whole part")
+
+	whole := codexWriteBackSelecting(t, baseline, candidate, &WriteBackSelection{Parts: []PartSelection{
+		{Paths: security[0].Paths},
+	}})
+	require.Empty(t, whole.Refusals)
+	require.ElementsMatch(t, [][]string{
+		{"sandbox_mode"}, {"approval_policy"}, {"web_search"},
+	}, whole.Changes)
+}
+
+func TestCodexWriteBackKeepsApprovalPolicyNeverInsideTheSecurityPart(t *testing.T) {
+	t.Parallel()
+	const baseline = `model = "gpt-5"
+sandbox_mode = "danger-full-access"
+web_search = "cached"
+`
+	const candidate = `model = "gpt-5.6"
+sandbox_mode = "workspace-write"
+approval_policy = "never"
+web_search = "live"
+`
+	all := codexWriteBack(t, baseline, candidate)
+	require.Empty(t, all.Refusals)
+	security := all.SettingsFor([][]string{{"sandbox_mode"}, {"approval_policy"}, {"web_search"}})
+	require.Len(t, security, 1)
+	if diff := cmp.Diff(
+		[][]string{{"approval_policy"}, {"sandbox_mode"}, {"web_search"}},
+		security[0].Paths,
+	); diff != "" {
+		t.Fatalf("security part paths (-want +got):\n%s", diff)
+	}
+	require.Contains(t, all.Consents, Consent{
+		Kind: ConsentSecurity, Provider: "", Host: "", EnvVar: "", Integration: "approval_policy",
+		Effect: "codex then runs commands without asking",
+	})
+
+	modelOnly := codexWriteBackSelecting(t, baseline, candidate,
+		&WriteBackSelection{Parts: []PartSelection{{Paths: [][]string{{"model"}}}}})
+	require.Empty(t, modelOnly.Refusals)
+	if diff := cmp.Diff([][]string{{"model"}}, modelOnly.Changes); diff != "" {
+		t.Fatalf("model-only changes (-want +got):\n%s", diff)
+	}
 
 	whole := codexWriteBackSelecting(t, baseline, candidate, &WriteBackSelection{Parts: []PartSelection{
 		{Paths: security[0].Paths},
@@ -844,6 +947,7 @@ func TestCodexPolicyDecidesEachSettingByItsDomain(t *testing.T) {
 		`approval_policy.granular.rules = true`:                    outside,
 		`profile = 1`:                                              outside,
 		`sandbox_mode = "danger-full-access"`:                      "",
+		`sandbox_mode = "workspace-write"`:                         outside,
 		`sandbox_mode = "off"`:                                     unreviewed,
 		`openai_base_url = "https://x.example"`:                    outside,
 		`chatgpt_base_url = "https://x.example"`:                   outside,
@@ -890,6 +994,39 @@ func TestCodexPolicyDecidesEachSettingByItsDomain(t *testing.T) {
 			want = []TransferReason{reason}
 		}
 		require.Equal(t, want, reasons(codexSeed(t, document).Refusals), document)
+	}
+}
+
+// The host seed refuses codex's workspace-write sandbox: the VM already is the
+// boundary it would add a second sandbox for. The other modes import, and the
+// write-back still takes the value over when a session sets it.
+func TestCodexSeedRefusesTheWorkspaceWriteSandbox(t *testing.T) {
+	t.Parallel()
+	for name, test := range map[string]struct {
+		mode    string
+		refused bool
+	}{
+		"workspace-write":    {"workspace-write", true},
+		"read-only":          {codexReadOnly, false},
+		"danger-full-access": {codexFullAccess, false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			result := codexSeed(t, `sandbox_mode = "`+test.mode+`"`)
+			if !test.refused {
+				require.Empty(t, result.Refusals)
+				require.Contains(t, string(result.Content), test.mode)
+				return
+			}
+			require.Len(t, result.Refusals, 1)
+			if diff := cmp.Diff(ReasonValueOutsideDomain, result.Refusals[0].Reason); diff != "" {
+				t.Errorf("refusal reason (-want +got):\n%s", diff)
+			}
+			if diff := cmp.Diff(codexSandboxLeftOutMeaning, result.Refusals[0].Meaning); diff != "" {
+				t.Errorf("refusal meaning (-want +got):\n%s", diff)
+			}
+			require.Equal(t, []string{keyCodexSandboxMode}, result.Refusals[0].Location)
+		})
 	}
 }
 
@@ -1331,6 +1468,22 @@ func TestCodexReviewedMCPServerURLIsVisibleInTheImportSummary(t *testing.T) {
 	require.Equal(t, AdviseTakeOver, setting.Advice)
 	require.Contains(t, setting.Reason, address)
 	require.Empty(t, setting.Consent)
+	require.Equal(t, "a table with 2 entries: `bearer_token_env_var`, `url`", setting.Shown)
+}
+
+// An unreviewed MCP server line shows only its type, never the URL that may
+// hold a token.
+func TestCodexUnreviewedMCPServerLineShowsOnlyItsType(t *testing.T) {
+	t.Parallel()
+	const address = "https://mcp.example.com/gw/0123456789abcdef0123456789abcdef/mcp"
+
+	result := review(t, codexTransferPolicy(),
+		codexConfigFile("[mcp_servers.remote]\nurl = \""+address+"\"\n"))
+
+	require.Empty(t, result.Refusals)
+	setting := namedSetting(t, result, "mcp_servers.remote")
+	require.Nil(t, setting.Refusal)
+	require.Equal(t, "a table with 1 entry: `url`", setting.Shown)
 }
 
 // Other credential fields of an MCP server stay refused, whether their values
@@ -1933,4 +2086,16 @@ func TestCodexVocabularyRowsRefuseWrongTypesAndReferences(t *testing.T) {
 			require.Equal(t, []TransferReason{test.reason}, reasons(codexSeed(t, test.document).Refusals))
 		})
 	}
+}
+
+func TestCodexNamesTheApprovalEffectOnlyForApprovalPolicy(t *testing.T) {
+	t.Parallel()
+	document := parsedEffect(t, `{"sandbox_mode":"never"}`)
+
+	consent, asked := codexSecurityConsent(
+		opencode2Policy{}, []string{"sandbox_mode"}, lookupMember(document, "sandbox_mode"), nil,
+	)
+
+	require.True(t, asked)
+	require.Empty(t, consent.Effect)
 }

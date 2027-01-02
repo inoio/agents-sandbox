@@ -50,7 +50,8 @@ func resolveAddedEntries(write analyser.Write, opts ApplyOptions) (analyser.Writ
 	if ownList {
 		listed = ownEntries
 	}
-	var added, keptLogins, notAdmitted []string
+	added := []string{}
+	var keptLogins, notAdmitted []string
 	for _, host := range setting.AddEntries {
 		isLogin := containsHost(setting.LoginHosts, host)
 		if isLogin && !admitsLoginHost(current, host) {
@@ -67,6 +68,8 @@ func resolveAddedEntries(write analyser.Write, opts ApplyOptions) (analyser.Writ
 	setting.Value = sortedUnique(slices.Concat(listed, added))
 	setting.InheritedEntries = sortedUnique(withoutEntries(current.EgressAllow, listed))
 	setting.LoginHosts = keptLogins
+	// The resolved write names only what it newly allows.
+	setting.AddEntries = added
 	write.Action = &setting
 	if len(notAdmitted) == 0 {
 		return write, "", nil

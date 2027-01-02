@@ -50,14 +50,23 @@ func (claudeCodeProfile) Name() string          { return claudeCodeName }
 func (claudeCodeProfile) ConfigDirName() string { return "claude" }
 func (claudeCodeProfile) Experimental() bool    { return false }
 
+// ImageSpec pins the version the launcher bakes and the switches claude waits
+// for: the VM environment turns its self-updater and its own installation
+// checks off, because the launcher resolves upgrades itself and its install
+// diagnostics otherwise point the user at `claude install`, which would
+// download an unpinned claude into the pinned VM.
 func (claudeCodeProfile) ImageSpec() ImageSpec {
 	return ImageSpec{
 		BinaryName: claudeCodeBinaryName,
 		VersionArg: versionArgFor(claudeCodeName),
-		// claude-code self-updates at startup; the sandbox pins the baked
-		// version and resolves upgrades itself, so disable the in-agent
-		// auto-updater.
-		AgentEnv:       map[string]string{"DISABLE_AUTOUPDATER": "1"},
+		// claude-code 2.1.358: with the check switch unset, its /status and
+		// `claude doctor` report the `claude` command at ~/.local/bin/claude
+		// as missing or broken and the state-file install method as not
+		// matching the running install; with "1", neither appears.
+		AgentEnv: map[string]string{
+			"DISABLE_AUTOUPDATER":         "1",
+			"DISABLE_INSTALLATION_CHECKS": "1",
+		},
 		InstallCommand: `curl -fsSL https://claude.ai/install.sh | bash -s -- "$CLAUDE_CODE_VERSION" && cp -L /root/.local/bin/claude /opt/agents-sandbox/bin/claude`,
 		RequiresNode:   false,
 		OwnedToolPaths: nil,
@@ -126,21 +135,27 @@ func (claudeCodeProfile) LoginHosts() map[string][]string {
 	return map[string][]string{claudeCodeName: {anthropicLoginHost}}
 }
 
-// StateDefaults pre-accepts Claude Code's folder-trust question for the
-// workspace in ~/.claude.json, its state file: the user chose the directory on
-// the host, and the VM is the isolation boundary. It also pre-approves the env
-// key's placeholder, as a whole value that fills a missing key only: claude-code
-// asks once whether to use an API key from its environment and remembers the
-// answer by the key's last 20 characters, the placeholder is 20 characters —
-// the only value ANTHROPIC_API_KEY takes in the VM, and one no real key can
-// match — so the recorded form is the placeholder, and the injected value it
-// then finds in its environment matches it. An answer claude-code already
-// recorded, a "No" included, is kept byte-for-byte.
+// StateDefaults answers the questions claude-code has already asked on the
+// host and the launcher must not lose. It pre-accepts Claude Code's
+// folder-trust question for the workspace in ~/.claude.json, its state file:
+// the user chose the directory on the host, and the VM is the isolation
+// boundary. It marks onboarding completed (a key claude records itself, so a
+// fresh sandbox home does not re-run its theme and security setup), and
+// pre-approves the env key's placeholder, as a whole value that fills a
+// missing key only: claude-code asks once whether to use an API key from its
+// environment and remembers the answer by the key's last 20 characters, the
+// placeholder is 20 characters — the only value ANTHROPIC_API_KEY takes in the
+// VM, and one no real key can match — so the recorded form is the placeholder,
+// and the injected value it then finds in its environment matches it. An
+// answer claude-code already recorded, a "No" included, is kept byte-for-byte.
+// Its install diagnostics are answered in the image env instead
+// (DISABLE_INSTALLATION_CHECKS).
 func (claudeCodeProfile) StateDefaults() []StateDefault {
 	return []StateDefault{
 		{
 			Path: claudeCodeStatePath,
 			Keys: map[string]any{
+				"hasCompletedOnboarding": true,
 				"projects": map[string]any{mounts.WorkspaceMountPath: map[string]any{
 					"hasTrustDialogAccepted": true,
 				}},

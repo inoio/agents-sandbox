@@ -156,6 +156,12 @@ func (f EffectFingerprint) Holds(keyPath []string) bool {
 	return held
 }
 
+// HeldElements returns the element digests the baseline records for the list
+// at keyPath, which it compares by element; empty when it holds no such list.
+func (f EffectFingerprint) HeldElements(keyPath []string) []string {
+	return f[pathDigest(keyPath)].Elements
+}
+
 // Compare compares the candidate's node at keyPath, nil when the candidate
 // lacks it, with the baseline's.
 func (f EffectFingerprint) Compare(keyPath []string, node *configdecode.TransferValue) (NodeComparison, error) {

@@ -304,9 +304,24 @@ finding.
   provider declared with no hosts (a long-lived token, renewal at the model API) adds nothing. Only the learning
   agent's logins count: another agent of the checkout (#1135)
   still finds the lock without its hosts.
-- **The review shows the entries.** The apply prompt lists every proposed destination with the request count and the
-  channel, the entries already allowed that the write keeps, and the denied destinations apart, before the user accepts
-  the lock, with the login hosts marked as kept for the agent's login. Only the observed lock renders this list: a secret's or a config finding's destinations (config harden's wildcard
+- **The review shows the entries.** The apply prompt is the lock's own dialog: it names every proposed destination
+  with the request count and the channel, numbered — the used destinations first, then the login hosts kept for the
+  agent, one number each — with the entries already allowed and the denied destinations listed apart and unnumbered,
+  before the user accepts it. The dialog renders no write text: the statements the list replaces (when the policy
+  takes effect, whom the per-slug scope reaches, the TLS-interception advice) are dropped, while a plan note (a
+  not-admitted login host) still follows the list, and the title is capitalized. A standing note follows the plan
+  notes: only these destinations will be reachable, several providers can be learned by using them in one learn
+  session, and a learn session with `--network public` learns another provider later, the flag replacing the lock's
+  profile for that run. It offers **Apply (accept all,
+  default)**, **Modify (accept with exceptions, by number)** and **Skip**; typed-ahead input is discarded first,
+  because the default applies. Only the entries the write adds are numbered, an entry already allowed is listed as
+  such. Modify reads the numbers of the hosts to
+  leave out, re-reading an invalid answer (with the problem named) until a valid one or five — the carve removes them from the write's entry list, and the exclusions come off the reviewed plans under the
+  held slug lock. The reviewed finding is re-planned first, and a difference from the reviewed plans refuses the finding like an Apply does, so a lock derived from a policy that changed while the dialog was
+  open is skipped, not written, and the never-widens scope holds (a host the policy already allows is never removed); the final write re-plans the carved finding before its first write, so a change while
+  the carve is under way refuses too. A lock with nothing the write adds offers only
+  Apply and Skip; an empty answer (or non-interactive, `--yes`, Save all) applies
+  the reviewed list whole as before. Only the observed lock renders this list: a secret's or a config finding's destinations (config harden's wildcard
   drop) are not observed egress.
 - The applied network policy is creation-only, so it takes effect at the next VM creation through the existing
   recreate path; the proposal states that.
