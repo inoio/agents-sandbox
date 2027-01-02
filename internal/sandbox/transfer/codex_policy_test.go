@@ -454,6 +454,9 @@ env_key = "CORP_PROFILE_KEY"
 		"command added to a profile": {
 			candidate: baseline + "[profiles.home.mcp_servers.dev]\ncommand = \"/bin/run-tool\"\n",
 		},
+		"without a profiles member": {
+			candidate: "[model_providers.corp]\nbase_url = \"https://llm.corp.example/v1\"\n",
+		},
 		"notify added to a profile": {
 			candidate: baseline + "[profiles.home]\nnotify = [\"/bin/notify\"]\n",
 		},
@@ -1454,6 +1457,11 @@ env_key = "CORP_PROFILE_KEY"
 			location: []string{
 				"profiles", "work", "model_providers", "work-corp", "experimental_bearer_token",
 			},
+		},
+		"a non-string model_provider inside a profile": {
+			candidate: baseline +
+				"\n[profiles.home.model_provider]\nof = \"corp\"\n",
+			reason: ReasonWriteBackChanged, location: []string{"profiles"},
 		},
 		"model_provider in a profile aims at a provider the launch config does not serve": {
 			candidate: baseline + "\n[profiles.home]\nmodel_provider = \"phantom\"\n",
