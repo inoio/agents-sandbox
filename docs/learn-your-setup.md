@@ -42,7 +42,7 @@ pending session keeps the first-run setup menu from opening during recovery.
 Use this path when the agent you want already runs on this machine and you want its host configuration in the sandbox.
 
 One experimental setting, off by default, is all you need to set. `experimental.strict-config-transfer` makes the import
-of opencode2, Claude Code, and Codex follow a reviewed list of what may be copied instead of the default copy:
+of opencode2, Claude Code, Codex, and pi follow a reviewed list of what may be copied instead of the default copy:
 
 ```console
 export AGENTS_SANDBOX_EXPERIMENTAL_STRICT_CONFIG_TRANSFER=true
@@ -86,6 +86,7 @@ value. Logins are not imported — sign in inside the sandbox.
 | opencode2 | `opencode.json` and `opencode.jsonc` together or not at all; `config.json` is ignored | The settings the session changed in `opencode.jsonc`; a key the session added or changed becomes a secret |
 | Claude Code | The reviewed rows of `~/.claude/settings.json`; the hooks you choose; an `ANTHROPIC_API_KEY` or `ANTHROPIC_AUTH_TOKEN` becomes a secret | The settings the session changed in `settings.json` |
 | Codex | `~/.codex/config.toml` whole or not at all; the hooks you choose from it and from `~/.codex/hooks.json` | What the session changed in the model and reasoning settings, `file_opener`, the reviewed TUI settings, and `features.shell_tool`; the security settings you switch on; and a new provider with its key |
+| pi | The reviewed rows of `~/.pi/agent/settings.json` and the reviewed providers of `~/.pi/agent/models.json` | Nothing: the reviewed save for pi has not landed, so a session's changed pi setting is reported instead. What pi records about itself (its changelog version, its `deviceId` and `trackingId`) is not a change |
 | Every other agent | The default copy of the config files the agent's merge reads | A managed copy of each config file the session created or changed |
 
 The reviewed rows apply when `experimental.strict-config-transfer` is `true`. With it off, and for every other agent,
@@ -128,7 +129,9 @@ document: member and element order survive, but comments and the original format
 
 With `experimental.strict-config-transfer` set to `true` (off by default), the opencode2 copy follows a reviewed
 transfer policy (checked against opencode2 v2.2.5). The setting covers the first-run copy and the configuration saved
-after a learning session. claude-code and [codex](#codex-config) have policies of their own; every other agent uses the default copy in both cases. `opencode.json` and
+after a learning session. claude-code and [codex](#codex-config) have policies of their own. pi imports a reviewed list
+too, but saves nothing, because its reviewed save has not landed; the after-run reports a session's changed pi setting
+instead. Every other agent uses the default copy in both cases. `opencode.json` and
 `opencode.jsonc` are copied together or not at all. `config.json` is not copied: opencode2 no longer reads it (verified
 on v2.6.6), so the import ignores it even when it is malformed. Any other `opencode*` file is reported and not copied.
 
@@ -388,8 +391,8 @@ A warning never leaves a hook out. The check reads the text and covers common ca
 sourced files or other programs, and it does not look into Python and Node scripts at all, so a hook without a warning
 can still fail.
 
-The default sandbox image has no Node.js. Hooks that call a Node script are listed with the others and marked. If
-your project has no `.agents-sandbox/Dockerfile` and you choose such a hook, the import asks whether to create one
+The default sandbox image has no Node.js. Hooks that call a Node script or a Node program (`node`, `nodejs`, `npm`,
+`npx`) are listed with the others and marked. If your project has no `.agents-sandbox/Dockerfile` and you choose such a hook, the import asks whether to create one
 that installs Node, and records your answer as
 [approval]({% link configuration/launcher.md %}#approving-project-config-changes) of that file. The file is part of your
 project, so if you commit it, your team gets Node in the image too. The next build installs Node; with `--no-rebuild`
@@ -402,7 +405,7 @@ they need root, and rebuild. If you have none, the launcher shows the whole file
 create it.
 Without Node these hooks do not work, and a `PreToolUse` check among them does not block.
 
-Left out are, with the reason shown: other scripts, programs the image lacks such as `npx`, host desktop tools such as
+Left out are, with the reason shown: other scripts, programs the image lacks such as `deno`, host desktop tools such as
 `osascript` or `afplay`, `http` and `mcp_tool` hooks, hooks with settings other than the command or prompt, `args`,
 `timeout`, `statusMessage`, `if`, and `async`, hooks with an `if` on an event other than a tool event (Claude Code never
 runs those), and anything too long to show or holding what looks like a secret or a webhook URL. Also a hook whose
@@ -623,8 +626,8 @@ file would otherwise import, an interactive run asks about each entry, by name:
 
 - A package name or `name@1.2.3` can be imported unchanged. agents-sandbox has not reviewed it, and opencode2 downloads
   and runs it in the sandbox. The reviewed plugin is kept without a question.
-- A local path, an entry with options, or any other form cannot be imported; the question says why and how to use it
-  anyway. For a local plugin, copy the plugin file or directory into
+- A local path, an entry with options, or any other form cannot be imported; the question says why. For a local plugin,
+  copy the plugin file or directory into
   `~/.config/agents-sandbox/<slug>/opencode2/plugins/`; that directory is copied into the sandbox, where opencode2 loads
   it. If the plugin imports npm packages, they must also be installed in the sandbox: see
   [Install Opencode Plugin Dependencies]({% link recipes/opencode-plugin-dependencies.md %}).
@@ -633,7 +636,8 @@ file would otherwise import, an interactive run asks about each entry, by name:
 
 An entry you add to the managed config by hand with options, or with a selector such as `name@latest`, makes learn mode
 refuse to save changes to that file; a plain package name needs `plugins.**` (or `plugin.**` for the `plugin` list) in
-`learn.safe-key-patterns`. Declining to leave out a plugin that cannot be imported stops the import.
+`learn.safe-key-patterns`. The question about a plugin that cannot be imported defaults to going on without it, so Enter
+leaves it out and the rest of the import goes on; answering `n`, like a prompt that fails, stops the import.
 
 **A check a left-out plugin performs, such as before a tool call, is missing in the sandbox**; the question says so.
 The entry stays in your host config. A list with a `-name` entry (which switches a plugin off) or an `{env:…}` or
