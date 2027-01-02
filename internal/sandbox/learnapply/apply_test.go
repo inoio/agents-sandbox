@@ -1703,11 +1703,11 @@ func TestApplyFailsWhenThePromptFails(t *testing.T) {
 	}
 }
 
-// TestReviewedFindingStopsAnUnplannableCarve pins the carve's re-plan contract:
-// after hosts are left out the writes are planned again, and a re-plan that
-// cannot go through stops the finding again — a refusal skips it with the
-// refusal named, a policy that cannot be read fails it so a retry of a replayed
-// session can complete it — with no plans left for the writes.
+// TestReviewedFindingStopsAnUnplannableCarve pins that an accepted Modify
+// re-plans the reviewed finding before its carve, and a re-plan that cannot go
+// through stops the finding — a refusal skips it with the refusal named, a
+// policy that cannot be read fails it so a retry of a replayed session can
+// complete it — with no plans left for the writes.
 func TestReviewedFindingStopsAnUnplannableCarve(t *testing.T) {
 	for _, tc := range []struct {
 		name        string

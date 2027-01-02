@@ -80,6 +80,7 @@ func TestApplyExecutesEveryWriteAfterAnAcceptedModify(t *testing.T) {
 		Paths: cp, Slug: testSlug, UI: ui, Mode: options.ModeRun,
 	})
 
+	require.Len(t, results, 1)
 	require.Equal(t, OutcomeApplied, results[0].Outcome, results[0].Err)
 	require.ElementsMatch(
 		t,
@@ -125,6 +126,43 @@ func TestApplySkipsTheLockWhenAProjectLayerArrivedDuringTheDialog(t *testing.T) 
 	require.Equal(t, OutcomeSkipped, results[0].Outcome)
 	require.Contains(t, results[0].Note, "network.profile is set by the project config")
 	require.ElementsMatch(t, []string{"old.example"}, wroteSharedEgressAllow(t, cp))
+}
+
+// TestApplySkipsTheCarvedLockWhenThePolicyChangedDuringTheDialog pins that a
+// Modify cannot write a lock over a policy that changed while the dialog was
+// open: the reviewed finding is re-planned before the carve, so a difference
+// from the reviewed plans refuses the accepted finding like an Apply does.
+func TestApplySkipsTheCarvedLockWhenThePolicyChangedDuringTheDialog(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	withNetworkEnvUnset(t)
+	cp := configpaths.Get()
+	writeSlugConfig(t, cp, "network:\n  egress-allow: [old.example]\n")
+	ui := &termiotest.Mock{IsInteractiveResult: true}
+	ui.SelectFn = func(question string, _ []termio.Choice, _ string) (string, error) {
+		return modifyFindingKey, nil
+	}
+	var answered bool
+	ui.InputFn = func(prompt, _ string) (string, error) {
+		if answered {
+			return "2", nil
+		}
+		answered = true
+		// A competing edit lands while the exceptions question is open: another
+		// session saved a wider policy, whose host the reviewed plan did not
+		// show and the carve would write.
+		writeSlugConfig(t, cp, "network:\n  egress-allow: [old.example, wider.example]\n")
+		return "2", nil
+	}
+
+	results := Apply([]analyser.Finding{excludableLockFinding()}, ApplyOptions{
+		Paths: cp, Slug: testSlug, UI: ui, Mode: options.ModeRun,
+	})
+
+	require.Len(t, results, 1)
+	require.Equal(t, OutcomeSkipped, results[0].Outcome)
+	require.Contains(t, results[0].Note, planChangedNote)
+	require.ElementsMatch(t, []string{"old.example", "wider.example"}, wroteSharedEgressAllow(t, cp),
+		"the applier must not write the lock beside the file the competing edit saved")
 }
 
 // TestApplyNumbersOnlyHostsTheLockAdds pins that a used host the policy already

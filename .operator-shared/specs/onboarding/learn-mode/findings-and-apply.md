@@ -313,9 +313,10 @@ finding.
   default)**, **Modify (accept with exceptions, by number)** and **Skip**; typed-ahead input is discarded first,
   because the default applies. Only the entries the write adds are numbered, an entry already allowed is listed as
   such. Modify reads the numbers of the hosts to
-  leave out, re-reading an invalid answer (with the problem named) until a valid one or five — the carve removes them from the write's entry list, and the accepted plans are re-resolved from
-  the carved finding under the held slug lock, so the plan the user accepted is the one written and the never-widens
-  scope holds (a host the policy already allows is never removed). A lock with nothing the write adds offers only
+  leave out, re-reading an invalid answer (with the problem named) until a valid one or five — the carve removes them from the write's entry list, and the exclusions come off the reviewed plans under the
+  held slug lock. The reviewed finding is re-planned first, and a difference from the reviewed plans refuses the finding like an Apply does, so a lock derived from a policy that changed while the dialog was
+  open is skipped, not written, and the never-widens scope holds (a host the policy already allows is never removed); the final write re-plans the carved finding before its first write, so a change while
+  the carve is under way refuses too. A lock with nothing the write adds offers only
   Apply and Skip; an empty answer (or non-interactive, `--yes`, Save all) applies
   the reviewed list whole as before. Only the observed lock renders this list: a secret's or a config finding's destinations (config harden's wildcard
   drop) are not observed egress.

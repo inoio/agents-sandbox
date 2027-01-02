@@ -318,14 +318,24 @@ func reviewedFinding(
 	if len(excluded) == 0 {
 		return true
 	}
-	*finding = withEgressExceptions(*finding, excluded)
-	planned, refusal, planErr := planWrites(*finding, opts, batch)
-	if refusal != nil || planErr != nil {
-		stopped, _ := stopPlanning(*result, refusal, planErr)
+	// A carve may write only over the state the reviewed plans were resolved
+	// from: it re-plans the reviewed finding first, and a plan that changed
+	// while the dialog was open refuses like an Apply does. With the plan
+	// agreed, the exceptions come off the reviewed plans, which are the current
+	// ones; the final write re-plans the carved finding before its first write.
+	current, replanRefusal, replanErr := planWrites(*finding, opts, batch)
+	if replanRefusal != nil || replanErr != nil {
+		stopped, _ := stopPlanning(*result, replanRefusal, replanErr)
 		*result = stopped
 		return false
 	}
-	*plans = planned
+	if refusal := planChangedRefusal(*plans, current); refusal != nil {
+		stopped, _ := stopPlanning(*result, refusal, nil)
+		*result = stopped
+		return false
+	}
+	*finding = withEgressExceptions(*finding, excluded)
+	carveEgressPlans(*plans, excluded)
 	return true
 }
 
@@ -558,8 +568,8 @@ func writeAcceptedFinding(
 	if stopped, ok := stopPlanning(result, refused, err); ok {
 		return stopped
 	}
-	if !reflect.DeepEqual(current, plans) {
-		stopped, _ := stopPlanning(result, &refusal{note: planChangedNote, err: ""}, nil)
+	if refusal := planChangedRefusal(plans, current); refusal != nil {
+		stopped, _ := stopPlanning(result, refusal, nil)
 		return stopped
 	}
 
@@ -602,6 +612,16 @@ func savedSecretsNote(written []plannedWrite) string {
 // proposal was open.
 const planChangedNote = "what this finding would write changed while the proposal was open; it is not written. " +
 	"Start a new learning session, or run config harden again, to review the current proposal."
+
+// planChangedRefusal reports the planChangedNote refusal when the plans
+// re-planned from a finding differ from the ones its review showed; nil keeps
+// the reviewed plans.
+func planChangedRefusal(reviewed, current []plannedWrite) *refusal {
+	if reflect.DeepEqual(current, reviewed) {
+		return nil
+	}
+	return &refusal{note: planChangedNote, err: ""}
+}
 
 // holdComparison holds opts.HoldComparison for a finding with a managed-config
 // write. A changed comparison refuses the finding; a comparison that cannot be
