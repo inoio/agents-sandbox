@@ -1504,6 +1504,18 @@ func TestImportSummaryQuestionNamesTheLineWhereThereIsOne(t *testing.T) {
 	}
 }
 
+func TestImportSummaryQuestionOmitsTheLeftOutLineWithoutAWarning(t *testing.T) {
+	t.Parallel()
+	summary := newImportSummary(reviewedOffer(func([]int) []transfer.ImportSetting {
+		return []transfer.ImportSetting{advised("a", transfer.AdviseNothing)}
+	}))
+	ui := scripted(settingTake)
+
+	require.NoError(t, summary.askSetting(ui, 0))
+
+	require.NotContains(t, ui.questions[0], "Left out:")
+}
+
 func TestImportSummaryRepeatsTakingOverWhatRunsAProgram(t *testing.T) {
 	t.Parallel()
 	setting := advised("a", transfer.AdviseTakeOver)
@@ -1517,6 +1529,29 @@ func TestImportSummaryRepeatsTakingOverWhatRunsAProgram(t *testing.T) {
 	summary.repeatChoices(ui)
 
 	require.Equal(t, []string{"first-run setup: taking over a: runs a program"}, ui.WarnCalls)
+}
+
+func TestImportSummaryRepeatsAfterANotReviewedSetting(t *testing.T) {
+	t.Parallel()
+	unreviewed := advised("unreviewed", transfer.AdviseTakeOver)
+	unreviewed.Effect = transfer.EffectLoosens
+	unreviewed.Reason = notReviewedReason
+	runner := advised("runner", transfer.AdviseTakeOver)
+	runner.Effect = transfer.EffectRunsProgram
+	runner.Reason = "runs a program"
+	summary := newImportSummary(reviewedOffer(func([]int) []transfer.ImportSetting {
+		return []transfer.ImportSetting{unreviewed, runner}
+	}))
+	ui := &termiotest.Mock{}
+
+	summary.repeatChoices(ui)
+
+	if diff := cmp.Diff([]string{
+		"first-run setup: taking over unreviewed",
+		"first-run setup: taking over runner: runs a program",
+	}, ui.WarnCalls); diff != "" {
+		t.Error(diff)
+	}
 }
 
 func TestImportSummarySaysWhereNodeComesFrom(t *testing.T) {
