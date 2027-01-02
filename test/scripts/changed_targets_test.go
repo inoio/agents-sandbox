@@ -597,7 +597,7 @@ func TestChangedTargets(t *testing.T) {
 				"docs-linkcheck",
 				"lint-changed",
 				"test-changed",
-				"validate-fmt",
+				"validate-fmt-changed",
 			},
 		},
 		{
@@ -611,7 +611,7 @@ func TestChangedTargets(t *testing.T) {
 				"docs-linkcheck",
 				"lint-changed",
 				"test-changed",
-				"validate-fmt",
+				"validate-fmt-changed",
 			},
 		},
 		{
@@ -625,7 +625,7 @@ func TestChangedTargets(t *testing.T) {
 				"docs-linkcheck",
 				"lint-changed",
 				"test-changed",
-				"validate-fmt",
+				"validate-fmt-changed",
 			},
 		},
 		{
