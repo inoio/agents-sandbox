@@ -1,6 +1,7 @@
 package transfer
 
 import (
+	"slices"
 	"strings"
 	"testing"
 
@@ -156,6 +157,110 @@ func TestGroupCodexSecurityPartsSkipsAPartThatIsNotOneTopLevelSetting(t *testing
 	})
 
 	require.Equal(t, []string{"sandbox_mode+other", "web_search.nested", "", "approval_policy"}, partNames(grouped))
+}
+
+// codexModelSwitchPart finds the part whose paths hold model_provider in
+// parts; nil without one.
+func codexModelSwitchPart(parts []settingPart) *settingPart {
+	index := slices.IndexFunc(parts, func(part settingPart) bool {
+		return slices.ContainsFunc(part.paths, func(path []string) bool {
+			return slices.Equal(path, []string{"model_provider"})
+		})
+	})
+	if index < 0 {
+		return nil
+	}
+	return &parts[index]
+}
+
+// TestWriteBackPartsGroupCodexModelSwitchWithTheChangedModels pins that a
+// switched model_provider is one save part with the models that changed in the
+// same session, saved together, and that a model change without a switch keeps
+// its part alone.
+func TestWriteBackPartsGroupCodexModelSwitchWithTheChangedModels(t *testing.T) {
+	t.Parallel()
+	policy, ok := WriteBackPolicyFor(codexPolicyName)
+	require.True(t, ok)
+	const baseline = `{"model":"gpt-5","model_provider":"corp",` +
+		`"model_providers":{"corp":{"base_url":"https://llm.corp.example/v1"}}}`
+	baselineFingerprint, err := FingerprintEffect(policy, parsedEffect(t, baseline))
+	require.NoError(t, err)
+
+	switchCandidate := parsedEffect(
+		t,
+		strings.Replace(baseline, `"model_provider":"corp"`, `"model_provider":"ollama"`, 1),
+	)
+	switched := codexModelSwitchPart(writeBackParts(policy, switchCandidate, baselineFingerprint, nil))
+	require.NotNil(t, switched)
+	require.True(t, switched.savedTogether)
+	require.Equal(t, []string{"model_provider"}, partNames([]settingPart{*switched}))
+
+	joinedCandidate := parsedEffect(t, strings.Replace(
+		strings.Replace(baseline, `"model_provider":"corp"`, `"model_provider":"ollama"`, 1),
+		`"model":"gpt-5"`, `"model":"gpt-5.6"`, 1))
+	joinedParts := writeBackParts(policy, joinedCandidate, baselineFingerprint, nil)
+	joined := codexModelSwitchPart(joinedParts)
+	require.NotNil(t, joined)
+	require.True(t, joined.savedTogether)
+	require.Equal(t, []string{"model_provider+model", "model_providers.corp"}, partNames(joinedParts))
+
+	modelOnly := writeBackParts(policy, parsedEffect(
+		t, strings.Replace(baseline, `"model":"gpt-5"`, `"model":"gpt-5.6"`, 1),
+	), baselineFingerprint, nil)
+	require.Equal(t, []string{"model", "model_provider", "model_providers.corp"}, partNames(modelOnly))
+
+	unchanged := writeBackParts(policy, parsedEffect(t, baseline), baselineFingerprint, nil)
+	switched = codexModelSwitchPart(unchanged)
+	require.NotNil(t, switched)
+	require.False(t, switched.savedTogether, "no model changed, so nothing joins the part")
+}
+
+// TestWriteBackPartsGroupCodexModelSwitchWithTheSwitchPartFirst pins that the
+// grouping merges the changed models even when the switch part is the first
+// part the merge loop skips, and that a changed setting no model uses stays
+// its own part.
+func TestWriteBackPartsGroupCodexModelSwitchWithTheSwitchPartFirst(t *testing.T) {
+	t.Parallel()
+	policy, ok := WriteBackPolicyFor(codexPolicyName)
+	require.True(t, ok)
+	const baseline = `{"model":"gpt-5","model_provider":"corp",` +
+		`"model_providers":{"corp":{"base_url":"https://llm.corp.example/v1"}}}`
+	baselineFingerprint, err := FingerprintEffect(policy, parsedEffect(t, baseline))
+	require.NoError(t, err)
+
+	candidate := parsedEffect(t, `{"model_provider":"ollama","model":"gpt-5.6",`+
+		`"model_reasoning_effort":"high",`+
+		`"model_providers":{"corp":{"base_url":"https://llm.corp.example/v1"}}}`)
+
+	grouped := writeBackParts(policy, candidate, baselineFingerprint, nil)
+
+	require.Equal(t,
+		[]string{"model_provider+model", "model_reasoning_effort", "model_providers.corp"},
+		partNames(grouped))
+	switched := codexModelSwitchPart(grouped)
+	require.NotNil(t, switched)
+	require.True(t, switched.savedTogether)
+}
+
+// TestGroupCodexModelSwitchPartsSkipsAMultiPathPart pins that a part already
+// holding more than one path is not a switch part, so the grouping leaves it
+// alone.
+func TestGroupCodexModelSwitchPartsSkipsAMultiPathPart(t *testing.T) {
+	t.Parallel()
+	document := parsedEffect(t, `{"model_provider":"ollama","model":"gpt-5"}`)
+	parts := []settingPart{
+		{
+			paths: [][]string{{"model_provider"}, {"model"}},
+			nodes: []*configdecode.TransferValue{
+				lookupMember(document, "model_provider"), lookupMember(document, "model"),
+			},
+		},
+	}
+
+	grouped := groupCodexModelSwitchParts(parts, EffectFingerprint{})
+
+	require.Equal(t, []string{"model_provider+model"}, partNames(grouped))
+	require.False(t, grouped[0].savedTogether, "a part that already holds two paths is not a switch part")
 }
 
 func TestOfferedPartPathsAndSelectionMatchAJointPartByChangedOrFullPaths(t *testing.T) {

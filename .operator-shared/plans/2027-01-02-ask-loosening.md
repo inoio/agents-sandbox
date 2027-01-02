@@ -9,7 +9,8 @@ read_if: 'Working on #1830: writeback-changed refusals for permission modes or r
 
 A loosening a session made is asked on write-back: its own line, default No, naming the effect, never answered by
 `Save all`. A save is refused only for what one line cannot be judged by: programs, literal credentials, and a changed
-endpoint or key of an existing provider. Telemetry switches get no exception. The first PR puts this into
+endpoint or key of an existing provider; and for what a harness cannot load, here codex's top-level `profile`
+(step 3). Telemetry switches get no exception. The first PR puts this into
 [config transfer](../specs/onboarding/learn-mode/config-transfer.md).
 
 The existing consent lines of the save selection already meet "asked" (`Consent`, `writeBackComparison.addConsent`,
@@ -21,7 +22,7 @@ The existing consent lines of the save selection already meet "asked" (`Consent`
 |---|---|---|
 | claude `defaultMode` `auto`, `bypassPermissions` | `importOnlySettings` | 1 |
 | codex `approval_policy = "never"` replacing a reviewed value | `unreviewedForSave` | 2 |
-| codex `model_provider` (other than a new provider), `profile` | fixed exact rows | 3 |
+| codex `model_provider` (other than a new provider) | fixed exact row | 3 |
 | claude `ask`/`deny` rule or list dropped, `defaultMode` removed | `CompareAppend` (`dropsElement`), `lacksFixed` | 4, 5 |
 | codex `sandbox_mode`, `approval_policy`, `web_search` removed | `lacksFixed` | 4, 5 |
 | opencode2 `permissions`, `permission`, `agent.*.permission(s)`, `enabled_providers`, `disabled_providers`, `default_agent` | `CompareOrderedGroup`, `CompareExact` | 6 |
@@ -29,8 +30,8 @@ The existing consent lines of the save selection already meet "asked" (`Consent`
 
 Stays refused: credential helpers and programs (opencode2 `formatter`/`automations`/`plugin` changes, codex `notify`),
 literal credentials, endpoint and key rows (including their removal, and claude's second credential), values the
-harness rejects (`approval_policy = "untrusted"`), changed `model_providers.<id>` entries and `profiles` tables, and
-paths held by a user pattern.
+harness rejects (`approval_policy = "untrusted"`), a top-level `profile` (its ask dropped out of step 3, see below),
+changed `model_providers.<id>` entries and `profiles` tables, and paths held by a user pattern.
 
 ## Naming a removed rule: no baseline change
 
@@ -63,11 +64,15 @@ changes.
 2. **codex `never`.** `unreviewedForSave` no longer covers `never`, and `codexSecurityConsent` asks for it. The line
    says codex then runs commands without asking. Other unreviewed words behave as now. It stays inside the one
    security part.
-3. **codex provider and profile switch.** A consent on `model_provider` and `profile` naming old and new target (reuse
-   the `ConsentModelMove` wording for the provider; a new kind for the profile). The old name is `Current`'s value
+3. **codex provider switch.** A consent on `model_provider` naming old and new target (reuses the
+   `ConsentModelMove` wording). The old name is `Current`'s value
    when its digest matches the baseline, otherwise refuse as now; an absent `model_provider` is `openai`. The target
    is a built-in or an unchanged entry. A model changed in the same session joins the part, so neither saves alone;
    the existing launch-config checks for a saved model must admit the consented switch.
+   A `profile` switch is not part of this step, dropped in PR #1848's review: codex 0.180.0 refuses to load any
+   config that carries a top-level `profile` ("legacy `profile` config is no longer supported", verified in
+   `core/src/config/mod.rs`), so a save that writes one could not start a session and the change keeps its refusal
+   from "Refused today". The consent (`ConsentProfileMove`) and its ask went out of the branch again.
 4. **A removal no longer refuses.** For `CompareAppend` lists and `CompareHeld` members: leave the removal out, keep
    the managed file's value, save everything else, and warn with the path. A list that dropped an element is left out
    whole. `lacksFixed` stays refusing for every other compare mode, which it learns by resolving the digest to a path
@@ -97,14 +102,17 @@ changes.
 
 1. opencode2 permissions: one question for any change of the group, tightening included (proposed), or a
    classification per rule.
-2. codex: a changed or added `profiles` table stays refused and only switching `profile` is asked (proposed).
-3. #1829 refuses an unknown claude mode word beside a saved one. Claude reads it as its default, which loosens. Keep
+2. #1829 refuses an unknown claude mode word beside a saved one. Claude reads it as its default, which loosens. Keep
    it refused as a value nobody can judge (proposed), or ask.
 
 ## Decisions (2027-01-02)
 
 - opencode2: one question for any change of `permissions`, tightening included.
-- codex: a changed or new `profiles` table is asked too, not only a `profile` switch; programs, literal credentials and a
-  changed endpoint or key of an existing provider stay refused within it. This widens step 3.
+- codex: only a `model_provider` switch asks. A changed or added `profile` and a changed or new `profiles` table stay
+  refused, as do programs, literal credentials, and a changed endpoint or key of an existing provider. The `profile`
+  switch left step 3 again: codex 0.180.0 refuses to load any config that carries a top-level `profile`
+  ("legacy `profile` config is no longer supported", verified in `core/src/config/mod.rs`, reported in PR #1848's
+  review), so a save that writes one could not start a session and the consent (`ConsentProfileMove`) was removed
+  with the branch's step-3 work.
 - claude-code: an unknown `defaultMode` word stays an asked line and gains the effect that claude-code reads it as its
   default mode.

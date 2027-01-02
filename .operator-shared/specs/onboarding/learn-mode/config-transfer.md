@@ -26,8 +26,8 @@ policy (opencode2, claude-code, codex, pi) through it; off, and for every agent 
 transfer, so the "no heuristic fallback" target holds only for an opted-in agent. The switch covers both the host
 seed and the after-run write-back, `config learn` included. Codex write-back saves changed plain settings, the
 reviewed security settings named in its [config contract](#codex-configtoml), and a new provider with its key and
-model, leaves changed size limits and reviewed features other than `shell_tool` out, and keeps every other reviewed
-setting fixed. The heuristic retires,
+model, leaves changed size limits and reviewed features other than `shell_tool` out, asks about a switched
+`model_provider`, and keeps every other reviewed setting fixed. The heuristic retires,
 and the switch is deprecated, in the release that turns the strict boundary on by default. This contract
 states what must stay true of the strict boundary wherever it applies.
 
@@ -237,7 +237,8 @@ structural and secrecy checks.
   `websearch.provider` changed to a provider the baseline has no entry for each need individual consent. An opencode2
   `model` or `small_model` moved to another provider than the launch config's model names needs individual consent
   even when that provider is in the baseline; its consent names both the old and the new provider and says that
-  prompts and code then go to the new one. A model change within the same provider keeps the rule above. A model or
+  prompts and code then go to the new one. A model change within the same provider keeps the rule above. A codex
+  `model_provider` switch is such a consent, too: it names the old and the new target. A model or
   small-model consent names the provider without claiming a host, since another snippet may supply its endpoint in the
   final merge. Web-search consent also omits a host, since its provider endpoint may come from another snippet.
   Provider-entry consent names the host it will use when known, including an explicit `baseURL`'s host; API-key consent
@@ -1214,8 +1215,19 @@ rust-v0.180.0. Profile files (`<name>.config.toml`) are not copied.
   `approval_policy = "never"` says that codex then runs commands without asking. `approval_policy = "untrusted"` and non-string `approval_policy` values, including a
   `granular` table, refuse. Removing `sandbox_mode`, `approval_policy` or `web_search` refuses the whole save. Size
   limits and other reviewed `features` are named and left out. A setting's removal is not written. Every other
-  reviewed setting is fixed: changing or removing `model_provider`, a `model_providers` entry, or another fixed row
-  refuses the whole save. A reviewed MCP server's `url` and `bearer_token_env_var` are fixed rows. An admitted
+  reviewed setting is fixed: a changed or added `profile`, a changed or removed `model_providers` entry, or another
+  fixed row refuses the whole save, as does a changed endpoint or key of an existing provider. A `model_provider` the
+  session switched to a provider the launcher config serves asks on its own
+  line, off by default and never answered by `Save all`. The consent names the old and the new target: the old name
+  is the launcher config's value while the baseline still records it, and an absent `model_provider` is `openai`; a
+  target the launcher config no longer serves, and a target whose entry the session changed, refuse like any other
+  change. A model changed in the same
+  session joins the switch's part, so neither saves alone. The complete `profiles` table is an exact fixed group, so
+  any session change under it refuses the whole save, and removing a `model_provider`, `profile`, a `profiles` entry,
+  or the table refuses too. The `profile` selector stays fixed rather than asked: codex 0.180.0 refuses to load any
+  config with a top-level `profile` (verified in `core/src/config/mod.rs`, reported in PR #1848's review), so a save
+  carrying one could not start a session. A reviewed MCP
+  server's `url` and `bearer_token_env_var` are fixed rows. An admitted
   `model_providers.<id>.query_params` is part of its entry's fixed group: the
   session takes it over unchanged, a member that is not `api-version` refuses the unit, and a table the session changed
   or added refuses the whole save at the entry, as any other change to an existing provider does. A new provider — its
@@ -1227,11 +1239,11 @@ rust-v0.180.0. Profile files (`<name>.config.toml`) are not copied.
   `tui.model_availability_nux`, `tui.screen_reader_detection_done`, and the whole `[hooks]` table are removed from both baseline and candidate, while the
   managed file keeps its own state. A saved model or review
   model also requires its launch-time `model_provider` and configured provider entry, if any, to remain as the baseline
-  recorded them when the save is applied. A provider change in the session refuses the whole save except a new
-  provider saved with its model; a provider changed in the launcher config since the session leaves that model out.
-  A refused literal token still names `env_key` as the manual launcher-config step. The active `profile`
-  selector and the complete `profiles` table are exact fixed groups: any session change under them refuses the whole
-  save. A saved model or review model also requires the launch-time `profile`, full `profiles` table,
+  recorded them when the save is applied. A provider change in the session refuses the whole save except the switch
+  the save asks about and a new provider saved with its model; a provider changed in the launcher config since the
+  session leaves that model out.
+  A refused literal token still names `env_key` as the manual launcher-config step. A saved model or review model
+  also requires the launch-time `profile`, full `profiles` table,
   `model_provider`, and complete `model_providers` table to remain as recorded when the save is applied; any difference
   leaves that model out. The managed file is patched in the per-slug user scope, and no project or group config file is
   written.

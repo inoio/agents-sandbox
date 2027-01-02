@@ -152,7 +152,10 @@ func writeBackParts(
 	case opencode2PolicyName:
 		return groupOpenCode2MCP(parts, document)
 	case codexPolicyName:
-		return groupCodexNewProviderParts(groupCodexSecurityParts(parts), document, baseline, current)
+		return groupCodexModelSwitchParts(
+			groupCodexNewProviderParts(groupCodexSecurityParts(parts), document, baseline, current),
+			baseline,
+		)
 	case claudeCodePolicyName:
 		return groupClaudeNewProviderParts(parts, document, baseline, current)
 	default:
@@ -242,7 +245,7 @@ func codexNewProviderPrimary(
 ) int {
 	providerKey := codexConfigUnit().ProviderKey
 	selected := ""
-	if configured := lookupMember(document, "model_provider"); configured != nil &&
+	if configured := lookupMember(document, keyCodexModelProvider); configured != nil &&
 		configured.Kind == configdecode.TransferString {
 		selected = configured.Scalar
 	}
@@ -278,7 +281,7 @@ func codexModelUsingProvider(part settingPart) bool {
 		return false
 	}
 	name := part.paths[0][0]
-	return name == "model_provider" || name == keyModel || name == "review_model"
+	return name == keyCodexModelProvider || name == keyModel || name == "review_model"
 }
 
 func mergeSettingPart(target *settingPart, addition settingPart) {
@@ -310,6 +313,39 @@ func groupCodexSecurityParts(parts []settingPart) []settingPart {
 		mergeSettingPart(&grouped[first], part)
 	}
 	return grouped
+}
+
+// groupCodexModelSwitchParts puts a switched model_provider into one save part
+// with the models and review models the session changed, saved together: the
+// model id names the provider that serves it, so neither saves alone.
+func groupCodexModelSwitchParts(parts []settingPart, baseline EffectFingerprint) []settingPart {
+	switched := -1 // gomutants:disable INTEGER_DECREMENT,INTEGER_INCREMENT reason="any negative index means there is no switch part yet"
+	var switchedPart settingPart
+	for index, part := range parts {
+		if len(part.paths) == 1 && slices.Equal(part.paths[0], []string{keyCodexModelProvider}) {
+			// gomutants:disable-next-line INTEGER_DECREMENT,INTEGER_INCREMENT reason="an earlier index is the same part; the later one is the one the group sees"
+			switched, switchedPart = index, part
+		}
+	}
+	if switched < 0 || !codexPartChanged(switchedPart, baseline) {
+		return parts
+	}
+	consumed := map[int]bool{}
+	for index, candidate := range parts {
+		if index == switched || !codexModelUsingProvider(candidate) || !codexPartChanged(candidate, baseline) {
+			continue
+		}
+		mergeSettingPart(&switchedPart, candidate)
+		consumed[index] = true
+	}
+	return groupNewProviderParts(parts, switched, switchedPart, consumed)
+}
+
+// codexPartChanged reports whether a part's first path differs from what the
+// baseline records.
+func codexPartChanged(part settingPart, baseline EffectFingerprint) bool {
+	comparison, _ := baseline.Compare(part.paths[0], part.nodes[0])
+	return comparison != NodeEqual
 }
 
 func isCodexSecurityPart(part settingPart) bool {

@@ -218,7 +218,8 @@ const (
 	// codex's sandbox mode, approval policy or web search.
 	ConsentSecurity
 	// ConsentModelMove moves an opencode2 model to another provider: Provider
-	// is the new one and Integration the old one.
+	// is the new one and Integration the old one. Codex's model_provider
+	// switch reuses the kind, which names the moved provider.
 	ConsentModelMove
 	// ConsentMCPCommand adds an opencode2 local MCP server command: Integration
 	// carries the command.

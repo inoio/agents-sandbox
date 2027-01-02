@@ -61,6 +61,45 @@ func TestCodexWriteBackSavesAnUnrelatedChangeBesideAnImportedUnknownStore(t *tes
 	require.Equal(t, [][]string{{"model"}}, result.Changes)
 }
 
+// TestCodexWriteBackWithholdsAProviderChangeBesideAnUnreviewedSettingNamingIt
+// pins that the provider a codex change names is resolved from the document
+// alone, whether or not a consent can be asked: a model change or a built-in
+// switch beside an unreviewed setting that names the provider is withheld, as
+// the withholding rule for unreviewed settings requires, and the saved check
+// refuses the change the same way.
+func TestCodexWriteBackWithholdsAProviderChangeBesideAnUnreviewedSettingNamingIt(t *testing.T) {
+	t.Parallel()
+	const openaiRouting = "[routing.openai]\nbase_url = \"https://routing.example/v1\"\n"
+	const ollamaRouting = "[routing.ollama]\nbase_url = \"https://routing.example/v1\"\n"
+	for name, test := range map[string]struct {
+		baseline, candidate string
+		change              []string
+	}{
+		"model change": {
+			baseline:  "model = \"gpt-5\"\n" + openaiRouting,
+			candidate: "model = \"gpt-5.6\"\n" + openaiRouting,
+			change:    []string{"model"},
+		},
+		"built-in switch": {
+			baseline:  codexProviderSwitchBaseline + ollamaRouting,
+			candidate: codexProviderSwitchCandidate("ollama") + ollamaRouting,
+			change:    []string{"model_provider"},
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			result := codexWriteBack(t, test.baseline, test.candidate)
+
+			require.Empty(t, result.Refusals)
+			require.Empty(t, result.Changes)
+			if diff := cmp.Diff([]string{test.change[0]}, result.Dependent); diff != "" {
+				t.Fatalf("dependent (-want +got):\n%s", diff)
+			}
+			require.NotEmpty(t, result.CheckSaved([]byte(test.candidate), [][]string{test.change}))
+		})
+	}
+}
+
 func TestCodexWriteBackRefusesANewLiteralTokenForAnUninterceptedPort(t *testing.T) {
 	t.Parallel()
 	const baseline = `model = "gpt-5"`

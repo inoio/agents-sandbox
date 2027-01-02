@@ -871,6 +871,121 @@ approval_policy = "never"
 	require.Equal(t, "on-request", saved["approval_policy"], "the asked change is left out")
 }
 
+// TestManagedConfigSelectionSaveAllKeepsAnAskedCodexProviderSwitchOutByDefault
+// pins that Save all leaves the codex model_provider ask out, that it is its
+// own asked line with the old and new target, and that a model changed in the
+// same session stays in the joined part with the switch.
+func TestManagedConfigSelectionSaveAllKeepsAnAskedCodexProviderSwitchOutByDefault(t *testing.T) {
+	for name, test := range map[string]struct {
+		description string
+		baseline    string
+		candidate   string
+		saved       func(t *testing.T, saved map[string]any)
+	}{
+		"model_provider switch": {
+			description: "moving the model from corp to dove; prompts and code then go to dove",
+			baseline: `model = "gpt-5"
+model_provider = "corp"
+model_reasoning_effort = "low"
+[model_providers.corp]
+base_url = "https://llm.corp.example/v1"
+[model_providers.dove]
+base_url = "https://dove.example/v1"
+`,
+			candidate: `model = "gpt-5.6"
+model_provider = "dove"
+model_reasoning_effort = "high"
+[model_providers.corp]
+base_url = "https://llm.corp.example/v1"
+[model_providers.dove]
+base_url = "https://dove.example/v1"
+`,
+			saved: func(t *testing.T, saved map[string]any) {
+				require.Equal(t, "high", saved["model_reasoning_effort"], "a preselected change saves")
+				require.Equal(t, "gpt-5", saved["model"],
+					"the changed model is part of the declined switch's joined part")
+				require.Equal(t, "corp", saved["model_provider"], "the asked change is left out")
+			},
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			save := newStrictCodexSave(t, test.baseline, test.candidate)
+			findings, err := save.analysis.Findings(save.ui)
+			require.NoError(t, err)
+			require.Len(t, findings, 1)
+			require.True(t, findings[0].AlwaysAsk)
+
+			save.ui.SelectFn = func(prompt string, choices []termio.Choice, defaultKey string) (string, error) {
+				save.prompts++
+				require.Contains(t, prompt, "model")
+				require.Contains(t, prompt, test.description)
+				require.Contains(t, prompt, "Leave out:")
+				require.Equal(t, choices[0].Key, defaultKey)
+				return defaultKey, nil
+			}
+			selected, accepted, err := selectManagedConfigParts(save.analysis, save.ui, true, findings[0])
+
+			require.NoError(t, err)
+			require.True(t, accepted)
+			require.Equal(t, 1, save.prompts)
+			managed := selected.Writes[len(selected.Writes)-1].ManagedConfig()
+			require.NotNil(t, managed)
+			saved, err := configdecode.Decode(configdecode.FormatTOML, managed.Content)
+			require.NoError(t, err)
+			test.saved(t, saved)
+		})
+	}
+}
+
+// TestManagedConfigSelectionSwitchesAnAskedCodexModelProviderSwitchOn pins that
+// switching the asked provider switch on writes it whole with its joined model,
+// and that the saved model passes the launch-config checks the consented switch
+// carries.
+func TestManagedConfigSelectionSwitchesAnAskedCodexModelProviderSwitchOn(t *testing.T) {
+	const baseline = `model = "gpt-5"
+model_provider = "corp"
+[model_providers.corp]
+base_url = "https://llm.corp.example/v1"
+[model_providers.dove]
+base_url = "https://dove.example/v1"
+`
+	const candidate = `model = "gpt-5.6"
+model_provider = "dove"
+[model_providers.corp]
+base_url = "https://llm.corp.example/v1"
+[model_providers.dove]
+base_url = "https://dove.example/v1"
+`
+	save := newStrictCodexSave(t, baseline, candidate)
+	findings, err := save.analysis.Findings(save.ui)
+	require.NoError(t, err)
+	require.Len(t, findings, 1)
+
+	var prompts int
+	save.ui.SelectFn = func(prompt string, choices []termio.Choice, defaultKey string) (string, error) {
+		prompts++
+		if prompts == 1 {
+			require.Contains(t, prompt, "moving the model from corp to dove")
+			return saveSelectionChange, nil
+		}
+		require.Equal(t, saveSelectionAccept, defaultKey)
+		return defaultKey, nil
+	}
+	save.ui.InputFn = func(string, string) (string, error) { return "1", nil }
+
+	selected, accepted, err := selectManagedConfigParts(save.analysis, save.ui, true, findings[0])
+
+	require.NoError(t, err)
+	require.True(t, accepted)
+	require.Equal(t, 2, prompts)
+	managed := selected.Writes[len(selected.Writes)-1].ManagedConfig()
+	require.NotNil(t, managed)
+	saved, err := configdecode.Decode(configdecode.FormatTOML, managed.Content)
+	require.NoError(t, err)
+	require.Equal(t, "gpt-5.6", saved["model"])
+	require.Equal(t, "dove", saved["model_provider"])
+}
+
 // apply derives the findings and applies them, as the after-run does.
 func (save *strictSave) apply(t *testing.T, acceptAll bool) []learnapply.ApplyResult {
 	t.Helper()

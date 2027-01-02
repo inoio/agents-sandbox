@@ -26,6 +26,7 @@ const (
 	keyCodexTUI            = "tui"
 	keyCodexMCP            = "mcp_servers"
 	keyCodexBaseURL        = "base_url"
+	keyCodexModelProvider  = "model_provider"
 	keyCodexEnvKey         = "env_key"
 	keyCodexBearerEnvVar   = "bearer_token_env_var" //nolint:gosec // a config key, not a credential
 	keyCodexEnvHTTPHeaders = "env_http_headers"
@@ -213,6 +214,31 @@ func (codexPolicy) OmittableEntries(document *configdecode.TransferDocument) [][
 	return entries
 }
 
+// codexPreviousTarget is the value of keyPath the launch config holds while it
+// matches the baseline, or absenceTarget when both hold none, so a switch can
+// name its old target. ok is false when the launch config no longer holds what
+// the baseline records, or the held value is no name a question may print, so
+// the old target cannot be named. The caller refuses a nil context first.
+func codexPreviousTarget(ctx *PolicyContext, keyPath []string, absenceTarget string) (string, bool) {
+	if ctx.Baseline == nil || ctx.Current == nil {
+		return "", false
+	}
+	held := lookupMember(ctx.Current, keyPath...)
+	if held != nil {
+		if held.Kind != configdecode.TransferString || !PrintableName(held.Scalar) {
+			return "", false
+		}
+		if comparison, _ := ctx.Baseline.Compare(keyPath, held); comparison != NodeEqual {
+			return "", false
+		}
+		return held.Scalar, true
+	}
+	if ctx.Baseline.Holds(keyPath) {
+		return "", false
+	}
+	return absenceTarget, true
+}
+
 // codexSecurityConsent is the consent a changed reviewed security setting needs,
 // and one for approval_policy never, which runs commands without asking. An
 // unreviewed value other than never is not asked: it is left out instead.
@@ -237,13 +263,13 @@ func codexSecurityConsent(
 }
 
 func codexModelProviderConsent(
-	_ opencode2Policy, _ []string, _ *configdecode.TransferValue, ctx *PolicyContext,
+	_ opencode2Policy, keyPath []string, _ *configdecode.TransferValue, ctx *PolicyContext,
 ) (Consent, bool) {
 	if ctx == nil || ctx.Document == nil {
 		return Consent{}, false
 	}
 	provider := "openai"
-	if configured := lookupMember(ctx.Document, "model_provider"); configured != nil {
+	if configured := lookupMember(ctx.Document, keyCodexModelProvider); configured != nil {
 		if configured.Kind != configdecode.TransferString {
 			return Consent{}, false
 		}
@@ -253,11 +279,34 @@ func codexModelProviderConsent(
 		lookupMember(ctx.Document, codexConfigUnit().ProviderKey, provider) == nil {
 		return Consent{}, false
 	}
-	if codexProviderInCurrent(ctx, provider) {
-		return Consent{}, false
+	// targeted names the provider the change sets or targets, resolved from
+	// the document alone: a dependency check reads it whether or not a consent
+	// can be asked, so every refusal below keeps it.
+	targeted := Consent{Kind: ConsentProvider, Provider: provider, Host: "", EnvVar: "", Integration: ""}
+	if !slices.Contains(codexBuiltInProviders, provider) && !codexProviderInCurrent(ctx, provider) {
+		if !codexProviderIsNew(ctx.Baseline, ctx.Current, provider) {
+			// A target whose entry the launch config dropped since the session
+			// started cannot be named: the saved config loses the entry, so the
+			// change refuses as any other one does.
+			return targeted, false
+		}
+		return targeted, true
+	}
+	if len(keyPath) != 1 || keyPath[0] != keyCodexModelProvider {
+		return targeted, false
+	}
+	if !slices.Contains(codexBuiltInProviders, provider) {
+		entry := append([]string{codexConfigUnit().ProviderKey}, provider)
+		if comparison, _ := ctx.Baseline.Compare(entry, lookupMember(ctx.Document, entry...)); comparison != NodeEqual {
+			return targeted, false
+		}
+	}
+	previous, ok := codexPreviousTarget(ctx, []string{keyCodexModelProvider}, "openai")
+	if !ok || previous == provider {
+		return targeted, false
 	}
 	return Consent{
-		Kind: ConsentProvider, Provider: provider, Host: "", EnvVar: "", Integration: "",
+		Kind: ConsentModelMove, Provider: provider, Host: "", EnvVar: "", Integration: previous,
 	}, true
 }
 
@@ -323,10 +372,10 @@ var codexRows = func() []policyRow {
 		row(valueRow(modelNameDecision), named(keyModel, "review_model")).saved().
 			dependingOn(
 				[]string{"profile"}, []string{"profiles"},
-				[]string{"model_provider"}, []string{codexConfigUnit().ProviderKey},
+				[]string{keyCodexModelProvider}, []string{codexConfigUnit().ProviderKey},
 			).
 			consenting(codexModelProviderConsent).having(harmless),
-		row(pathRow(codexModelProviderDecision), named("model_provider")).
+		row(pathRow(codexModelProviderDecision), named(keyCodexModelProvider)).
 			consenting(codexModelProviderConsent).havingWordKnown(
 			func(word string, document *configdecode.TransferDocument) bool {
 				return slices.Contains(codexBuiltInProviders, word) ||

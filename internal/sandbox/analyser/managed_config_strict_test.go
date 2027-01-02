@@ -1824,6 +1824,39 @@ func TestDescribeConsentsNamesEachConsent(t *testing.T) {
 	)
 }
 
+// TestStrictCodexWriteBackAsksAboutAModelProviderSwitch pins the asked line of
+// a codex model_provider switch in the selection, naming old and new target.
+func TestStrictCodexWriteBackAsksAboutAModelProviderSwitch(t *testing.T) {
+	const baseline = codexProviderSwitchFactsBaseline
+	candidate := strings.Replace(codexProviderSwitchFactsBaseline,
+		`model_provider = "corp"`, `model_provider = "dove"`, 1)
+	facts, ui := codexStrictFacts(t, baseline, candidate)
+	writeCodexManagedSnippet(t, facts.Paths, baseline)
+
+	findings := managedConfigFindings(t, facts)
+
+	require.Len(t, findings, 1)
+	require.True(t, findings[0].AlwaysAsk)
+	managed := findings[0].Writes[len(findings[0].Writes)-1].ManagedConfig()
+	require.NotNil(t, managed)
+	require.Len(t, managed.SelectionSettings, 1)
+	setting := managed.SelectionSettings[0]
+	require.True(t, setting.Asked)
+	require.Contains(t, setting.Name, "model_provider")
+	require.Equal(t,
+		"moving the model from corp to dove; prompts and code then go to dove", setting.ConsentDescription)
+	require.Contains(t, findings[0].Evidence.Summary, setting.ConsentDescription)
+	require.Empty(t, ui.WarnCalls)
+}
+
+const codexProviderSwitchFactsBaseline = `model = "gpt-5"
+model_provider = "corp"
+[model_providers.corp]
+base_url = "https://llm.corp.example/v1"
+[model_providers.dove]
+base_url = "https://dove.example/v1"
+`
+
 func TestStrictWriteBackAsksBeforeMovingAModelToAnExistingProvider(t *testing.T) {
 	const baseline = `{"provider":{"openai":{},"anthropic":{}},"model":"openai/gpt-4o"}`
 	facts, _ := strictFacts(t, baseline,
