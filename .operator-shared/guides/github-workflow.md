@@ -149,10 +149,10 @@ Two labels gate review behaviour, both repo-scoped and created once by a maintai
    sources, records, and freshness rule are in [the review gate](../specs/ci/review-gate.md) and the
    [review guide](ai-code-review.md). For a single PR, `--skip-review-gate` explicitly skips that
    review-gate preflight and prints a warning; merge conflicts and `CHANGES_REQUESTED` still refuse. It
-   watches exactly the required checks
-   (`gh pr checks --required`), so a red advisory check (`codecov/patch`, `mutation`) does
-   not hold an enqueue back — only a required check failure does. `--force` also works with
-   `--stack` and `--native-stack`.
+   resolves the base branch's effective ruleset contexts and polls all checks, treating an unreported
+   required context as pending; a red or pending advisory check (`codecov/patch`, `mutation`) does not
+   hold an enqueue back — only a required check failure or unsettled required check does. `--force` also
+   works with `--stack` and `--native-stack`.
 3. The queue rebuilds the PR on the current `main` and re-runs the required checks there, so a PR
    that only passed against a stale base is rejected. `integration` and `hermetic` are skipped on the queue ref (a skipped required
    check reports Success), so the queue does not pay the image build or the envelope; the `msb` suite jobs are skipped
@@ -173,14 +173,16 @@ the lower merges, retarget the upper PR and `gh pr update-branch` it so its chec
 narrower diff.
 
 `scripts/devtool.sh wait-for-checks <n> <sha>` waits for a PR's checks in one call, binding a required-check
-verdict to the pushed head; it polls `gh pr checks` and retries transport failures with exponential
-backoff until the timeout, still waits for advisory checks by default and names any advisory failure, and
-takes `--required` to scope itself to the required set (use it while the advisory mutation sweep runs).
-Pass the full 40-character head SHA and the space-separated `--timeout <SECONDS>` form (`--timeout=1800`
-is rejected with a usage error). The wait can exceed a few minutes: start it in the background and do
-other work instead of blocking a turn, or use a bounded foreground wait. `gh pr checks <n> --required
---watch` and `gh run watch` are the bare one-call waits — prefer any of them over a `sleep`/`gh pr checks`
-poll loop, including manual `sleep N; gh pr checks` loops.
+verdict to the pushed head and base branch; it resolves the base branch's effective ruleset contexts,
+reads all checks, and treats a required context that has not reported yet as pending, retrying transport,
+API, and parse failures with exponential backoff until the timeout. It still waits for advisory checks by
+default and names any advisory failure; `--required` ignores advisory pending checks and output (use it
+while the advisory mutation sweep runs). Pass the full 40-character head SHA and the space-separated
+`--timeout <SECONDS>` form (`--timeout=1800` is rejected with a usage error). The wait can exceed a few
+minutes: start it in the background and do other work instead of blocking a turn, or use a bounded
+foreground wait. `gh pr checks <n> --required --watch` can exit before required checks have reported;
+use `scripts/devtool.sh wait-for-checks` or `gh run watch` instead of a `sleep`/`gh pr checks` poll loop,
+including manual `sleep N; gh pr checks` loops.
 
 **Iterating on a stack.** Finish the bottom PR's reviewer rounds before pushing the PR above it. Rewriting
 the lower branch (amend, force-push) makes the upper branch's commits sit on a parent that no longer
