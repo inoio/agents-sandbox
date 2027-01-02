@@ -1,6 +1,7 @@
 package firstrun
 
 import (
+	"bytes"
 	"encoding/json"
 	"errors"
 	"io/fs"
@@ -9,6 +10,7 @@ import (
 	"path/filepath"
 	"slices"
 
+	"github.com/inoio/agents-sandbox/internal/configpaths"
 	"github.com/inoio/agents-sandbox/internal/configread"
 	"github.com/inoio/agents-sandbox/internal/sandbox/readback"
 	"github.com/inoio/agents-sandbox/internal/sandbox/secretshape"
@@ -36,6 +38,12 @@ const (
 	// claudeStateUnreadableReason is the whole reason of the note about a state
 	// file the import cannot read: no content of the file is shown.
 	claudeStateUnreadableReason = "the file could not be read, so its servers were not copied"
+
+	// claudeMCPFile is the launcher config-dir file the imported MCP servers
+	// are written to.
+	claudeMCPFile = "mcp.json"
+	// claudeMCPServersKey is the state file's user-scope MCP-server table.
+	claudeMCPServersKey = "mcpServers"
 )
 
 // claudeStateJSON is the state file as the two tables of it the note reads,
@@ -159,4 +167,137 @@ func claudeConfigDirFromHost(hostEnvironment func(string) (string, bool)) string
 	}
 	value, _ := hostEnvironment(claudeConfigDirVar)
 	return value
+}
+
+// claudeMCPProjection is the launched import's view of the host state file's
+// user- and local-scope MCP servers: only those two tables leave the file,
+// merged with local winning per server name. content is the canonical
+// projection document; scopes records each server's source scope.
+type claudeMCPProjection struct {
+	content     []byte
+	scopes      map[string]string
+	serverCount int
+	missing     bool
+	unreadable  bool
+}
+
+// readClaudeMCPProjection reads the host state file with a plain host read and
+// projects its user-scope servers and the local-scope servers of projectRoot,
+// local winning per name. A missing file reads as nothing; an unreadable,
+// over-bound or invalid file imports no server.
+func readClaudeMCPProjection(hostPath, projectRoot string) claudeMCPProjection {
+	content, read := readback.ReadCappedFile(hostPath, claudeStateReadCap)
+	if !read {
+		if _, statErr := os.Stat(hostPath); errors.Is(statErr, fs.ErrNotExist) {
+			return claudeMCPProjection{
+				content: nil, scopes: map[string]string{}, serverCount: 0, missing: true, unreadable: false,
+			}
+		}
+		return claudeMCPProjection{
+			content: nil, scopes: map[string]string{}, serverCount: 0, missing: false, unreadable: true,
+		}
+	}
+	var state claudeStateJSON
+	if err := json.Unmarshal(content, &state); err != nil {
+		return claudeMCPProjection{
+			content: nil, scopes: map[string]string{}, serverCount: 0, missing: false, unreadable: true,
+		}
+	}
+	localServers := map[string]json.RawMessage{}
+	if projectRoot != "" {
+		if checkout, held := state.Projects[projectRoot]; held {
+			var checkoutState claudeStateJSON
+			if err := json.Unmarshal(checkout, &checkoutState); err != nil {
+				return claudeMCPProjection{
+					content: nil, scopes: map[string]string{}, serverCount: 0, missing: false, unreadable: true,
+				}
+			}
+			localServers = checkoutState.McpServers
+		}
+	}
+	servers := map[string]json.RawMessage{}
+	scopes := map[string]string{}
+	for name, server := range state.McpServers {
+		servers[name] = server
+		scopes[name] = "user"
+	}
+	for name, server := range localServers {
+		servers[name] = server
+		scopes[name] = "local"
+	}
+	encoded := canonicalClaudeMCPServers(servers)
+	return claudeMCPProjection{
+		content: encoded, scopes: scopes, serverCount: len(servers), missing: false, unreadable: false,
+	}
+}
+
+// canonicalClaudeMCPServers encodes the projected mcpServers document
+// deterministically: exact numbers and every nested value survive, and map
+// member order is stable so an unrelated state rewrite keeps the same hash.
+func canonicalClaudeMCPServers(servers map[string]json.RawMessage) []byte {
+	projected := map[string]any{}
+	for name, raw := range servers {
+		decoder := json.NewDecoder(bytes.NewReader(raw))
+		decoder.UseNumber()
+		var value any
+		if err := decoder.Decode(&value); err != nil {
+			return nil
+		}
+		projected[name] = value
+	}
+	var buffer bytes.Buffer
+	encoder := json.NewEncoder(&buffer)
+	encoder.SetEscapeHTML(false)
+	// Encoding a decoded JSON tree into a bytes.Buffer cannot fail.
+	_ = encoder.Encode(map[string]any{claudeMCPServersKey: projected})
+	return bytes.TrimSuffix(buffer.Bytes(), []byte("\n"))
+}
+
+// isClaudeStatePath reports whether p names claude-code's host state file.
+func isClaudeStatePath(p string) bool {
+	return filepath.Base(p) == claudeStateFile
+}
+
+// claudeMCPStateMember returns the host state path when its current projection
+// holds at least one server to import.
+func claudeMCPStateMember(
+	hostHome string, paths configpaths.ConfigPaths, lookupEnv func(string) (string, bool),
+) (string, bool) {
+	statePath := claudeStateHostPath(hostHome, claudeConfigDirFromHost(lookupEnv))
+	projection := readClaudeMCPProjection(statePath, paths.WorkspaceRoot())
+	if projection.serverCount == 0 {
+		return "", false
+	}
+	return statePath, true
+}
+
+// withClaudeMCPMember adds the host state file to hostFiles when its current
+// projection holds servers to import.
+func withClaudeMCPMember(
+	hostFiles []string, hostHome string, paths configpaths.ConfigPaths, lookupEnv func(string) (string, bool),
+) []string {
+	statePath, ok := claudeMCPStateMember(hostHome, paths, lookupEnv)
+	if !ok || slices.Contains(hostFiles, statePath) {
+		return hostFiles
+	}
+	return append(slices.Clone(hostFiles), statePath)
+}
+
+// claudeMCPProjectionForMember reads the projection a state-file member walks:
+// only the two projected mcpServers tables, never the rest of the file.
+func claudeMCPProjectionForMember(hostPath, projectRoot string) ([]byte, bool) {
+	projection := readClaudeMCPProjection(hostPath, projectRoot)
+	if projection.missing || projection.unreadable {
+		return nil, false
+	}
+	return projection.content, true
+}
+
+// claudeManagedCopyName maps a host unit member to the managed copy's base
+// name: the state file's projected MCP servers are installed as mcp.json.
+func claudeManagedCopyName(hostPath string) string {
+	if isClaudeStatePath(hostPath) {
+		return claudeMCPFile
+	}
+	return filepath.Base(hostPath)
 }

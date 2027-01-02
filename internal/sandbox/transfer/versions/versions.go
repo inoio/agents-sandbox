@@ -7,7 +7,7 @@ package versions
 // Reviewed maps each harness with a strict transfer policy to the release its
 // policy rows were reviewed against.
 var Reviewed = map[string]string{
-	"opencode2":   "v2.2.5",
+	"opencode2":   "v2.7.0",
 	"claude-code": "2.1.358",
 	"codex":       "0.180.0",
 	"pi":          "1.12.0",

@@ -4,6 +4,7 @@ package enqueue
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"maps"
@@ -12,6 +13,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/inoio/agents-sandbox/internal/devtool/checks"
 	"github.com/inoio/agents-sandbox/internal/devtool/gh"
 	"github.com/inoio/agents-sandbox/internal/devtool/poll"
 	"github.com/inoio/agents-sandbox/internal/devtool/proc"
@@ -124,6 +126,7 @@ type runner struct {
 	ctx      context.Context
 	options  Options
 	ghRunner gh.Runner
+	monitor  *checks.Monitor
 	gate     prreview.GateEvaluator
 	gateDeps prreview.Deps
 	sleeper  poll.Sleeper
@@ -152,6 +155,7 @@ func Run(
 		ctx:      ctx,
 		options:  options,
 		ghRunner: deps.GH,
+		monitor:  checks.NewMonitor(deps.GH),
 		gate:     deps.Gate,
 		gateDeps: deps.GateDeps,
 		sleeper:  deps.Sleeper,
@@ -276,9 +280,25 @@ func (r *runner) loadPR(pr int) (string, bool) {
 	}
 }
 
-func (r *runner) prIsClosed(pr int) bool {
-	state, _ := r.readPRState(pr)
-	return state == stateClosed
+func (r *runner) reportTerminalWaitState(pr int) bool {
+	state, err := r.readPRState(pr)
+	if err != nil || state == stateOpen {
+		return false
+	}
+	switch state {
+	case stateMerged:
+		fmt.Fprintf(r.stderr, "enqueue-pr: PR #%d was merged while waiting for its checks\n", pr)
+	case stateClosed:
+		fmt.Fprintf(r.stderr, "enqueue-pr: PR #%d was closed while waiting for its checks\n", pr)
+	default:
+		fmt.Fprintf(
+			r.stderr,
+			"enqueue-pr: PR #%d was in an unexpected state while waiting for its checks: %s\n",
+			pr,
+			state,
+		)
+	}
+	return true
 }
 
 func (r *runner) headCommit(pr int) string {
@@ -419,129 +439,378 @@ func (r *runner) refuseIfUnreviewed(pr int) bool {
 	return false
 }
 
-func (r *runner) waitForChecks(pr int) bool {
-	for range waitForChecksAttempts {
-		if !r.refuseIfConflicted(pr) {
-			return false
-		}
-		output, err := gh.Combined(
-			r.ctx,
-			r.ghRunner,
-			"pr",
-			"checks",
-			strconv.Itoa(pr),
-			"--required",
-		)
-		if err == nil {
-			return true
-		}
-		if r.ctx.Err() != nil {
-			return false
-		}
-		if !strings.Contains(output, "no checks reported") {
-			return true
-		}
-		if !r.sleep(r.options.RetryDelay) {
-			return false
-		}
-	}
-	return true
-}
-
 func (r *runner) watchChecks(pr int) (string, bool) {
-	if !r.refuseIfConflicted(pr) {
-		return "", false
-	}
-	if !r.waitForChecks(pr) {
-		return "", false
-	}
 	for range watchAttempts {
 		head, finished, ok := r.watchAttempt(pr)
 		if finished {
 			return head, ok
 		}
 	}
+	return r.giveUpWatching(pr)
+}
+
+func (r *runner) watchChecksOnBase(pr int, base string, stackNumber int) (string, bool) {
+	for range watchAttempts {
+		head, finished, ok := r.watchAttemptOnBase(pr, base, false, stackNumber)
+		if finished {
+			return head, ok
+		}
+	}
+	return r.giveUpWatching(pr)
+}
+
+func (r *runner) giveUpWatching(pr int) (string, bool) {
 	fmt.Fprintf(
 		r.stderr,
-		"enqueue-pr: PR #%d: gave up after %d watches; its head or checks kept changing\n",
+		"enqueue-pr: PR #%d: gave up after %d watches; its head, base, or checks kept changing\n",
 		pr,
 		watchAttempts,
 	)
 	return "", false
 }
 
+type snapshotAction int
+
+const (
+	snapshotReady snapshotAction = iota
+	snapshotRetry
+	snapshotRetryTemporary
+	snapshotFail
+)
+
+type watchRefsAction int
+
+const (
+	watchRefsStable watchRefsAction = iota
+	watchRefsRetryAttempt
+	watchRefsFail
+)
+
 func (r *runner) watchAttempt(pr int) (string, bool, bool) {
-	headBefore := r.headCommit(pr)
-	status, err := r.runChecksCommand(pr, true)
-	if r.ctx.Err() != nil {
-		// gomutants:disable-next-line RETURN_TRUE reason="the canceled context fails the next preflight refusal either way, so ok is unobservable"
+	base, ok := r.readWatchBase(pr)
+	if !ok {
 		return "", true, false
 	}
-	if status != 0 && status != 1 && status != 8 {
+	return r.watchAttemptOnBase(pr, base, true, 0)
+}
+
+func (r *runner) watchAttemptOnBase(
+	pr int,
+	base string,
+	trackBase bool,
+	stackNumber int,
+) (string, bool, bool) {
+	headBefore, ok := r.readWatchHead(pr)
+	if !ok {
+		return "", true, false
+	}
+	retryAttempts := 0
+	for {
+		if !r.refuseIfConflicted(pr) {
+			return "", true, false
+		}
+		snapshot, action := r.acquireSnapshot(pr, base, &retryAttempts)
+		switch action {
+		case snapshotFail:
+			return "", true, false
+		case snapshotRetryTemporary:
+			continue
+		case snapshotRetry, snapshotReady:
+		}
+		headNow, refsAction := r.verifyWatchRefs(pr, headBefore, base, trackBase, stackNumber)
+		switch refsAction {
+		case watchRefsRetryAttempt:
+			// gomutants:disable-next-line RETURN_TRUE reason="ok is ignored when finished is false"
+			return "", false, false
+		case watchRefsFail:
+			return "", true, false
+		case watchRefsStable:
+		}
+		if action == snapshotRetry {
+			continue
+		}
+		switch snapshot.Required {
+		case checks.RequiredPending:
+			if r.reportTerminalWaitState(pr) {
+				return "", true, false
+			}
+			if !r.sleep(r.options.RetryDelay) {
+				return "", true, false
+			}
+		case checks.RequiredFail:
+			return r.settleFailedAttempt(pr, headBefore, base, snapshot.FailedRequired, trackBase)
+		case checks.RequiredPass:
+			return headNow, true, true
+		}
+	}
+}
+
+func (r *runner) readWatchBase(pr int) (string, bool) {
+	base, err, ok := r.readTemporaryRef(func() (string, error) {
+		return gh.PullRequestBase(r.ctx, r.ghRunner, pr)
+	})
+	if !ok || r.ctx.Err() != nil {
+		return "", false
+	}
+	// PullRequestBase returns an empty base on error, so errors enter here too.
+	if base == "" {
+		if err != nil {
+			writeCommandStderr(r.stderr, err)
+		}
+		fmt.Fprintf(r.stderr, "enqueue-pr: PR #%d: could not read its base branch\n", pr)
+		return "", false
+	}
+	return base, true
+}
+
+func (r *runner) readWatchHead(pr int) (string, bool) {
+	head, err, ok := r.readTemporaryRef(func() (string, error) {
+		return gh.PullRequestHead(r.ctx, r.ghRunner, pr)
+	})
+	if !ok || r.ctx.Err() != nil {
+		return "", false
+	}
+	if err != nil {
+		writeCommandStderr(r.stderr, err)
+		fmt.Fprintf(r.stderr, "enqueue-pr: PR #%d: could not read its head commit\n", pr)
+		return "", false
+	}
+	if head == "" {
+		fmt.Fprintf(r.stderr, "enqueue-pr: PR #%d: could not read its head commit\n", pr)
+		return "", false
+	}
+	return head, true
+}
+
+// readTemporaryRef runs a GitHub ref read, retrying temporary HTTP failures up
+// to waitForChecksAttempts times with RetryDelay between attempts. The returned
+// ok is false when the context ended or a retry sleep was interrupted.
+func (r *runner) readTemporaryRef(read func() (string, error)) (string, error, bool) {
+	for attempt := 0; ; attempt++ {
+		value, err := read()
+		if r.ctx.Err() != nil {
+			return "", err, false
+		}
+		if err == nil || !temporarySnapshotReadError(err) {
+			return value, err, true
+		}
+		if attempt >= waitForChecksAttempts {
+			return "", err, true
+		}
+		if !r.sleep(r.options.RetryDelay) {
+			return "", err, false
+		}
+	}
+}
+
+func (r *runner) acquireSnapshot(pr int, base string, retryAttempts *int) (checks.Snapshot, snapshotAction) {
+	snapshot, err := r.monitor.Snapshot(r.ctx, pr, base)
+	if r.ctx.Err() != nil {
+		return checks.Snapshot{}, snapshotFail
+	}
+	if err == nil {
+		*retryAttempts = 0
+		// gomutants:disable-next-line RETURN_ZERO reason="snapshotReady is the zero snapshotAction value, so *new(snapshotAction) equals snapshotReady"
+		return snapshot, snapshotReady
+	}
+	noChecks := strings.Contains(err.Error(), "no checks reported")
+	temporary := temporarySnapshotReadError(err)
+	if !noChecks && !temporary {
 		writeCommandStderr(r.stderr, err)
 		fmt.Fprintf(r.stderr, "enqueue-pr: PR #%d: could not read its required checks\n", pr)
+		return checks.Snapshot{}, snapshotFail
+	}
+	if r.reportTerminalWaitState(pr) {
+		return checks.Snapshot{}, snapshotFail
+	}
+	*retryAttempts++
+	if *retryAttempts > waitForChecksAttempts {
+		if temporary {
+			writeCommandStderr(r.stderr, err)
+		}
+		fmt.Fprintf(r.stderr, "enqueue-pr: PR #%d: could not read its required checks\n", pr)
+		return checks.Snapshot{}, snapshotFail
+	}
+	if !r.sleep(r.options.RetryDelay) {
+		return checks.Snapshot{}, snapshotFail
+	}
+	if temporary && !noChecks {
+		return checks.Snapshot{}, snapshotRetryTemporary
+	}
+	return checks.Snapshot{}, snapshotRetry
+}
+
+// temporarySnapshotReadError reports whether a failed GitHub read is worth
+// retrying: a gh command that exited with a transient HTTP status (a 5xx, 408,
+// or 429). Client errors, malformed output, and missing configuration are
+// permanent.
+func temporarySnapshotReadError(err error) bool {
+	procErr, ok := errors.AsType[*proc.Error](err)
+	if !ok {
+		return false
+	}
+	message := procErr.Stderr
+	for {
+		_, after, found := strings.Cut(message, "HTTP ")
+		if !found {
+			return false
+		}
+		message = after
+		code, digits := 0, 0
+		for digits < 3 && digits < len(message) &&
+			message[digits] >= '0' && message[digits] <= '9' {
+			code = code*10 + int(message[digits]-'0')
+			digits++
+		}
+		if digits == 3 {
+			return code == 408 || code == 429 || (code >= 500 && code <= 599)
+		}
+	}
+}
+
+func (r *runner) verifyWatchRefs(
+	pr int,
+	headBefore, base string,
+	trackBase bool,
+	stackNumber int,
+) (string, watchRefsAction) {
+	headNow, ok := r.readWatchHead(pr)
+	if !ok {
+		return "", watchRefsFail
+	}
+	if headNow == "" || headNow != headBefore {
+		r.reportMovedHead(pr, headNow)
+		if !r.refuseIfConflicted(pr) {
+			return "", watchRefsFail
+		}
+		return "", watchRefsRetryAttempt
+	}
+	action := watchRefsStable
+	switch {
+	case trackBase:
+		action = r.verifyTrackedBase(pr, base)
+	case stackNumber != 0:
+		action = r.verifyNativeStackBase(stackNumber, base)
+	}
+	if action != watchRefsStable {
+		return "", action
+	}
+	// gomutants:disable-next-line RETURN_ZERO reason="watchRefsStable is the zero watchRefsAction value, so *new(watchRefsAction) equals watchRefsStable"
+	return headNow, watchRefsStable
+}
+
+func (r *runner) verifyTrackedBase(pr int, base string) watchRefsAction {
+	baseNow, err, ok := r.readTemporaryRef(func() (string, error) {
+		return gh.PullRequestBase(r.ctx, r.ghRunner, pr)
+	})
+	if !ok || r.ctx.Err() != nil {
+		return watchRefsFail
+	}
+	// PullRequestBase returns an empty base on error, so errors enter here too.
+	if baseNow == "" {
+		if err != nil {
+			writeCommandStderr(r.stderr, err)
+		}
+		fmt.Fprintf(r.stderr, "enqueue-pr: PR #%d: could not read its base branch\n", pr)
+		return watchRefsFail
+	}
+	if baseNow != base {
+		fmt.Fprintf(
+			r.stdout,
+			"enqueue-pr: PR #%d: its base moved to %s; waiting on the new base\n",
+			pr,
+			baseNow,
+		)
+		return watchRefsRetryAttempt
+	}
+	// gomutants:disable-next-line RETURN_ZERO reason="watchRefsStable is the zero watchRefsAction value, so *new(watchRefsAction) equals watchRefsStable"
+	return watchRefsStable
+}
+
+func (r *runner) settleFailedAttempt(
+	pr int,
+	headBefore, base string,
+	failed []string,
+	trackBase bool,
+) (string, bool, bool) {
+	fmt.Fprintf(
+		r.stderr,
+		"enqueue-pr: PR #%d: required checks failed: %s\n",
+		pr,
+		strings.Join(failed, ","),
+	)
+	if r.reportTerminalWaitState(pr) {
 		return "", true, false
 	}
-	if status == 8 {
-		fmt.Fprintf(r.stderr, "enqueue-pr: PR #%d is not ready: its checks are still pending\n", pr)
+	if !r.sleep(r.options.SettleDelay) {
 		return "", true, false
-	}
-	if status != 0 {
-		writeCommandStderr(r.stderr, err)
-		if r.prIsClosed(pr) {
-			fmt.Fprintf(r.stderr, "enqueue-pr: PR #%d was closed while waiting for its checks\n", pr)
-			return "", true, false
-		}
-		if !r.sleep(r.options.SettleDelay) {
-			return "", true, false
-		}
 	}
 	headAfter := r.headCommit(pr)
-	if headBefore == "" || headAfter != headBefore {
+	if headAfter == "" || headAfter != headBefore {
 		r.reportMovedHead(pr, headAfter)
-		if !r.waitForChecks(pr) {
-			// gomutants:disable-next-line RETURN_TRUE reason="waitForChecks only fails on a conflict or cancellation, so the next preflight refusal is the same"
+		if !r.refuseIfConflicted(pr) {
 			return "", true, false
 		}
 		// gomutants:disable-next-line RETURN_TRUE reason="ok is ignored when finished is false"
 		return "", false, false
 	}
-	if status == 0 {
-		return headBefore, true, true
+	if trackBase {
+		switch r.verifySettleBase(pr, base) {
+		case watchRefsFail:
+			// gomutants:disable-next-line RETURN_TRUE reason="the canceled context fails the next preflight refusal either way, so ok is unobservable"
+			return "", true, false
+		case watchRefsRetryAttempt:
+			// gomutants:disable-next-line RETURN_TRUE reason="ok is ignored when finished is false"
+			return "", false, false
+		case watchRefsStable:
+		}
 	}
-	confirmStatus, confirmErr := r.runChecksCommand(pr, false)
+	confirm, err := r.monitor.Snapshot(r.ctx, pr, base)
 	if r.ctx.Err() != nil {
 		// gomutants:disable-next-line RETURN_TRUE reason="the canceled context fails the next preflight refusal either way, so ok is unobservable"
 		return "", true, false
 	}
-	if confirmStatus != 0 && confirmStatus != 1 && confirmStatus != 8 {
-		writeCommandStderr(r.stderr, confirmErr)
+	if err != nil {
+		writeCommandStderr(r.stderr, err)
 		fmt.Fprintf(r.stderr, "enqueue-pr: PR #%d: could not read its required checks\n", pr)
 		return "", true, false
 	}
-	if confirmStatus == 1 {
-		writeCommandStderr(r.stderr, confirmErr)
+	if confirm.Required == checks.RequiredFail {
 		fmt.Fprintf(r.stderr, "enqueue-pr: PR #%d checks did not pass\n", pr)
 		return "", true, false
 	}
 	fmt.Fprintf(r.stdout, "enqueue-pr: PR #%d: its checks changed after the watch; watching again\n", pr)
-	if !r.waitForChecks(pr) {
-		// gomutants:disable-next-line RETURN_TRUE reason="waitForChecks only fails on a conflict or cancellation, so the next preflight refusal is the same"
+	if !r.refuseIfConflicted(pr) {
 		return "", true, false
 	}
 	// gomutants:disable-next-line RETURN_TRUE reason="ok is ignored when finished is false"
 	return "", false, false
 }
 
-func (r *runner) runChecksCommand(pr int, watch bool) (int, error) {
-	args := []string{"pr", "checks", strconv.Itoa(pr), "--required"}
-	if watch {
-		args = append(args, "--watch", "--fail-fast")
+func (r *runner) verifySettleBase(pr int, base string) watchRefsAction {
+	baseAfter, err := gh.PullRequestBase(r.ctx, r.ghRunner, pr)
+	if r.ctx.Err() != nil {
+		return watchRefsFail
 	}
-	if _, err := r.ghRunner.Run(r.ctx, args...); err != nil {
-		return proc.ExitStatus(err), err
+	// PullRequestBase returns an empty base on error, so errors enter here too.
+	if baseAfter == "" {
+		if err != nil {
+			writeCommandStderr(r.stderr, err)
+		}
+		fmt.Fprintf(r.stderr, "enqueue-pr: PR #%d: could not read its base branch\n", pr)
+		return watchRefsFail
 	}
-	return 0, nil
+	if baseAfter != base {
+		fmt.Fprintf(
+			r.stdout,
+			"enqueue-pr: PR #%d: its base moved to %s; waiting on the new base\n",
+			pr,
+			baseAfter,
+		)
+		return watchRefsRetryAttempt
+	}
+	// gomutants:disable-next-line RETURN_ZERO reason="watchRefsStable is the zero watchRefsAction value, so *new(watchRefsAction) equals watchRefsStable"
+	return watchRefsStable
 }
 
 func (r *runner) reportMovedHead(pr int, headAfter string) {
@@ -587,11 +856,18 @@ func (r *runner) requestAsyncMerge(pr int, head string) (string, error) {
 }
 
 func (r *runner) prepareHead(pr int) (string, bool) {
+	return r.prepareHeadOnBase(pr, "", 0)
+}
+
+func (r *runner) prepareHeadOnBase(pr int, base string, stackNumber int) (string, bool) {
 	if r.options.Force {
 		fmt.Fprintf(r.stdout, "enqueue-pr: PR #%d: skipping check wait (--force)\n", pr)
 		return r.headCommit(pr), true
 	}
 	fmt.Fprintf(r.stdout, "enqueue-pr: PR #%d: waiting for checks\n", pr)
+	if base != "" {
+		return r.watchChecksOnBase(pr, base, stackNumber)
+	}
 	return r.watchChecks(pr)
 }
 
@@ -1176,8 +1452,11 @@ func (r *runner) nativeStackNumber(pr int) (int, bool, error) {
 	return *view.Stack.Number, true, nil
 }
 
-func (r *runner) nativeStackPendingMembers(stackNumber int) ([]int, bool) {
+func (r *runner) nativeStackPendingMembers(stackNumber int) ([]int, string, bool) {
 	var stack struct {
+		Base *struct {
+			Ref *string `json:"ref"`
+		} `json:"base"`
 		PullRequests *[]struct {
 			Number   *int    `json:"number"`
 			State    *string `json:"state"`
@@ -1193,17 +1472,17 @@ func (r *runner) nativeStackPendingMembers(stackNumber int) ([]int, bool) {
 	); err != nil {
 		writeCommandStderr(r.stderr, err)
 		r.reportStackMembersReadFailure(stackNumber)
-		return nil, false
+		return nil, "", false
 	}
 	if stack.PullRequests == nil {
 		r.reportStackMembersReadFailure(stackNumber)
-		return nil, false
+		return nil, "", false
 	}
 	members := make([]int, 0, len(*stack.PullRequests))
 	for _, member := range *stack.PullRequests {
 		if member.Number == nil || *member.Number <= 0 || member.State == nil || *member.State == "" {
 			r.reportStackMembersReadFailure(stackNumber)
-			return nil, false
+			return nil, "", false
 		}
 		number := *member.Number
 		state := *member.State
@@ -1213,21 +1492,80 @@ func (r *runner) nativeStackPendingMembers(stackNumber int) ([]int, bool) {
 				"enqueue-pr: PR #%d was closed without merging; the stack cannot land\n",
 				number,
 			)
-			return nil, false
+			return nil, "", false
 		}
 		if member.MergedAt != "" {
 			continue
 		}
 		members = append(members, number)
 	}
-	return members, true
+	if len(members) == 0 {
+		// gomutants:disable-next-line RETURN_ZERO reason="callers only inspect len(members), so a nil slice and an empty slice behave identically"
+		return members, "", true
+	}
+	if stack.Base == nil || stack.Base.Ref == nil || *stack.Base.Ref == "" {
+		r.reportStackMembersReadFailure(stackNumber)
+		return nil, "", false
+	}
+	return members, *stack.Base.Ref, true
 }
 
 func (r *runner) reportStackMembersReadFailure(stackNumber int) {
 	fmt.Fprintf(r.stderr, "enqueue-pr: stack %d: could not read its members\n", stackNumber)
 }
 
-func (r *runner) watchNativeMembers(members []int) ([]string, bool) {
+func (r *runner) readNativeStackBase(stackNumber int) (string, error) {
+	var stack struct {
+		Base *struct {
+			Ref *string `json:"ref"`
+		} `json:"base"`
+	}
+	if err := gh.RunJSON(
+		r.ctx,
+		r.ghRunner,
+		&stack,
+		"api",
+		fmt.Sprintf("repos/{owner}/{repo}/stacks/%d", stackNumber),
+	); err != nil {
+		return "", err
+	}
+	if stack.Base != nil && stack.Base.Ref != nil {
+		return *stack.Base.Ref, nil
+	}
+	return "", nil
+}
+
+func (r *runner) verifyNativeStackBase(stackNumber int, base string) watchRefsAction {
+	current, err, ok := r.readTemporaryRef(func() (string, error) {
+		return r.readNativeStackBase(stackNumber)
+	})
+	if !ok || r.ctx.Err() != nil {
+		return watchRefsFail
+	}
+	if err != nil {
+		writeCommandStderr(r.stderr, err)
+		fmt.Fprintf(r.stderr, "enqueue-pr: stack %d: could not read its trunk base\n", stackNumber)
+		return watchRefsFail
+	}
+	if current == "" {
+		fmt.Fprintf(r.stderr, "enqueue-pr: stack %d: could not read its trunk base\n", stackNumber)
+		return watchRefsFail
+	}
+	if current != base {
+		fmt.Fprintf(
+			r.stdout,
+			"enqueue-pr: stack %d: its trunk base moved from %s to %s; run the landing again\n",
+			stackNumber,
+			base,
+			current,
+		)
+		return watchRefsFail
+	}
+	// gomutants:disable-next-line RETURN_ZERO reason="watchRefsStable is the zero watchRefsAction value, so *new(watchRefsAction) equals watchRefsStable"
+	return watchRefsStable
+}
+
+func (r *runner) watchNativeMembers(members []int, stackNumber int, base string) ([]string, bool) {
 	heads := make([]string, 0, len(members))
 	for _, pr := range members {
 		fmt.Fprintf(r.stdout, "enqueue-pr: PR #%d: resolving\n", pr)
@@ -1240,7 +1578,7 @@ func (r *runner) watchNativeMembers(members []int) ([]string, bool) {
 		if !r.refuseIfUnreviewed(pr) {
 			return nil, false
 		}
-		head, ready := r.prepareHead(pr)
+		head, ready := r.prepareHeadOnBase(pr, base, stackNumber)
 		if !ready {
 			return nil, false
 		}
@@ -1300,7 +1638,7 @@ func (r *runner) landNativeStack(prNumber int) int {
 		)
 		return 1
 	}
-	members, ok := r.nativeStackPendingMembers(stackNumber)
+	members, stackBase, ok := r.nativeStackPendingMembers(stackNumber)
 	if !ok {
 		return 1
 	}
@@ -1309,11 +1647,14 @@ func (r *runner) landNativeStack(prNumber int) int {
 		return 0
 	}
 	fmt.Fprintf(r.stdout, "enqueue-pr: stack %d: landing %s\n", stackNumber, joinPullRequests(members))
-	heads, watched := r.watchNativeMembers(members)
+	heads, watched := r.watchNativeMembers(members, stackNumber, stackBase)
 	if !watched {
 		return 1
 	}
 	if !r.verifyNativeMembers(members, heads) {
+		return 1
+	}
+	if r.verifyNativeStackBase(stackNumber, stackBase) != watchRefsStable {
 		return 1
 	}
 	top := members[len(members)-1]

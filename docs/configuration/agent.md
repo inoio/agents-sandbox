@@ -141,6 +141,29 @@ The trust covers `/workspace` and the repository rooted there, also when the age
 Code looks for a trusted folder only up to the repository root, so a checkout nested inside `/workspace` (a sandbox
 started outside the worktree) still asks.
 
+### Claude Code's own setup and install state
+
+Claude Code's theme and security setup would re-run in every fresh sandbox, because its record of having completed
+setup lives in `~/.claude.json` — a login store that agents-sandbox never copies from your host. agents-sandbox
+therefore pre-answers what it can, and keeps every value Claude Code itself recorded:
+
+- `hasCompletedOnboarding: true` in `~/.claude.json` — Claude Code goes straight to its prompt on a fresh sandbox
+  instead of repeating the text-style and security setup. It is set whenever the key is missing, on an existing home
+  volume too. If you set it to `false` inside the sandbox, agents-sandbox keeps your value and the setup asks again.
+- `DISABLE_INSTALLATION_CHECKS=1` in the runner image's environment, Claude Code's own switch (claude-code 2.1.358
+  verified) to skip its installation checks: without it, its `/status` and `claude doctor` report the `claude`
+  command at `~/.local/bin/claude` as missing or broken and the state file's install method as not matching the
+  running install, and point you at `claude install`, which would download an unpinned Claude Code into the sandbox.
+  The runner image pins the baked claude-version and resolves upgrades itself, so the launcher sets no install-method
+  state key and lays no `~/.local/bin/claude` wrapper; the pinned binary stays at `/opt/agents-sandbox/bin/claude`.
+  Do not run `claude install` or `claude update` inside the sandbox.
+
+One of Claude Code's own questions this does not pre-answer: on a fresh home volume it asks once to make auto mode
+your default permission mode — even when your settings name another mode, such as an imported `acceptEdits`. Answer
+`No, keep accept edits` (or press Esc) to keep your mode; Claude Code remembers the answer, so it asks only on a fresh
+home volume. agents-sandbox does not silence this ask, because no `~/.claude.json` state key suppresses it
+(verified in the sandbox on claude-code 2.1.358) and the launcher keeps such a claude setup choice yours.
+
 ## Config snippet merge
 
 agents-sandbox provisions a single agent config into the VM. No embedded provider or permission config is shipped.
@@ -239,6 +262,12 @@ or is not a JSON object is left alone with a warning. A change that a running Cl
 the very moment the launcher rewrites it can be lost (the launcher writes only when the merged file changed, whether a
 server entry changed or a state default the launcher fills in was missing).
 
+With `experimental.strict-config-transfer` on, "Learn from my host setup" imports the user- and local-scope MCP servers
+of the host's `~/.claude.json` (local wins per name) into this per-slug `claude/mcp.json`. Header tokens
+[become secrets]({% link learn-your-setup.md %}); servers with a member such as `headersHelper` or `oauth`, or with a
+credential that has no host to scope it to, stay on the host with the reason. The import takes over only the admitted server fields and never copies the rest of the state
+file. Without a terminal the `settings.json` settings still import and the servers are left out and reported.
+
 To add a server by hand inside the sandbox instead, run
 `claude mcp add --scope user --transport http <name> <url>`; servers under names the launcher does not own stay in the
 file. Keep credentials out of `mcp.json` as for every file in these config directories — see
@@ -311,7 +340,10 @@ The drop-in copy is scoped to the agent's settings and, for opencode2, its crede
 - **pi** — from `~/.pi/agent`: `settings.json`, `keybindings.json`, the instruction files (`AGENTS.md`,
   `AGENTS.override.md`, `CLAUDE.md`, `SYSTEM.md`, `APPEND_SYSTEM.md`), and the `extensions/`, `skills/`, `prompts/`,
   and `themes/` directories. `auth.json` (saved keys and `/login` credentials), `models.json` and `mcp.json` (which
-  can hold literal keys and headers), `mcp-auth.json`, and sessions are not copied.
+  can hold literal keys and headers), `mcp-auth.json`, and sessions are not copied. Under
+  [learn mode]({% link learn-your-setup.md %}), its strict import reads the reviewed rows of the `models.json` and
+  `mcp.json` drop-ins beside the settings, and a learning session saves its `settings.json` changes into the per-slug
+  config.
 - **claude-code** — from `~/.claude`: `settings.json`, `CLAUDE.md`, and the `commands/`, `agents/`, and `skills/`
   directories (runtime state and the machine-managed `.credentials.json` are not copied). `settings.json` can hold keys
   and tokens in its `env` block, which are copied with it.

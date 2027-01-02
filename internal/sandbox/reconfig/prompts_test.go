@@ -43,7 +43,7 @@ func TestPromptRestartVM(t *testing.T) {
 	}
 }
 
-func TestPromptAUnchanged(t *testing.T) {
+func TestPromptVMAsksToKeepOrQuit(t *testing.T) {
 	changes := []Change{{Label: changeLabelImage, Old: "old", New: "new"}}
 	var gotPrompt string
 	var gotChoices []termio.Choice
@@ -56,26 +56,26 @@ func TestPromptAUnchanged(t *testing.T) {
 			return keepKey, nil
 		},
 	}
-	key, err := PromptA(ui, changes, 1)
+	key, err := promptVM(ui, configChangeList(changes), "rebuilding the VM", 1)
 	if err != nil {
-		t.Fatalf("PromptA: %v", err)
+		t.Fatalf("promptVM: %v", err)
 	}
 	if key != keepKey {
-		t.Errorf("PromptA key = %q, want %q", key, keepKey)
+		t.Errorf("promptVM key = %q, want %q", key, keepKey)
 	}
 	wantPrompt := "Project VM config changed:\n" +
 		"  - image: old → new\n" +
 		"Applying requires rebuilding the VM, which would disconnect 1 active session(s)."
 	if gotPrompt != wantPrompt {
-		t.Errorf("PromptA prompt = %q, want %q", gotPrompt, wantPrompt)
+		t.Errorf("promptVM prompt = %q, want %q", gotPrompt, wantPrompt)
 	}
 	if !strings.Contains(gotPrompt, "rebuilding the VM") {
-		t.Errorf("PromptA prompt = %q, want it to name rebuilding the VM", gotPrompt)
+		t.Errorf("promptVM prompt = %q, want it to name rebuilding the VM", gotPrompt)
 	}
 	if len(gotChoices) != 2 || gotChoices[0].Key != keepKey || gotChoices[1].Key != quitKey {
-		t.Errorf("PromptA choices = %+v, want keep and quit only", gotChoices)
+		t.Errorf("promptVM choices = %+v, want keep and quit only", gotChoices)
 	}
 	if gotDefault != keepKey {
-		t.Errorf("PromptA default = %q, want %q", gotDefault, keepKey)
+		t.Errorf("promptVM default = %q, want %q", gotDefault, keepKey)
 	}
 }

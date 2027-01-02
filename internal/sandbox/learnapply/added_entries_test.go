@@ -199,7 +199,8 @@ func TestApplyFailsTheLockOverAnUnreadablePolicy(t *testing.T) {
 
 // TestApplyPromptShowsTheListThatIsWritten: the review shows the list resolved
 // against the configured policy, not the analysed one, and why a login host is
-// left out.
+// left out. The lock dialog carries no write text: its entries replace those
+// statements.
 func TestApplyPromptShowsTheListThatIsWritten(t *testing.T) {
 	configpathstest.WithMockConfigPaths(t)
 	withNetworkEnvUnset(t)
@@ -218,10 +219,12 @@ func TestApplyPromptShowsTheListThatIsWritten(t *testing.T) {
 	)
 
 	require.Contains(t, prompt, "= b.example (already allowed)")
+	require.Contains(t, prompt, "  1. used.example")
 	require.NotContains(t, prompt, "old.example")
 	require.NotContains(t, prompt, "+ login.example")
 	require.Contains(t, prompt, "does not admit the agent's login host login.example, so it is not added")
-	require.Contains(t, prompt, "The profile becomes none.", "the other writes are shown as they are")
+	require.True(t, strings.HasPrefix(prompt, "Lock egress to the destinations this session used"), prompt)
+	require.NotContains(t, prompt, "The profile becomes none.")
 }
 
 // TestApplyPromptKeepsAnAdmittedLoginHost: a login host the configured policy
@@ -244,7 +247,7 @@ func TestApplyPromptKeepsAnAdmittedLoginHost(t *testing.T) {
 	)
 
 	require.Equal(t, OutcomeApplied, results[0].Outcome, results[0].Err)
-	require.Contains(t, prompt, "+ login.example (kept for the agent's login)")
+	require.Contains(t, prompt, "  2. login.example (kept for the agent's login)")
 	require.NotContains(t, prompt, "= login.example")
 }
 

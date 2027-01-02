@@ -716,8 +716,10 @@ func resolveExistingPath(
 
 // resolveConfigKeyPath resolves keyPath from index within current, trying
 // literal prefixes longest to shortest at each level and falling back to a
-// shorter prefix when a longer one cannot resolve the rest. When no full path
-// resolves it returns the deepest existing prefix walked so the caller can
+// shorter prefix when a longer one cannot resolve the rest. A multi-segment
+// literal key matched to a non-mapping value is skipped as a parent so the
+// caller creates the nested mapping instead of failing beneath it. When no full
+// path resolves it returns the deepest existing prefix walked so the caller can
 // create the missing suffix beneath it.
 func resolveConfigKeyPath(
 	current oneyaml.Node,
@@ -736,6 +738,13 @@ func resolveConfigKeyPath(
 		}
 		if prefixLength == remaining {
 			return []string{key.Value()}, index + prefixLength, next, true
+		}
+		// A multi-segment literal scalar cannot be a parent; ignore it so the
+		// write creates the nested mapping instead of failing beneath it. A
+		// scalar reached one segment at a time still propagates as the deepest
+		// partial node, so the caller keeps its error rather than replacing it.
+		if prefixLength > 1 && next.Kind() != oneyaml.MappingNode {
+			continue
 		}
 		childTokens, childIndex, childNode, childFound := resolveConfigKeyPath(
 			next, keyPath, index+prefixLength,
