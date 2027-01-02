@@ -727,6 +727,33 @@ if_has_positive_clause() {
   if_has_clause_conjunct "$expr" "$clause"
 }
 
+# if_has_positive_predicate EXPR PREDICATE: succeed when PREDICATE occurs in
+# EXPR without negation (`!` or `!(...)`) or a false comparison (`== false` /
+# `!= true`). Unlike if_has_clause_conjunct it also finds a predicate inside a
+# disjunction, so it can validate a positive arm of a nested condition.
+if_has_positive_predicate() {
+  local rest="$1" predicate="$2" before after
+  while [[ "$rest" == *"$predicate"* ]]; do
+    before="${rest%%"$predicate"*}"
+    after="${rest#*"$predicate"}"
+    while true; do
+      before="${before%"${before##*[![:space:]]}"}"
+      if [[ "$before" == *'(' ]]; then
+        before="${before%'('}"
+      else
+        break
+      fi
+    done
+    after="${after#"${after%%[![:space:]]*}"}"
+    if [[ "$before" != *'!' ]] \
+      && [[ ! "$after" =~ ^(==[[:space:]]*false|!=[[:space:]]*true)([^[:alnum:]_]|$) ]]; then
+      return 0
+    fi
+    rest="$after"
+  done
+  return 1
+}
+
 # active_login_step_ifs BLOCK: print `if:<value>` for every active step whose
 # non-comment content includes `docker login ghcr.io`, one per line; a step
 # without an active `if:` prints `if:`. Comments cannot create a step, satisfy
@@ -1095,9 +1122,19 @@ done
 # also run on a draft when the label is applied.
 draft_gate="github.event_name != 'pull_request' || github.event.pull_request.draft != true"
 assert_label_triggered_job() {
-  local label="$1" block="$2" job="$3" document="$4" job_if_normalized
+  local label="$1" block="$2" job="$3" document="$4" job_if_normalized predicate
   job_if_normalized="$(normalize_if_expression "$(job_if_expression "$block")")"
-  if [[ "$job_if_normalized" != *"contains(github.event.pull_request.labels.*.name, '$label')"* ]]; then
+  predicate="contains(github.event.pull_request.labels.*.name, '$label')"
+  if [[ "$job_if_normalized" == *"github.event.action"* ]]; then
+    report "$document '$job' if: restricts on github.event.action (the persistent $label label must re-run on later pull_request events)"
+  fi
+  if ! if_has_positive_predicate "$job_if_normalized" "$predicate"; then
+    report "$document '$job' if: is missing the persistent $label label gate"
+  elif [[ "$job_if_normalized" == *"github.event_name == 'pull_request'"* ]]; then
+    if [[ "$job_if_normalized" != *"github.event_name == 'pull_request' && $predicate"* ]]; then
+      report "$document '$job' if: is missing the persistent $label label gate (the PR arm must require the label positively)"
+    fi
+  elif ! if_has_positive_clause "$job_if_normalized" "$predicate"; then
     report "$document '$job' if: is missing the persistent $label label gate"
   fi
   if [[ "$job_if_normalized" == *"github.event.pull_request.draft"* ]]; then
@@ -1110,8 +1147,11 @@ assert_label_triggered_job run-integration-podman "$(job_block integration-podma
 # The integration reader runs for real on the merge queue and is label-only on
 # a PR; it must stay off the changeset gate.
 integration_if_normalized="$(normalize_if_expression "$(job_if_expression "$(job_block integration)")")"
-if [[ "$integration_if_normalized" != *"github.event_name == 'merge_group'"* ]]; then
+if ! if_has_positive_predicate "$integration_if_normalized" "github.event_name == 'merge_group'"; then
   report "ci.yml: 'integration' if: is missing github.event_name == 'merge_group' (the queue must run the build for real)"
+fi
+if [[ "$integration_if_normalized" == *"github.event_name != 'merge_group'"* ]]; then
+  report "ci.yml: 'integration' if: excludes merge_group (the queue must run the build for real)"
 fi
 if [[ "$integration_if_normalized" == *"needs.changes.outputs.code"* ]]; then
   report "ci.yml: 'integration' if: still gates PR runs on the changeset (the PR reader is label-only)"

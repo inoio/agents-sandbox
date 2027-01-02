@@ -23,6 +23,24 @@ func TestCIGuards(t *testing.T) {
 		ciGuardsExpect(t, f.root, 0, "")
 	})
 
+	t.Run("fixture replaceNth rewrites only the selected occurrence", func(t *testing.T) {
+		t.Parallel()
+		f := newCIGuardsFixture(t)
+		for _, tc := range []struct {
+			nth  int
+			want string
+		}{
+			{nth: 1, want: "a new b old c old d\n"},
+			{nth: 2, want: "a old b new c old d\n"},
+		} {
+			f.write("nth.txt", "a old b old c old d\n")
+			f.replaceNth("nth.txt", "old", "new", tc.nth)
+			if got := f.contents("nth.txt"); got != tc.want {
+				t.Fatalf("replaceNth(%d) = %q, want %q", tc.nth, got, tc.want)
+			}
+		}
+	})
+
 	t.Run("mutation.yml dropping an entry", func(t *testing.T) {
 		t.Parallel()
 		f := newCIGuardsFixture(t)
@@ -682,6 +700,18 @@ func TestCIGuards(t *testing.T) {
 		ciGuardsExpect(t, f.root, 1, "ci.yml: 'integration' if: is missing github.event_name == 'merge_group'")
 	})
 
+	t.Run("ci integration excluding merge_group with an outer conjunct", func(t *testing.T) {
+		t.Parallel()
+		f := newCIGuardsFixture(t)
+		f.replaceInJob(
+			"integration",
+			"      !cancelled() &&\n      (github.event_name == 'merge_group' ||",
+			"      !cancelled() &&\n      github.event_name != 'merge_group' &&\n      (github.event_name == 'merge_group' ||",
+			false,
+		)
+		ciGuardsExpect(t, f.root, 1, "ci.yml: 'integration' if: excludes merge_group")
+	})
+
 	t.Run("ci integration dropping the run-integration label gate", func(t *testing.T) {
 		t.Parallel()
 		f := newCIGuardsFixture(t)
@@ -701,6 +731,30 @@ func TestCIGuards(t *testing.T) {
 			"integration",
 			"contains(github.event.pull_request.labels.*.name, 'run-integration')",
 			"github.event.action == 'labeled'",
+			false,
+		)
+		ciGuardsExpect(t, f.root, 1, "ci.yml: 'integration' if: is missing the persistent run-integration label gate")
+	})
+
+	t.Run("ci integration restricting the label gate to labeled events", func(t *testing.T) {
+		t.Parallel()
+		f := newCIGuardsFixture(t)
+		f.replaceInJob(
+			"integration",
+			"contains(github.event.pull_request.labels.*.name, 'run-integration')))",
+			"contains(github.event.pull_request.labels.*.name, 'run-integration') && github.event.action == 'labeled'))",
+			false,
+		)
+		ciGuardsExpect(t, f.root, 1, "ci.yml: 'integration' if: restricts on github.event.action")
+	})
+
+	t.Run("ci integration negating the label predicate", func(t *testing.T) {
+		t.Parallel()
+		f := newCIGuardsFixture(t)
+		f.replaceInJob(
+			"integration",
+			"contains(github.event.pull_request.labels.*.name, 'run-integration')",
+			"!contains(github.event.pull_request.labels.*.name, 'run-integration')",
 			false,
 		)
 		ciGuardsExpect(t, f.root, 1, "ci.yml: 'integration' if: is missing the persistent run-integration label gate")
@@ -1821,6 +1875,29 @@ func TestCIGuards(t *testing.T) {
 		ciGuardsExpect(t, f.root, 1, "msb-pr.yml: 'journeys' if: is missing the persistent run-msb-journeys label gate")
 	})
 
+	t.Run("msb PR journeys restricting the label gate to labeled events", func(t *testing.T) {
+		t.Parallel()
+		f := newCIGuardsFixture(t)
+		f.replace(
+			".github/workflows/msb-pr.yml",
+			"contains(github.event.pull_request.labels.*.name, 'run-msb-journeys') && needs.harness.outputs.required == 'true'",
+			"contains(github.event.pull_request.labels.*.name, 'run-msb-journeys') && github.event.action == 'labeled' && needs.harness.outputs.required == 'true'",
+		)
+		ciGuardsExpect(t, f.root, 1, "msb-pr.yml: 'journeys' if: restricts on github.event.action")
+	})
+
+	t.Run("msb PR journeys negating the label predicate", func(t *testing.T) {
+		t.Parallel()
+		f := newCIGuardsFixture(t)
+		f.replaceNth(
+			".github/workflows/msb-pr.yml",
+			"contains(github.event.pull_request.labels.*.name, 'run-msb-journeys')",
+			"!contains(github.event.pull_request.labels.*.name, 'run-msb-journeys')",
+			2,
+		)
+		ciGuardsExpect(t, f.root, 1, "msb-pr.yml: 'journeys' if: is missing the persistent run-msb-journeys label gate")
+	})
+
 	t.Run("msb PR journeys blocking a labeled draft", func(t *testing.T) {
 		t.Parallel()
 		f := newCIGuardsFixture(t)
@@ -2399,12 +2476,11 @@ func (f *ciGuardsFixture) replaceAll(rel, old, replacement string) {
 func (f *ciGuardsFixture) replaceNth(rel, old, replacement string, nth int) {
 	f.t.Helper()
 	content := f.contents(rel)
-	parts := strings.SplitN(content, old, nth+1)
-	if len(parts) < nth+1 {
+	parts := strings.Split(content, old)
+	if len(parts) <= nth {
 		f.t.Fatalf("%s has fewer than %d occurrences of %q", rel, nth, old)
 	}
-	parts[nth-1] = replacement
-	updated := strings.Join(parts, old)
+	updated := strings.Join(parts[:nth], old) + replacement + strings.Join(parts[nth:], old)
 	f.requireChange(rel, old, content, updated)
 	f.write(rel, updated)
 }
