@@ -1038,17 +1038,6 @@ func TestReviewImportRecommendsOnlyTheUndecidedSettingASavedPatternCovers(t *tes
 	require.Equal(t, AdviseNothing, namedSetting(t, result, "otel").Advice)
 }
 
-func TestReviewImportAuthorizesEachServerNotTheTableAboveThem(t *testing.T) {
-	t.Parallel()
-	result := review(t, claudeCodeTransferPolicy(), claudeSettings(
-		`{"mcpServers":{"docs":{"command":"npx"},"jira":{"command":"npx"}}}`))
-
-	for _, name := range []string{"docs", "jira"} {
-		require.Equal(t, []DeclarablePath{{Path: []string{"mcpServers", name}, Container: true}},
-			namedSetting(t, result, "mcpServers."+name).Consent)
-	}
-}
-
 func TestReviewImportHidesAndReportsACredentialOfACheckedOnlyFile(t *testing.T) {
 	t.Parallel()
 	result := review(t, opencode2TransferPolicy(), []UnitFile{
@@ -1078,7 +1067,9 @@ func TestConsentForAMemberDoesNotAdmitItsEmptyTable(t *testing.T) {
 	writeBack := Transfer(request)
 
 	require.Len(t, seed.Refusals, 1)
-	require.Equal(t, []DeclarablePath{{Path: []string{"mcpServers"}, Container: true}}, seed.Declarable)
+	require.Equal(t, ReasonValueOutsideDomain, seed.Refusals[0].Reason)
+	require.Equal(t, claudeMCPServersNotReadMeaning, seed.Refusals[0].Explanation())
+	require.Empty(t, seed.Declarable, "the table is refused whatever the pattern says")
 	require.Empty(t, writeBack.Refusals)
 	require.Nil(t, lookupMember(writeBack.Installed, "mcpServers"))
 }
@@ -1089,7 +1080,7 @@ func TestConsentForTheOnlyMemberKeepsItsTable(t *testing.T) {
 	require.NoError(t, err)
 
 	result := Transfer(TransferRequest{
-		Policy: claudeCodeTransferPolicy(), Direction: TransferSeed, Path: ".claude/settings.json",
+		Policy: claudeCodeTransferPolicy(), Direction: TransferWriteBack, Path: ".claude/settings.json",
 		Content: []byte(`{"mcpServers":{"docs":{"command":"npx"}}}`), UserPatterns: []keypattern.Pattern{saved},
 	})
 
@@ -1101,20 +1092,15 @@ func TestWalkKeepsATableWithConsentForOneOfItsMembers(t *testing.T) {
 	t.Parallel()
 	saved, err := keypattern.Compile("mcpServers.docs.**")
 	require.NoError(t, err)
-	for name, direction := range map[string]Direction{"seed": TransferSeed, "write-back": TransferWriteBack} {
-		t.Run(name, func(t *testing.T) {
-			t.Parallel()
-			result := Transfer(TransferRequest{
-				Policy: claudeCodeTransferPolicy(), Direction: direction, Path: ".claude/settings.json",
-				Content:      []byte(`{"mcpServers":{"docs":{"command":"npx"},"jira":{"command":"npx"}}}`),
-				UserPatterns: []keypattern.Pattern{saved}, SetAsideUnreviewed: true,
-			})
+	result := Transfer(TransferRequest{
+		Policy: claudeCodeTransferPolicy(), Direction: TransferWriteBack, Path: ".claude/settings.json",
+		Content:      []byte(`{"mcpServers":{"docs":{"command":"npx"},"jira":{"command":"npx"}}}`),
+		UserPatterns: []keypattern.Pattern{saved}, SetAsideUnreviewed: true,
+	})
 
-			require.Empty(t, result.Refusals)
-			require.NotNil(t, lookupMember(result.Installed, "mcpServers", "docs"))
-			require.Nil(t, lookupMember(result.Installed, "mcpServers", "jira"))
-		})
-	}
+	require.Empty(t, result.Refusals)
+	require.NotNil(t, lookupMember(result.Installed, "mcpServers", "docs"))
+	require.Nil(t, lookupMember(result.Installed, "mcpServers", "jira"))
 }
 
 func TestNeededNamesOnlyTheSettingsOwnPaths(t *testing.T) {
@@ -1149,7 +1135,8 @@ func TestImportReviewNamesTheCommandsOfTheSettingsThatRunAProgram(t *testing.T) 
 	require.Equal(t, []string{"jq -r .model.display_name"}, status.Commands)
 	require.True(t, status.CopiesScript)
 	server := namedSetting(t, result, "mcpServers.tool")
-	require.Equal(t, []string{`npx -y "a server"`}, server.Commands)
+	require.NotNil(t, server.Refusal)
+	require.Empty(t, server.Commands, "a refused setting names no command, so nothing asks about node")
 	require.False(t, server.CopiesScript)
 	require.Empty(t, namedSetting(t, result, "model").Commands)
 }
@@ -1239,8 +1226,6 @@ func TestReviewImportNeverPreselectsACommandThatASavedPatternCovers(t *testing.T
 func TestReviewImportMarksACommandItCannotShow(t *testing.T) {
 	result := review(t, claudeCodePolicy{}, claudeSettings(`{
   "statusLine": {"type": "command", "command": "a\nb"},
-  "mcpServers": {"tool": {"command": "tool", "args": ["`+strings.Repeat("a ", 101)+`"]},
-    "long": {"command": "tool", "args": ["`+strings.Repeat("a", 150)+`", "`+strings.Repeat("b", 150)+`"]}},
   "hooks": {"Stop": []},
   "subagentStatusLine": {"type": "command", "command": 5},
   "fileSuggestion": {"type": "command", "command": "`+strings.Repeat("a", 201)+`"},
@@ -1248,9 +1233,7 @@ func TestReviewImportMarksACommandItCannotShow(t *testing.T) {
 }`))
 
 	require.True(t, namedSetting(t, result, "statusLine").CommandHidden)
-	require.True(t, namedSetting(t, result, "mcpServers.tool").CommandHidden)
 	require.True(t, namedSetting(t, result, "fileSuggestion").CommandHidden)
-	require.True(t, namedSetting(t, result, "mcpServers.long").CommandHidden)
 	require.False(t, namedSetting(t, result, "subagentStatusLine").CommandHidden)
 	require.False(t, namedSetting(t, result, "hooks").CommandHidden)
 	require.False(t, namedSetting(t, result, "model").CommandHidden)

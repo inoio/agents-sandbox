@@ -212,6 +212,42 @@ it in a snippet, or let [learn mode]({% link learn-your-setup.md %}) propose it.
 
 See the [permissions example](#example-permissions) for a concrete snippet.
 
+### Claude Code MCP servers
+
+Claude Code reads its user-scope MCP servers from `mcpServers` in `~/.claude.json`. Put a `{"mcpServers": {...}}` file
+at `claude/mcp.json` in any launcher config dir — `~/.config/agents-sandbox/claude/`,
+`~/.config/agents-sandbox/<slug>/claude/`, or `.agents-sandbox/claude/`. Later scopes win whole server entries by name.
+Each start merges the result into user-scope `mcpServers` of the VM's `~/.claude.json`, beside claude-code's state
+defaults. The launcher owns only the server entries it writes, each as a whole: every other key and every server added
+in the VM under another name stays, a changed entry is replaced whole, and a server dropped from `mcp.json` is removed
+on the next start using a base recorded on the home volume. `mcp.json` is not mirrored to `~/.claude/mcp.json`. A
+missing `mcp.json` is ignored. A valid JSON object without an `mcpServers` key, such as `{}`, contributes no entries
+and is not a warning; a server it no longer supplies is removed unless another scope still supplies it. A `mcp.json`
+that cannot be read or whose `mcpServers` value is not a JSON object is named in a warning. On such a start the servers
+and the recorded base stay as they are: the launcher replaces or removes server entries only once every `mcp.json`
+that exists was read and decoded, so a broken file cannot drop servers an earlier start wrote.
+The VM file is written only when the result differs, preserving exact numbers; a `~/.claude.json` that cannot be read
+or is not a JSON object is left alone with a warning. A change that a running Claude Code writes to `~/.claude.json` at
+the very moment the launcher rewrites it can be lost (the launcher writes only when the merged file changed, whether a
+server entry changed or a state default the launcher fills in was missing).
+
+To add a server by hand inside the sandbox instead, run
+`claude mcp add --scope user --transport http <name> <url>`; servers under names the launcher does not own stay in the
+file. Keep credentials out of `mcp.json` as for every file in these config directories — see
+the warning in [Config snippet merge](#config-snippet-merge) — and reference them through the environment or
+[Secrets]({% link configuration/secrets.md %}).
+
+```json
+{
+  "mcpServers": {
+    "docs": {
+      "type": "http",
+      "url": "https://mcp.example.com/mcp"
+    }
+  }
+}
+```
+
 ## Verbatim config directory mirror
 
 Beyond the snippet merge, the `<agent>` config directories (`~/.config/agents-sandbox/<agent>/`,
@@ -456,7 +492,8 @@ key from the variable, and the VM only sees its placeholder. Codex does not expa
 literal `experimental_bearer_token` cannot take a placeholder. When the first-run "Learn from my host setup" or learn
 mode finds one, it moves the key into `env.secret.yaml` and rewrites the entry to `env_key` naming a variable derived
 from the provider id (`corp` becomes `CORP_API_KEY`). With the strict transfer, the first-run import also
-[offers to create the secret]({% link learn-your-setup.md %}#codex-config) for an `env_key` nothing declares. With
+[offers to create the secret]({% link learn-your-setup.md %}#codex-config) for an `env_key` or an MCP server's
+`bearer_token_env_var` nothing declares. With
 [`experimental.strict-config-transfer`]({% link learn-your-setup.md %}#codex-config), a learning session saves only its
 reviewed plain settings; provider entries and keys stay fixed, and changing either refuses the save. Learn mode still
 offers a literal key as a secret, but set `env_key` in your own `config.toml`.

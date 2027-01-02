@@ -29,7 +29,8 @@ The rest of this page covers the 0.6 migration.
 Up to 0.5.x, agents-sandbox used your system-wide microsandbox (`~/.microsandbox`)
 as its runtime. Starting with 0.6, it provisions its own isolated runtime under its
 data directory — `~/.local/share/agents-sandbox/msb`, or
-`$XDG_DATA_HOME/agents-sandbox/msb`. The runtime never uses `~/.microsandbox` and
+`$XDG_DATA_HOME/agents-sandbox/msb` (or the shortened `~/.asb/msb` when the
+default path is too long for sandbox sockets and `XDG_DATA_HOME` is unset). The runtime never uses `~/.microsandbox` and
 never writes to it; the one-time migration reads it only to copy your old
 volumes. It also no longer requires an `msb` command or any particular microsandbox
 version on your machine.

@@ -22,9 +22,11 @@ server names use.
   by the same dry run as the hook and secret offers (`dryRunInstall`). The plugin the policy
   reviewed (`@fro.bot/opencode-plugin` at the admitted version) is kept without a question.
   A registry name or `name@x.y.z` can be imported unchanged, unreviewed, with consent. A local path, an entry with
-  options, or any other selector has no import answer: the question says why, and declining to leave it out, like a
-  prompt that fails, ends the import: no later offer is made, and the refusal names the plugin. An entry is shown by name only when that is a package selector or a local path, short and not
-  secret-shaped, else as "entry N"; an entry that cannot be shown has no import answer either.
+  options, or any other selector has no import answer: the question names only why the entry cannot be imported — how
+  to use it anyway stays with the left-out report and the docs — and defaults to going on without it, so Enter keeps
+  the rest of the import. Answering no, like a prompt that fails, ends the import: no later offer is made, and the
+  refusal names the plugin. An entry is shown by name only when that is a package selector or a local path, short and
+  not secret-shaped, else as "entry N"; an entry that cannot be shown has no import answer either.
 - **Kept plugins that refuse the import.** The unit is dry-run again with the answers. A kept plugin can still refuse
   it: both spellings kept, or a list in each of two files. Then no later question is asked, and the refusal names the kept
   plugins as one reason, unless the refusal is `omitted-entry-changed`. It does not promise that the import works

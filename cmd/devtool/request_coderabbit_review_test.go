@@ -65,6 +65,7 @@ func TestRunRequestCoderabbitReviewHelp(t *testing.T) {
 			"--dry-run",
 			"--list",
 			"REQUEST_CODERABBIT_REVIEW_SETTLE_SECONDS",
+			"stack",
 			"HH:MM:SS",
 			"Exit status:",
 		} {

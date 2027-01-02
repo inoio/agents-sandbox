@@ -2,48 +2,40 @@ package image
 
 import (
 	"os"
-	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/require"
+
+	"github.com/inoio/agents-sandbox/internal/agent"
 )
 
-func TestNodeDockerfileAddsNodeToTheManagedBase(t *testing.T) {
-	require.True(t, parseProjectDockerfile([]byte(NodeDockerfile)).referencesImage(managedBaseRef))
-	require.True(t, strings.HasSuffix(NodeDockerfile, "\n"+NodeBlock))
+// TestNodeDockerfileAsksForNodeInTheManagedBase pins the created Dockerfile:
+// the managed base with the node marker, which the marker parser recognizes as
+// the final-stage injection point and nothing else.
+func TestNodeDockerfileAsksForNodeInTheManagedBase(t *testing.T) {
+	require.Equal(t, "FROM "+managedBaseRef+":latest\n"+NodeMarker+"\n", NodeDockerfile)
+	p := parseProjectDockerfile([]byte(NodeDockerfile))
+	require.True(t, p.referencesImage(managedBaseRef))
+	require.True(t, p.hasNodeMarker)
+	require.Equal(t, 0, p.nodeMarkerAt)
+	require.False(t, p.asksDocker())
 }
 
-func TestNodeBlockInstallsUnlessNodeNpmAndNpxAreThere(t *testing.T) {
-	require.Contains(t, NodeBlock,
-		"RUN command -v node >/dev/null && command -v npm >/dev/null && command -v npx >/dev/null || {")
-}
-
-func TestNodeBlockInstallsThePinnedNodeOnBothArchitectures(t *testing.T) {
-	require.Contains(t, NodeBlock, "NODE_VERSION="+nodeVersion+";")
-	require.Contains(t, NodeBlock, "x86_64) NODE_ARCH=x64 ;;")
-	require.Contains(t, NodeBlock, "aarch64) NODE_ARCH=arm64 ;;")
-	require.Contains(
-		t,
-		NodeBlock,
-		"https://nodejs.org/dist/${NODE_VERSION}/node-${NODE_VERSION}-linux-${NODE_ARCH}.tar.gz",
-	)
-	require.NotContains(t, NodeBlock, "nodejs npm")
-}
-
-func TestPluginRecipeQuotesTheOfferedNodeInstall(t *testing.T) {
+func TestPluginRecipeQuotesTheNodeMarker(t *testing.T) {
 	recipe, err := os.ReadFile("../../../docs/recipes/opencode-plugin-dependencies.md")
 	require.NoError(t, err)
-	_, install, found := strings.Cut(NodeBlock, "\n")
-	require.True(t, found)
-	require.Contains(t, string(recipe), install)
+	require.Contains(t, string(recipe), NodeMarker)
 }
 
-// Only apt over plain HTTP gets through a proxy whose CA the project body does not trust.
-func TestDebianNodeBlockIsTheAptInstall(t *testing.T) {
-	require.Equal(t, "# node for imported hooks and commands (added by agents-sandbox)\n"+
-		"RUN command -v node >/dev/null && command -v npm >/dev/null && command -v npx >/dev/null || "+
-		"{ apt-get update && "+
-		"apt-get install -y --no-install-recommends nodejs npm && rm -rf /var/lib/apt/lists/*; }\n", DebianNodeBlock)
-	require.True(t, parseProjectDockerfile([]byte(DebianNodeDockerfile)).referencesImage(managedBaseRef))
-	require.True(t, strings.HasSuffix(DebianNodeDockerfile, "\n"+DebianNodeBlock))
+// TestRenderDockerfileNodeDockerfileCarriesNode pins the rendered shape of the
+// created Dockerfile: the runner copies the pinned node tool tree at the
+// marker, and no plain-text node install remains.
+func TestRenderDockerfileNodeDockerfileCarriesNode(t *testing.T) {
+	a, ok := agent.Lookup("opencode2")
+	require.True(t, ok)
+	s := mustRender(t, a, []byte(NodeDockerfile), dockerOff)
+	require.Contains(t, s, "FROM "+toolbaseStageAlias+" AS "+nodeStageAlias)
+	final := finalStage(t, s)
+	require.NotContains(t, final, NodeMarker)
+	require.Contains(t, final, nodeMergeBlock())
 }

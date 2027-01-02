@@ -29,8 +29,13 @@ type parsedMarkdown struct {
 }
 
 var (
-	frontMatterFencePattern  = regexp.MustCompile(`^---[ \t]*$`)
-	jekyllLinkPattern        = regexp.MustCompile(`\]\(\s*(\{% link [^}]*\}[^)\s]*)\s*\)`)
+	frontMatterFencePattern = regexp.MustCompile(`^---[ \t]*$`)
+	jekyllLinkPattern       = regexp.MustCompile(
+		`\]\((\s*)(\{% link [^}]*\}[^)\s]*)(\s+(?:"[^"]*"|'[^']*'|\([^)]*\)))?(\s*)\)`,
+	)
+	jekyllReferencePattern = regexp.MustCompile(
+		`(?m)(^[ \t]{0,3}\[[^\]]+\]:[ \t]*)(\{% link [^}]*\}[^\s]*)([ \t]+(?:"[^"]*"|'[^']*'|\([^)]*\)))?[ \t]*$`,
+	)
 	declaredHeadingIDPattern = regexp.MustCompile(`\{[ \t]*#([^}]*)\}[ \t]*$`)
 	htmlAnchorPattern        = regexp.MustCompile(`<[a-zA-Z][^>]*[ \t]id="([^"]+)"`)
 )
@@ -202,14 +207,14 @@ func slugifyHeading(headingText string) string {
 
 func blankFrontMatter(content string) string {
 	firstLine, nextOffset := readLine(content, 0)
-	if !frontMatterFencePattern.MatchString(strings.TrimSuffix(firstLine, "\n")) {
+	if !isFrontMatterFence(firstLine) {
 		return content
 	}
 	end := len(content)
 	// readLine advances offset to len(content), so the scan ends at EOF without re-reading an empty tail.
 	for offset := nextOffset; offset != len(content); {
 		line, following := readLine(content, offset)
-		if frontMatterFencePattern.MatchString(strings.TrimSuffix(line, "\n")) {
+		if isFrontMatterFence(line) {
 			end = following
 			break
 		}
@@ -222,6 +227,12 @@ func blankFrontMatter(content string) string {
 		}
 	}
 	return string(blanked)
+}
+
+func isFrontMatterFence(line string) bool {
+	line = strings.TrimSuffix(line, "\n")
+	line = strings.TrimSuffix(line, "\r")
+	return frontMatterFencePattern.MatchString(line)
 }
 
 func readLine(content string, offset int) (string, int) {
@@ -251,5 +262,6 @@ func nodeText(node ast.Node, source []byte) string {
 }
 
 func rewriteJekyllLinks(content string) string {
-	return jekyllLinkPattern.ReplaceAllString(content, "](<$1>)")
+	content = jekyllLinkPattern.ReplaceAllString(content, "]($1<$2>$3$4)")
+	return jekyllReferencePattern.ReplaceAllString(content, "$1<$2>$3")
 }

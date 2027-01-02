@@ -65,7 +65,7 @@ agents-sandbox/runner-base-docker:latest` adds the Docker engine; see [The runne
 
 An npm build needs npm and Node on `PATH`. The pi agent's image already has both: its `agents-sandbox-node` stage unpacks
 the Node 24 tarball — `node`, `npm`, and `npx` — into `/opt/agents-sandbox/bin`, so an npm build needs no extra package
-there. Any other agent's image carries no Node, because only pi requires it.
+there. Any other agent's image carries no Node, unless its project Dockerfile adds the `# agents-sandbox:node` marker.
 
 Do not install Debian's `npm` to get Node in the pi agent's image. Its `nodejs` dependency is `20.x` on trixie, older
 than pi's `22.19.0` minimum, and the runner only **appends** `/opt/agents-sandbox/bin` to `PATH`. A login shell resets
@@ -75,7 +75,7 @@ discards it and the merge only appends. With pi, omit the package and the manage
 
 Any other agent's image has no managed Node. Do not use Debian's `nodejs npm` there either: it is Node `20.x`, too old
 for many current packages. [Add node to the image]({% link recipes/opencode-plugin-dependencies.md %}#add-node-to-the-image)
-has the Dockerfile lines that install the same Node 24 as pi's image.
+shows the `# agents-sandbox:node` marker line that copies the same Node 24 as pi's image into your project's image.
 
 ### Trust the interception CA in the JDK
 
