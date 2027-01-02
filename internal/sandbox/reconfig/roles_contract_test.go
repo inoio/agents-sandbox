@@ -28,5 +28,4 @@ var (
 func TestNarrowRoleSurfaces(t *testing.T) {
 	assertAssignable[func(context.Context, UI, *Plan, int, []Change) (ApplyActions, error)](ResolveReconfig)
 	assertAssignable[func(SelectUI, []Change, int) (string, error)](PromptB)
-	assertAssignable[func(SelectUI, []Change, int) (string, error)](PromptB)
 }
