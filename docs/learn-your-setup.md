@@ -1091,7 +1091,7 @@ so every clone of it shares the same settings. It proposes:
   For a list whose element holds an unknown word, such as opencode2 `modalities` or a v1 per-resource map, a
   learning session does not offer the list as its own line: it holds or refuses that save, while import still
   offers the whole list. opencode2 `permissions`, `permission`, `enabled_providers` and `disabled_providers` are
-  the exception: a change of any of them is one whole value behind the consent question described above.
+  the exception: a change of any of them is one whole value behind its single consent question.
 
   A changed provider base URL is an exception: it refuses the whole save even when import would leave its path to your choice.
 
