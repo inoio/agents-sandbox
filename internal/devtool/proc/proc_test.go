@@ -607,6 +607,25 @@ func TestRunStream(t *testing.T) {
 		}
 	})
 
+	t.Run("stdin file failure returns setup error", func(t *testing.T) {
+		previous := createTempFile
+		t.Cleanup(func() { createTempFile = previous })
+		createTempFile = func(string, string) (*os.File, error) {
+			return nil, errors.New("stdin temp failed")
+		}
+		err := RunStream(
+			context.Background(),
+			[]string{"/bin/true"},
+			Options{Stdin: []byte("x")},
+			nil,
+			nil,
+		)
+		var commandErr *Error
+		if !errors.As(err, &commandErr) || commandErr.ExitCode != 1 {
+			t.Fatalf("err = %v, want setup error status 1", err)
+		}
+	})
+
 	t.Run("stdout pipe failure returns setup error", func(t *testing.T) {
 		previous := createPipe
 		t.Cleanup(func() { createPipe = previous })
