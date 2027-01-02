@@ -124,7 +124,7 @@ if [[ "${CHECK_BASE_MERGE_SKIP_FETCH:-0}" != 1 && "$base" == origin/* ]]; then
     fi
   fi
   script_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-  if ! fetched_ref="$("$script_dir/fetch-base.sh" --repo "$repo" origin "$remote_branch")"; then
+  if ! fetched_ref="$("$script_dir/devtool.sh" fetch-base --repo "$repo" origin "$remote_branch")"; then
     printf 'check-base-merge: git fetch origin %s failed (set CHECK_BASE_MERGE_SKIP_FETCH=1 to use local refs)\n' "$remote_branch" >&2
     exit 1
   fi

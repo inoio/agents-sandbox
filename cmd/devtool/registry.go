@@ -397,6 +397,21 @@ var commands = []command{
 			)
 		},
 	},
+	{
+		name:                    "fetch-base",
+		helpLine:                "  fetch-base                Fetch a base branch into its remote-tracking ref with hooks disabled.",
+		cancellationAware:       false,
+		cancelsChildrenOnSignal: true,
+		run: func(execution commandContext) int {
+			return runFetchBase(
+				execution.ctx,
+				execution.args,
+				execution.stdout,
+				execution.stderr,
+				workingDirectory,
+			)
+		},
+	},
 }
 
 const (
