@@ -10,6 +10,7 @@ import (
 	"os/exec"
 	"strconv"
 	"strings"
+	"sync"
 	"syscall"
 	"time"
 )
@@ -38,6 +39,10 @@ func (realClock) Sleep(delay time.Duration) { time.Sleep(delay) }
 var procClock clock = realClock{}
 
 var createTempFile = os.CreateTemp
+
+var createPipe = os.Pipe
+
+var streamDrainTimeout = defaultGrace
 
 var kill = syscall.Kill
 
@@ -155,7 +160,7 @@ func Run(ctx context.Context, argv []string, opts Options) (Output, error) {
 		return Output{}, newError(err.Error(), 1, false)
 	}
 	defer files.cleanup()
-	command := newProcessCommand(argv, opts, files)
+	command := newProcessCommand(argv, opts, files.stdin, files.stdout, files.stderr)
 	if err := ctx.Err(); err != nil {
 		return Output{}, newError(err.Error(), 1, false)
 	}
@@ -170,6 +175,172 @@ func Run(ctx context.Context, argv []string, opts Options) (Output, error) {
 		finishGroup(pid, grace, termination, verify)
 	}
 	return collectOutput(files, waitErr, canceled)
+}
+
+// RunStream executes argv like Run, streaming stdout and stderr live to the
+// supplied writers instead of capturing them into Output. Non-interactive
+// commands keep Run's process-group placement, cancellation teardown, and
+// lingering-group cleanup.
+func RunStream(
+	ctx context.Context,
+	argv []string,
+	opts Options,
+	stdout, stderr io.Writer,
+) error {
+	if len(argv) == 0 {
+		return newError("proc: empty command", 1, false)
+	}
+	if err := ctx.Err(); err != nil {
+		return newError(err.Error(), 1, false)
+	}
+	if stdout == nil {
+		stdout = io.Discard
+	}
+	if stderr == nil {
+		stderr = io.Discard
+	}
+	grace := opts.Grace
+	if grace <= 0 {
+		grace = defaultGrace
+	}
+	process, err := startStreamingProcess(ctx, argv, opts, stdout, stderr)
+	if err != nil {
+		return err
+	}
+	defer process.cleanup()
+	pid := process.command.Process.Pid
+	verify, release := pinProcess(process.command.Process)
+	defer release()
+	canceled, termination, waitErr := waitForCommand(
+		ctx,
+		process.command,
+		pid,
+		grace,
+		opts.Interactive,
+	)
+	if !opts.Interactive {
+		finishGroup(pid, grace, termination, verify)
+	}
+	process.waitCopies()
+	if waitErr == nil && !canceled {
+		return nil
+	}
+	exitCode, signaled := exitDetails(waitErr)
+	return newError("", exitCode, signaled)
+}
+
+type streamingProcess struct {
+	command *exec.Cmd
+	stdin   *os.File
+	readers []*os.File
+	copies  sync.WaitGroup
+}
+
+func startStreamingProcess(
+	ctx context.Context,
+	argv []string,
+	opts Options,
+	stdout, stderr io.Writer,
+) (*streamingProcess, error) {
+	var stdinFile *os.File
+	if opts.Stdin != nil {
+		file, err := createStdinFile(opts.Stdin)
+		if err != nil {
+			return nil, newError(err.Error(), 1, false)
+		}
+		stdinFile = file
+	}
+	stdoutReader, stdoutWriter, err := createPipe()
+	if err != nil {
+		cleanupStdin(stdinFile)
+		return nil, newError(err.Error(), 2, false)
+	}
+	stderrReader, stderrWriter, err := createPipe()
+	if err != nil {
+		_ = stdoutReader.Close()
+		_ = stdoutWriter.Close()
+		cleanupStdin(stdinFile)
+		return nil, newError(err.Error(), 2, false)
+	}
+	command := newProcessCommand(argv, opts, stdinFile, stdoutWriter, stderrWriter)
+	if err := ctx.Err(); err != nil {
+		_ = stdoutReader.Close()
+		_ = stdoutWriter.Close()
+		_ = stderrReader.Close()
+		_ = stderrWriter.Close()
+		cleanupStdin(stdinFile)
+		return nil, newError(err.Error(), 1, false)
+	}
+	if err := command.Start(); err != nil {
+		_ = stdoutReader.Close()
+		_ = stdoutWriter.Close()
+		_ = stderrReader.Close()
+		_ = stderrWriter.Close()
+		cleanupStdin(stdinFile)
+		return nil, newError(err.Error(), 2, false)
+	}
+	_ = stdoutWriter.Close()
+	_ = stderrWriter.Close()
+	process := &streamingProcess{
+		command: command,
+		stdin:   stdinFile,
+		readers: []*os.File{stdoutReader, stderrReader},
+		copies:  sync.WaitGroup{},
+	}
+	var outputLock sync.Mutex
+	process.copies.Add(2)
+	go copyStream(&process.copies, stdout, stdoutReader, &outputLock)
+	go copyStream(&process.copies, stderr, stderrReader, &outputLock)
+	return process, nil
+}
+
+func cleanupStdin(file *os.File) {
+	if file == nil {
+		return
+	}
+	_ = file.Close()
+	_ = os.Remove(file.Name())
+}
+
+func (p *streamingProcess) cleanup() {
+	for _, reader := range p.readers {
+		_ = reader.Close()
+	}
+	cleanupStdin(p.stdin)
+}
+
+func (p *streamingProcess) waitCopies() {
+	done := make(chan struct{})
+	go func() {
+		p.copies.Wait()
+		close(done)
+	}()
+	timer := time.NewTimer(streamDrainTimeout)
+	defer timer.Stop()
+	select {
+	case <-done:
+	case <-timer.C:
+		for _, reader := range p.readers {
+			_ = reader.Close()
+		}
+		<-done
+	}
+}
+
+type lockedWriter struct {
+	mutex  *sync.Mutex
+	writer io.Writer
+}
+
+func (w lockedWriter) Write(data []byte) (int, error) {
+	w.mutex.Lock()
+	defer w.mutex.Unlock()
+	return w.writer.Write(data)
+}
+
+func copyStream(copies *sync.WaitGroup, destination io.Writer, source *os.File, lock *sync.Mutex) {
+	defer copies.Done()
+	_, _ = io.Copy(lockedWriter{mutex: lock, writer: destination}, source)
 }
 
 func newError(message string, exitCode int, signaled bool) *Error {
@@ -190,6 +361,24 @@ func (files *processFiles) cleanup() {
 	}
 }
 
+func createStdinFile(stdin []byte) (*os.File, error) {
+	file, err := createTempFile("", "devtool-proc-stdin-*")
+	if err != nil {
+		return nil, err
+	}
+	if _, err := file.Write(stdin); err != nil {
+		_ = file.Close()
+		_ = os.Remove(file.Name())
+		return nil, err
+	}
+	if _, err := file.Seek(0, io.SeekStart); err != nil {
+		_ = file.Close()
+		_ = os.Remove(file.Name())
+		return nil, err
+	}
+	return file, nil
+}
+
 func createProcessFiles(stdin []byte) (processFiles, error) {
 	var files processFiles
 	create := func(pattern string) (*os.File, error) {
@@ -201,18 +390,12 @@ func createProcessFiles(stdin []byte) (processFiles, error) {
 		return file, nil
 	}
 	if stdin != nil {
-		stdinFile, err := create("devtool-proc-stdin-*")
+		stdinFile, err := createStdinFile(stdin)
 		if err != nil {
-			return processFiles{}, err
-		}
-		if _, err := stdinFile.Write(stdin); err != nil {
 			files.cleanup()
 			return processFiles{}, err
 		}
-		if _, err := stdinFile.Seek(0, io.SeekStart); err != nil {
-			files.cleanup()
-			return processFiles{}, err
-		}
+		files.temporary = append(files.temporary, stdinFile)
 		files.stdin = stdinFile
 	}
 	stdoutFile, err := create("devtool-proc-stdout-*")
@@ -230,18 +413,23 @@ func createProcessFiles(stdin []byte) (processFiles, error) {
 	return files, nil
 }
 
-func newProcessCommand(argv []string, opts Options, files processFiles) *exec.Cmd {
+func newProcessCommand(
+	argv []string,
+	opts Options,
+	stdin *os.File,
+	stdout, stderr io.Writer,
+) *exec.Cmd {
 	//nolint:gosec,noctx // starts the caller-supplied command, in its own group unless interactive
 	command := exec.Command(argv[0], argv[1:]...)
 	command.Dir = opts.Dir
 	if opts.Env != nil {
 		command.Env = opts.Env
 	}
-	if files.stdin != nil {
-		command.Stdin = files.stdin
+	if stdin != nil {
+		command.Stdin = stdin
 	}
-	command.Stdout = files.stdout
-	command.Stderr = files.stderr
+	command.Stdout = stdout
+	command.Stderr = stderr
 	if !opts.Interactive {
 		//nolint:exhaustruct_v5 // only Setpgid is set; the rest keep system defaults
 		command.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}

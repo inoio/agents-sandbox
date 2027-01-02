@@ -7,9 +7,12 @@ on:
   pull_request:
     # `labeled` opts a PR into the opt-in podman integration job via the
     # `run-integration-podman` label; the other three are the default
-    # pull_request types. The docker `integration` job no longer needs a label
-    # — it runs on every code-affecting PR.
-    types: [opened, synchronize, reopened, labeled]
+    # pull_request types. Declaring `types:` replaces that default set, so all
+    # three are repeated, and `ready_for_review` re-triggers the full set when a
+    # draft is marked ready. Draft PRs run only `changes`, `changelog`, and
+    # `lint`. The docker `integration` job no longer needs a label — it runs on
+    # every code-affecting PR.
+    types: [opened, synchronize, reopened, ready_for_review, labeled]
   # The merge queue re-runs the required checks on the temporary
   # `gh-readonly-queue/main/...` ref, which holds `main` plus the queued PRs.
   # Without this trigger the required checks never report there, so every
@@ -50,6 +53,7 @@ jobs:
     outputs:
       code: ${{ steps.filter.outputs.code }}
       harness: ${{ steps.filter.outputs.harness }}
+      image: ${{ steps.filter.outputs.image }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
@@ -72,6 +76,7 @@ jobs:
           set -euo pipefail
           code=false
           harness=false
+          image=false
           # `--no-renames` is load-bearing: git's rename detection is on by
           # default, so without it `--name-only` prints only the destination of
           # a detected rename — `git mv internal/foo/bar.go .agents-sandbox/bar.go`
@@ -88,20 +93,24 @@ jobs:
             output="$(./scripts/devtool.sh classify-changes /tmp/changed.txt)"
             code="$(sed -n 's/^code=//p' <<<"$output")"
             harness="$(sed -n 's/^harness=//p' <<<"$output")"
+            image="$(sed -n 's/^image=//p' <<<"$output")"
           else
             # Fail closed: an undecidable base or a failed diff runs everything.
             code=true
             harness=true
+            image=true
           fi
           # A release tag always runs the full set: a force-updated tag can carry
           # a resolvable `before`, and no release may skip a required check's work.
           if [[ "${GITHUB_REF:-}" == refs/tags/* ]]; then
             code=true
             harness=true
+            image=true
           fi
           {
             echo "code=$code"
             echo "harness=$harness"
+            echo "image=$image"
           } >> "$GITHUB_OUTPUT"
 
   # Required check. Presence is a pull-request gate: `main` and `release/*`
@@ -296,7 +305,7 @@ jobs:
     # The second Codecov step's `!cancelled()` is composed with the gate, not
     # replaced by it.
     needs: [changes]
-    if: ${{ !cancelled() && (github.event_name != 'push' || github.ref != 'refs/heads/main') }}
+    if: ${{ !cancelled() && (github.event_name != 'push' || github.ref != 'refs/heads/main') && (github.event_name != 'pull_request' || github.event.pull_request.draft != true) }}
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
@@ -332,7 +341,7 @@ jobs:
     # an inert changeset pays the checkout but not the race suite. It runs in
     # parallel with lint/test, so the job costs the queue no extra wall-clock.
     needs: [changes]
-    if: ${{ !cancelled() && (github.event_name != 'push' || github.ref != 'refs/heads/main') }}
+    if: ${{ !cancelled() && (github.event_name != 'push' || github.ref != 'refs/heads/main') && (github.event_name != 'pull_request' || github.event.pull_request.draft != true) }}
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
@@ -359,7 +368,8 @@ jobs:
       (github.event_name != 'push' || github.ref != 'refs/heads/main') &&
       (github.event_name == 'workflow_dispatch' ||
       startsWith(github.ref, 'refs/tags/') ||
-      needs.changes.outputs.code != 'false')
+      needs.changes.outputs.code != 'false') &&
+      (github.event_name != 'pull_request' || github.event.pull_request.draft != true)
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
@@ -379,7 +389,7 @@ jobs:
     # `changes` `code` output, so an inert changeset pays the checkout but not
     # the analysis.
     needs: [changes]
-    if: ${{ !cancelled() && (github.event_name != 'push' || github.ref != 'refs/heads/main') }}
+    if: ${{ !cancelled() && (github.event_name != 'push' || github.ref != 'refs/heads/main') && (github.event_name != 'pull_request' || github.event.pull_request.draft != true) }}
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
@@ -406,7 +416,7 @@ jobs:
   hermetic:
     name: hermetic
     needs: [changes]
-    if: ${{ !cancelled() && github.event_name != 'merge_group' && (github.event_name != 'push' || github.ref != 'refs/heads/main') }}
+    if: ${{ !cancelled() && github.event_name != 'merge_group' && (github.event_name != 'push' || github.ref != 'refs/heads/main') && (github.event_name != 'pull_request' || github.event.pull_request.draft != true) }}
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
@@ -440,9 +450,9 @@ jobs:
   integration:
     name: integration (docker build)
     # A required check (see the `protect main` ruleset). Runs on a code-affecting
-    # PR (the `changes` gate skips a docs/brain-only one), every release tag,
+    # non-draft PR (the `changes` gate skips a docs/brain-only one), every release tag,
     # a push to a release branch, and manual dispatch — the read-only readers.
-    # The code-affecting push to main is the write-capable
+    # An image-affecting code push to main is the write-capable
     # `integration-cache-writer` below. It deliberately does not run on a merge
     # group: GitHub reports a skipped required check as Success, so
     # the queue satisfies the requirement without paying the build.
@@ -460,7 +470,8 @@ jobs:
       (github.event_name == 'workflow_dispatch' ||
       startsWith(github.ref, 'refs/tags/') ||
       (github.event_name == 'push' && startsWith(github.ref, 'refs/heads/release/') && needs.changes.outputs.code != 'false') ||
-      (github.event_name == 'pull_request' && needs.changes.outputs.code != 'false'))
+      (github.event_name == 'pull_request' && needs.changes.outputs.code != 'false')) &&
+      (github.event_name != 'pull_request' || github.event.pull_request.draft != true)
     permissions:
       contents: read
       packages: read
@@ -479,10 +490,9 @@ jobs:
       # Credentials reach the daemon's BuildKit through the session, from the
       # `docker login` step below.
       #
-      # A fork PR gets a read-only token with no `packages` scope: it cannot log
-      # in, and an anonymous pull of the private package is a 403 that fails the
-      # build, so it imports nothing and builds uncached instead.
-      AGENTS_SANDBOX_IMAGE_CACHE_FROM: ${{ !(github.event_name == 'push' && (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/'))) && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && 'type=registry,ref=ghcr.io/inoio/agents-sandbox:buildcache' || '' }}
+      # A fork PR imports the cache anonymously with no token (the package must
+      # be publicly readable); it stays read-only with no write capability.
+      AGENTS_SANDBOX_IMAGE_CACHE_FROM: ${{ !(github.event_name == 'push' && (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/'))) && 'type=registry,ref=ghcr.io/inoio/agents-sandbox:buildcache' || '' }}
       AGENTS_SANDBOX_IMAGE_CACHE_TO: ''
       # The integration suite writes the steps each build served from the
       # imported cache here (a passing `go test` otherwise swallows the
@@ -500,8 +510,8 @@ jobs:
           go-version-file: .go-version
           cache: true
       - name: Log in to GHCR for the registry build cache
-        # Matches the empty `AGENTS_SANDBOX_IMAGE_CACHE_FROM` a fork PR gets: its
-        # read-only token has no `packages` scope, so a login would fail here.
+        # Same-repo only: a fork PR imports the public package anonymously, and
+        # its read-only token has no `packages` scope, so a login would fail.
         if: ${{ github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository }}
         run: echo "${{ github.token }}" | docker login ghcr.io -u "${{ github.actor }}" --password-stdin
       - run: make test-integration
@@ -511,10 +521,11 @@ jobs:
 
   integration-cache-writer:
     name: integration (docker build, cache writer)
-    # The single writer of the GHCR build cache: a code-affecting main push
-    # imports the previous chain and re-exports only the changed layers; the cold
-    # build is proven by the nightly `integration-fresh` job and the release
-    # tag. It is a separate job so
+    # The single writer of the GHCR build cache: a main push that can change the
+    # rendered image bytes imports the previous chain and re-exports only the
+    # changed layers; a stale cache costs build time, while the nightly
+    # `integration-fresh` job and release tags prove uncached builds. It is a
+    # separate job so
     # `packages: write` is confined here — a PR, tag, or dispatch run gets the
     # read-only `integration` job above and cannot overwrite the shared cache.
     # This job carries the main push's build; the required
@@ -524,7 +535,7 @@ jobs:
       !cancelled() &&
       github.event_name == 'push' &&
       github.ref == 'refs/heads/main' &&
-      needs.changes.outputs.code != 'false'
+      needs.changes.outputs.code != 'false' && needs.changes.outputs.image == 'true'
     permissions:
       contents: read
       packages: write
@@ -583,7 +594,8 @@ jobs:
       (github.event_name == 'workflow_dispatch' ||
       startsWith(github.ref, 'refs/tags/') ||
       (github.event_name == 'pull_request' &&
-      contains(github.event.pull_request.labels.*.name, 'run-integration-podman')))
+      contains(github.event.pull_request.labels.*.name, 'run-integration-podman'))) &&
+      (github.event_name != 'pull_request' || github.event.pull_request.draft != true)
     runs-on: ubuntu-latest
     timeout-minutes: 60
     env:

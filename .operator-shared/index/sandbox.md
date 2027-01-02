@@ -24,7 +24,7 @@ read_if: 'Working in internal/sandbox (VM lifecycle, image building, docker/msb 
 
 ### `learnapply/` — The learn-mode applier
 
-- `apply.go` (`Apply`/`ApplyOptions`, the interactive per-finding applier: planning under the slug lock, the decline memory, the shadowing skip, YAML-only config writes, the project trust-gate approval, the `AcceptAll` top-level accept-all, and strict managed-config selection), `project_secret.go` (safe project-secret refusal messages), `result.go` (`Outcome`/`ApplyResult`), `placeholder_reference.go` (the activation guard), `added_entries.go` (allow-list additions resolved at plan time), `declines.go` (the decline memory in `state.RootState`) — the apply half of `specs/onboarding/learn-mode/findings-and-apply.md`, wired by `learn`'s `run --learn` and `config learn` and by `config harden`.
+- `apply.go` (`Apply`/`ApplyOptions`, the interactive per-finding applier: planning under the slug lock, the decline memory, the shadowing skip, YAML-only config writes, the project trust-gate approval, the `AcceptAll` top-level accept-all, and strict managed-config selection), `egress_lock.go` (`askEgressLock`/`egressLockPrompt`: the observed lock's own dialog — numbered entries, Apply (accept all, default) / Modify (leave hosts out by number) / Skip, no write text, and the accepted exceptions carved from the finding; it discards type-ahead first, because Apply is the default), `project_secret.go` (safe project-secret refusal messages), `result.go` (`Outcome`/`ApplyResult`), `placeholder_reference.go` (the activation guard), `added_entries.go` (allow-list additions resolved at plan time), `declines.go` (the decline memory in `state.RootState`) — the apply half of `specs/onboarding/learn-mode/findings-and-apply.md`, wired by `learn`'s `run --learn` and `config learn` and by `config harden`.
 
 ### `autogrow/` — Mid-session memory auto-grow policy and supervisor
 
@@ -182,7 +182,7 @@ read_if: 'Working in internal/sandbox (VM lifecycle, image building, docker/msb 
 
 ### `reconfig/` — Reconfiguration planning
 
-- `plan.go`, `prompts.go` — plans and resolves a project VM's reconfiguration (fingerprint diff → recreate vs restart) and its prompt
+- `plan.go`, `prompts.go` — plans and resolves a project VM's reconfiguration (fingerprint diff → recreate vs restart) and its prompt; a network recreate of a VM marked as learn-mode recording whose recorded entries match this run's wants is announced as the recording end with one line unless the learn owner and a client remain active (`Plan.RecordingEnded`, `specs/vm/reconfig-decision.md`)
 
 ### `reprovision/` — Reconfig and reprovision planning
 
@@ -212,7 +212,7 @@ read_if: 'Working in internal/sandbox (VM lifecycle, image building, docker/msb 
 
 ### `session/` — Session run and reaper
 
-- `run.go`, `reaper.go` (last-client detach: Docker API running-container probe over the Unix socket through the guest helper), `directory_load.go` (waits until the agent daemon has loaded the attach target), `host_opener.go`, `interrupt_guard.go` (holds back a Ctrl-C until a learn run's exit prompt), `pressure_watch.go`, `run_pressure.go`, `serve_only_handoff.go` (hands the terminal back from the CLI's serve-only stdin watcher before the post-serve prompts) — the run/shell session loop, the idle reaper, the host-opener channel wiring (`internal/opener`), the post-attach resource-pressure probes, and the memory auto-grow supervisor started beside the pressure watcher on both the attach and serve-only paths (`specs/resources/memory-autogrow.md`); `Run` and `Shell` release prepare's startup keeper at their attach or serve-only handoff (`specs/vm/startup-keepalive.md`)
+- `run.go`, `reaper.go` (last-client detach: Docker API running-container probe over the Unix socket through the guest helper), `directory_load.go` (waits until the agent daemon has loaded the attach target), `host_opener.go`, `interrupt_guard.go` (holds back a Ctrl-C until a learn run's exit prompt), `pressure_watch.go`, `run_pressure.go`, `serve_only_handoff.go` (hands the terminal back from the CLI's serve-only stdin watcher before the post-serve prompts) — the run/shell session loop, the idle reaper, the host-opener channel wiring (`internal/opener`), the post-attach resource-pressure probes, and the memory auto-grow supervisor started beside the pressure watcher on both the attach and serve-only paths (`specs/resources/memory-autogrow.md`); `Run` and `Shell` release prepare's startup keeper at their attach or serve-only handoff (`specs/vm/startup-keepalive.md`); a live learn channel marks its options as the recording (`NetworkRecording`/`NetworkBase`, `specs/vm/reconfig-decision.md`)
 
 ### `state/` — State transactions, locking, and project state
 

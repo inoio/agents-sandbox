@@ -101,6 +101,29 @@ func TestDeadcode(t *testing.T) {
 		)
 	})
 
+	t.Run("subdirectory invocation checks the repository root", func(t *testing.T) {
+		t.Parallel()
+		h := newDeadcodeHarnessAt(
+			t,
+			"src/a.go",
+			"package main\n\n//deadcode:ignore\nfunc Dead() {}\n",
+			4,
+		)
+		h.writeEmptyReport(configBaseline)
+		h.writeEmptyReport(configIntegration)
+		h.writeEmptyReport(configMSB)
+		h.writeEmptyReport(configIntegrationMSB)
+		invocation := filepath.Join(h.repo.Dir(), "sub")
+		if err := os.MkdirAll(invocation, 0o750); err != nil {
+			t.Fatalf("mkdir invocation subdirectory: %v", err)
+		}
+
+		result := h.runFrom(invocation, nil)
+
+		assertStatus(t, result, 1)
+		assertContains(t, "stdout", result.Stdout, h.source+":3: malformed //deadcode:ignore")
+	})
+
 	t.Run("single configuration run", func(t *testing.T) {
 		t.Parallel()
 		h := newDeadcodeHarness(t, `//deadcode:ignore reason="test seam"`)
@@ -321,9 +344,16 @@ func (h *deadcodeHarness) writeAllConfigurations(line int) {
 	h.writeReport(configIntegrationMSB, line)
 }
 
-// run drives devtool check-deadcode in the fixture repository with the
+// run drives devtool check-deadcode from the fixture repository root with the
 // harness environment plus overrides.
 func (h *deadcodeHarness) run(overrides map[string]string) ScriptResult {
+	h.t.Helper()
+	return h.runFrom(h.repo.Dir(), overrides)
+}
+
+// runFrom drives devtool check-deadcode from dir with the harness environment
+// plus overrides.
+func (h *deadcodeHarness) runFrom(dir string, overrides map[string]string) ScriptResult {
 	h.t.Helper()
 	env := map[string]string{
 		"DEADCODE_VERSION":         "v0.54.0",
@@ -332,7 +362,7 @@ func (h *deadcodeHarness) run(overrides map[string]string) ScriptResult {
 		"FAKE_GO_DEADCODE_LOG":     h.goLog,
 	}
 	maps.Copy(env, overrides)
-	return RunDevtool(h.t, h.repo.Dir(), env, "check-deadcode")
+	return RunDevtool(h.t, dir, env, "check-deadcode")
 }
 
 // expect runs the gate and asserts its exit status and a combined

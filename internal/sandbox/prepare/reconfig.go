@@ -2,6 +2,7 @@ package prepare
 
 import (
 	"context"
+	"errors"
 	"fmt"
 
 	"github.com/inoio/agents-sandbox/internal/agent"
@@ -9,6 +10,7 @@ import (
 	"github.com/inoio/agents-sandbox/internal/hostfigures"
 	"github.com/inoio/agents-sandbox/internal/sandbox/envsecret"
 	"github.com/inoio/agents-sandbox/internal/sandbox/image"
+	"github.com/inoio/agents-sandbox/internal/sandbox/learn"
 	"github.com/inoio/agents-sandbox/internal/sandbox/mounts"
 	"github.com/inoio/agents-sandbox/internal/sandbox/msb"
 	"github.com/inoio/agents-sandbox/internal/sandbox/options"
@@ -191,14 +193,19 @@ func buildReconfigPlan(
 		imageInfo.Identity,
 		opts,
 		reconfig.ChangeFlags{
-			Image:             imageChanged,
-			Env:               settingDiff(envChanged || pendingEnv, hs.EnvState, desired.Env),
-			Secrets:           settingDiff(secretsChanged, hs.SecretState, desired.Secret),
-			Network:           settingDiff(networkChanged, hs.NetworkState, desired.Network),
+			Image:          imageChanged,
+			ImageDigestOld: hs.ImageDigest,
+			ImageDigestNew: imageInfo.Digest,
+			Env:            settingDiff(envChanged || pendingEnv, hs.EnvState, desired.Env),
+			Secrets:        settingDiff(secretsChanged, hs.SecretState, desired.Secret),
+			// Not desired.Network: a starting learning run lists its overlay.
+			Network:           settingDiff(networkChanged, hs.NetworkState, state.BuildNetworkState(opts.Network)),
 			Mounts:            settingDiff(mountsChanged || pendingMount, hs.MountState, desired.Mount),
 			AgentConfig:       changedAgentConfig,
 			DaemonlessAgent:   isDaemonless(opts.ResolvedAgent),
 			BootMaxMemoryGrew: bootMaxMemoryGrew(live),
+			HostMaxMemoryMiB:  vm.BootMaxMemoryMiB(),
+			LearnRecording:    hs.LearnRecording,
 		},
 		homeVol,
 	)
@@ -246,6 +253,10 @@ func resolveReconfigDecision(
 	}
 
 	otherClients := state.CountActiveClients(k)
+	if plan.RecordingEnded && otherClients > 0 && learnSessionOwned(k) {
+		// A recording-only recreate waits while its owner and an attached client remain.
+		plan.Recreate = false
+	}
 	actions, err := reconfig.ResolveReconfig(ctx, ui, plan, otherClients, plan.Changes)
 	if err != nil {
 		return reconfigDecision{}, err
@@ -288,6 +299,15 @@ func resolveReconfigDecision(
 	}
 
 	return decision, nil
+}
+
+// learnSessionOwned reports whether another launcher holds the learn owner lock.
+func learnSessionOwned(k state.Key) bool {
+	release, err := learn.ClaimSession(k)
+	if err == nil {
+		release()
+	}
+	return errors.Is(err, learn.ErrSessionOwned)
 }
 
 // settingDiff pairs a fingerprinted setting's change detection with the entries

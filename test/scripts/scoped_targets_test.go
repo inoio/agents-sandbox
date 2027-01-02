@@ -89,6 +89,16 @@ func TestScopedTargetRecipes(t *testing.T) {
 				"--tags 'integration msb microsandbox_ffi_path'",
 			},
 		},
+		{
+			target:  "fmt-changed",
+			flags:   []string{"golangci-lint fmt "},
+			command: []string{"scripts/devtool.sh changed-packages"},
+		},
+		{
+			target:  "validate-fmt-changed",
+			flags:   []string{"golangci-lint fmt -d ", "GOFLAGS=", "-trimpath"},
+			command: []string{"scripts/devtool.sh changed-packages"},
+		},
 	} {
 		t.Run(tc.target, func(t *testing.T) {
 			t.Parallel()
@@ -103,6 +113,27 @@ func TestScopedTargetRecipes(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// TestDevtoolHarnessTestRunsTheAggregateRuns pins that the aggregate devtool
+// harness target covers every per-target test pattern in one go test call.
+func TestDevtoolHarnessTestRunsTheAggregateRuns(t *testing.T) {
+	t.Parallel()
+	out, err := checkRunMake(t, "-n", "-C", repositoryRoot(t), "devtool-harness-test")
+	if err != nil {
+		t.Fatalf("make -n devtool-harness-test: %v\n%s", err, out)
+	}
+	rendered := string(out)
+	for _, want := range []string{
+		"-trimpath",
+		"-tags microsandbox_ffi_path",
+		"./test/scripts/",
+		"-run 'BackportAudit|ChangedFiles|ChangedPackages|ChangedTargets|CheckDocs|DocsExamples|FetchBase|OpenBackport|EnqueuePr|TestReviewGate|TestPrReview|TestCoderabbitAllowance|TestRequestCoderabbit|TestWaitForChecks|TestWaitForGreptile|TestWaitForReview'",
+	} {
+		if !strings.Contains(rendered, want) {
+			t.Errorf("devtool-harness-test recipe missing %q:\n%s", want, rendered)
+		}
 	}
 }
 

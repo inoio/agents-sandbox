@@ -9,6 +9,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/inoio/agents-sandbox/internal/devtool/basefetch"
 	"github.com/inoio/agents-sandbox/internal/devtool/deadcodecheck"
 	"github.com/inoio/agents-sandbox/internal/devtool/proc"
 )
@@ -17,6 +18,31 @@ type checkDeadcodeCall struct {
 	runner  proc.Runner
 	options deadcodecheck.Options
 }
+
+type fakeCheckDeadcodeGitRunner struct {
+	repo     string
+	args     []string
+	output   string
+	err      error
+	toplevel func(repo string) (string, error)
+}
+
+func (runner *fakeCheckDeadcodeGitRunner) Run(
+	_ context.Context,
+	repo string,
+	_ map[string]string,
+	args ...string,
+) (proc.Output, error) {
+	runner.repo = repo
+	runner.args = append([]string(nil), args...)
+	if runner.toplevel != nil {
+		output, err := runner.toplevel(repo)
+		return proc.Output{Stdout: output}, err
+	}
+	return proc.Output{Stdout: runner.output}, runner.err
+}
+
+var _ basefetch.Runner = (*fakeCheckDeadcodeGitRunner)(nil)
 
 func stubCheckDeadcode(
 	t *testing.T,
@@ -203,6 +229,58 @@ func TestRunCheckDeadcodeWorkingDirectoryFailure(t *testing.T) {
 	}
 }
 
+func TestRunCheckDeadcodeRepositoryRootFailure(t *testing.T) {
+	cases := []struct {
+		name string
+		git  *fakeCheckDeadcodeGitRunner
+		want string
+	}{
+		{
+			name: "git failure",
+			git:  &fakeCheckDeadcodeGitRunner{err: errors.New("fatal: not a git repository")},
+			want: "check-deadcode: cannot determine repository root: fatal: not a git repository\n",
+		},
+		{
+			name: "empty toplevel path",
+			git:  &fakeCheckDeadcodeGitRunner{output: "\n"},
+			want: "check-deadcode: cannot determine repository root: git rev-parse --show-toplevel returned no path\n",
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			stub(t, &checkDeadcodeGitRunner, basefetch.Runner(tc.git))
+			stubCheckDeadcode(t, func(
+				context.Context,
+				proc.Runner,
+				deadcodecheck.Options,
+				io.Writer,
+				io.Writer,
+			) int {
+				t.Error("check-deadcode must not run without a repository root")
+				return 0
+			})
+			var stdout, stderr bytes.Buffer
+			status := runCheckDeadcode(
+				context.Background(),
+				nil,
+				&stdout,
+				&stderr,
+				lookupValues(map[string]string{"DEADCODE_VERSION": "v0.54.0"}),
+				func() (string, error) { return "/invocation/sub", nil },
+			)
+			if status != 2 {
+				t.Fatalf("status = %d, want 2", status)
+			}
+			if stderr.String() != tc.want {
+				t.Fatalf("stderr = %q, want %q", stderr.String(), tc.want)
+			}
+			if stdout.Len() != 0 {
+				t.Fatalf("stdout = %q, want empty", stdout.String())
+			}
+		})
+	}
+}
+
 func TestRunCheckDeadcodeOptions(t *testing.T) {
 	emptyTags := ""
 	explicitTags := "integration msb microsandbox_ffi_path"
@@ -212,10 +290,10 @@ func TestRunCheckDeadcodeOptions(t *testing.T) {
 		want deadcodecheck.Options
 	}{
 		{
-			name: "defaults",
+			name: "defaults from a subdirectory resolve the repository root",
 			env:  map[string]string{"DEADCODE_VERSION": "v0.54.0"},
 			want: deadcodecheck.Options{
-				Repo:    "/invocation",
+				Repo:    "/checkout",
 				Version: "v0.54.0",
 				Package: "./...",
 				Tags:    nil,
@@ -229,7 +307,7 @@ func TestRunCheckDeadcodeOptions(t *testing.T) {
 				"TAGS":             explicitTags,
 			},
 			want: deadcodecheck.Options{
-				Repo:    "/invocation",
+				Repo:    "/checkout",
 				Version: "v0.53.0",
 				Package: "./cmd/...",
 				Tags:    &explicitTags,
@@ -243,7 +321,7 @@ func TestRunCheckDeadcodeOptions(t *testing.T) {
 				"TAGS":             "",
 			},
 			want: deadcodecheck.Options{
-				Repo:    "/invocation",
+				Repo:    "/checkout",
 				Version: "v0.54.0",
 				Package: "./...",
 				Tags:    &emptyTags,
@@ -252,6 +330,15 @@ func TestRunCheckDeadcodeOptions(t *testing.T) {
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
+			gitRunner := &fakeCheckDeadcodeGitRunner{
+				toplevel: func(repo string) (string, error) {
+					if repo != "/invocation/sub" {
+						t.Fatalf("repository lookup directory = %q, want /invocation/sub", repo)
+					}
+					return "/checkout\n", nil
+				},
+			}
+			stub(t, &checkDeadcodeGitRunner, basefetch.Runner(gitRunner))
 			var captured checkDeadcodeCall
 			stubCheckDeadcode(t, func(
 				_ context.Context,
@@ -271,10 +358,13 @@ func TestRunCheckDeadcodeOptions(t *testing.T) {
 				&stdout,
 				&stderr,
 				lookupValues(tc.env),
-				func() (string, error) { return "/invocation", nil },
+				func() (string, error) { return "/invocation/sub", nil },
 			)
 			if status != 7 {
 				t.Fatalf("status = %d, want 7", status)
+			}
+			if !reflect.DeepEqual(gitRunner.args, []string{"rev-parse", "--show-toplevel"}) {
+				t.Fatalf("git args = %v, want rev-parse --show-toplevel", gitRunner.args)
 			}
 			if reflect.ValueOf(captured.runner).Pointer() != reflect.ValueOf(checkDeadcodeRunner).Pointer() {
 				t.Fatalf("runner = %v, want checkDeadcodeRunner", captured.runner)

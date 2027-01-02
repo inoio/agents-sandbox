@@ -6,7 +6,7 @@ read_if: 'Implementing msb journeys shards (group-a..d), four-shard matrices, me
 # CI capacity: msb shards and queue placement
 
 Subspec 4 of the CI runner-capacity split. Siblings:
-[PR gating and cache](2027-01-01-ci-capacity-pr-cache.md), [merge queue](2027-01-01-ci-capacity-merge-queue.md).
+PR gating and cache (retired into the CI specs), [merge queue](2027-01-01-ci-capacity-merge-queue.md).
 
 ## Constraint and facts
 
@@ -47,7 +47,7 @@ recorded cell work (rebalance against fresh recordings before landing):
 - **Journeys**: run on `merge_group` when `harness=true`; label-only on the ready PR (`run-msb-journeys`, persistent
   label semantics from the merge-queue subspec); nightly.
 - **Merge-group classification**: `msb-pr.yml` stops skipping `merge_group`; its gate classifies the merge-group diff
-  through `ci/event-base.sh` (`merge_group.base_sha` already supported) after the pinned Go setup; `harness` fail-closed
+  through `devtool event-base` (`merge_group.base_sha` already supported) after the pinned Go setup; `harness` fail-closed
   on an undecidable base.
 - **Matrices**: both `msb.yml` and `msb-pr.yml` fan out smoke plus all four journeys shards
   (`group-a`..`group-d`) with `fail-fast: false`; `msb.yml` keeps smoke as the only cache writer

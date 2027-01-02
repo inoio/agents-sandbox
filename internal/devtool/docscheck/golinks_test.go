@@ -46,7 +46,8 @@ func TestParseGoDocTargets(t *testing.T) {
 				"var _ = SectionURL(\"in\"+\"stall\", \"a\")\n" +
 				"var _ = SectionURL(page, \"a\")\n" +
 				"var _ = SectionURL(\"bad page\", \"a\")\n" +
-				"var _ = SectionURL(\"install\", \"bad/anchor\")\n",
+				"var _ = SectionURL(\"install\", \"bad/anchor\")\n" +
+				"var _ = SectionURL(\"install\", \"section:missing\")\n",
 		},
 		{
 			name: "non-identifier callees ignored",

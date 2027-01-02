@@ -6,7 +6,7 @@ read_if: 'Implementing merge-queue integration builds, label preflight for run-i
 # CI capacity: merge queue and release branches
 
 Subspec 3 of the CI runner-capacity split. Siblings:
-[PR gating and cache](2027-01-01-ci-capacity-pr-cache.md), [msb shards](2027-01-01-ci-capacity-msb-shards.md).
+PR gating and cache (retired into the CI specs), [msb shards](2027-01-01-ci-capacity-msb-shards.md).
 
 ## Constraint and facts
 
@@ -64,7 +64,7 @@ of job time; the 60m timeout was too tight against observed global waits up to ~
 - `.github/workflows/msb-pr.yml`: persist label condition for journeys (`run-msb-journeys`); merge-group harness
   classification belongs to the msb-shards subspec.
 - `ci/check-ci-guards.sh` and `test/scripts/ci_guards_test.go`: release-push removal, integration clauses, label
-  conditions, required contexts; `ci/event-base.sh` unaffected (supports `merge_group`).
+  conditions, required contexts; `devtool event-base` unaffected (supports `merge_group`).
 - Specs: `ci-pipeline.md` (merge queue, release parity, labels, timeout), `release-branching.md`.
 
 ## Verification

@@ -338,6 +338,79 @@ func TestCheckWorkflowTimeoutsFollowsSymlink(t *testing.T) {
 	}
 }
 
+func TestMappingChildKeysSkipsNonMappingLine(t *testing.T) {
+	t.Parallel()
+	block := "on:\n  push:\n\n  - not-a-key\n  schedule:\n"
+	want := []string{"push", "schedule"}
+	if got := mappingChildKeys(block); !slices.Equal(got, want) {
+		t.Fatalf("mappingChildKeys = %q, want %q", got, want)
+	}
+}
+
+func TestParensWrapWhole(t *testing.T) {
+	t.Parallel()
+	cases := []struct {
+		expression string
+		want       bool
+	}{
+		{expression: "((a) && (b))", want: true},
+		{expression: "(a) || b", want: false},
+		{expression: ")", want: false},
+		{expression: "(a", want: false},
+		{expression: "a", want: true},
+		{expression: "()", want: true},
+	}
+	for _, tc := range cases {
+		if got := parensWrapWhole(tc.expression); got != tc.want {
+			t.Errorf("parensWrapWhole(%q) = %v, want %v", tc.expression, got, tc.want)
+		}
+	}
+}
+
+func TestIfHasClauseConjunct(t *testing.T) {
+	t.Parallel()
+	cases := []struct {
+		name       string
+		expression string
+		clause     string
+		want       bool
+	}{
+		{name: "plain conjunct", expression: "a && b", clause: "b", want: true},
+		{name: "single ampersand stays in the section", expression: "a & b && c", clause: "c", want: true},
+		{name: "top-level disjunction rejects", expression: "a || b", clause: "a", want: false},
+		{name: "nested disjunction stays in the section", expression: "(a || b) && c", clause: "c", want: true},
+		{name: "wrapped conjunct is unwrapped", expression: "(clause) && b", clause: "clause", want: true},
+		{name: "nested wrapping is unwrapped", expression: "((clause))", clause: "clause", want: true},
+		{name: "quoted operators stay in the section", expression: "'a && b' && clause", clause: "clause", want: true},
+		{
+			name:       "double-quoted operators stay in the section",
+			expression: `"a || b" && clause`,
+			clause:     "clause",
+			want:       true,
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			if got := ifHasClauseConjunct(tc.expression, tc.clause); got != tc.want {
+				t.Fatalf("ifHasClauseConjunct(%q, %q) = %v, want %v", tc.expression, tc.clause, got, tc.want)
+			}
+		})
+	}
+}
+
+func TestCheckTriggersAndNightlyFuzzMissingWorkflowDispatch(t *testing.T) {
+	t.Parallel()
+	f := newCIGuardsFixture(t)
+	f.replace(".github/workflows/fuzz.yml", "  workflow_dispatch:\n", "")
+	c := checker{root: f.root, violations: nil}
+	c.checkTriggersAndNightly()
+	want := []string{"fuzz.yml: missing a workflow_dispatch trigger"}
+	if !slices.Equal(c.violations, want) {
+		t.Fatalf("violations = %q, want %q", c.violations, want)
+	}
+}
+
 func TestPushBranches(t *testing.T) {
 	t.Parallel()
 	flow := "on:\n  push:\n    branches: [main, 'release/*']  # comment\n"
@@ -355,5 +428,63 @@ func TestPushBranches(t *testing.T) {
 	listItems := "on:\n  push:\n    branches:\n      - main\n      - 'release/*'\n    tags:\n      - v1\n"
 	if got := pushBranches(listItems); got != "    branches:\n      - main\n      - 'release/*'" {
 		t.Fatalf("pushBranches list items after branches = %q", got)
+	}
+}
+
+func TestActiveLoginStepIfs(t *testing.T) {
+	t.Parallel()
+	simple := `    steps:
+      - name: login
+        if: ${{ a || b }}
+        run: echo x | docker login ghcr.io -u x --password-stdin
+`
+	if got := activeLoginStepIfs(simple); !slices.Equal(got, []string{"${{ a || b }}"}) {
+		t.Fatalf("activeLoginStepIfs(simple) = %q", got)
+	}
+	inline := `    steps:
+      - run: echo x | docker login ghcr.io -u x --password-stdin
+`
+	if got := activeLoginStepIfs(inline); !slices.Equal(got, []string{""}) {
+		t.Fatalf("activeLoginStepIfs(inline) = %q", got)
+	}
+	blockScalar := `    steps:
+      - name: login
+        if: >-
+          github.event_name != 'pull_request' ||
+          github.event.pull_request.head.repo.full_name == github.repository
+        run: echo x | docker login ghcr.io -u x --password-stdin
+`
+	got := activeLoginStepIfs(blockScalar)
+	if len(got) != 1 ||
+		normalizeIfExpression("if: "+got[0]) !=
+			"github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository" {
+		t.Fatalf("activeLoginStepIfs(blockScalar) = %q", got)
+	}
+	abortedScalar := `    steps:
+      - name: login
+        if: >-
+        run: echo x | docker login ghcr.io -u x --password-stdin
+`
+	if got := activeLoginStepIfs(abortedScalar); !slices.Equal(got, []string{""}) {
+		t.Fatalf("activeLoginStepIfs(abortedScalar) = %q", got)
+	}
+	withFollowingKey := `    steps:
+      - name: login
+        if: ok
+        run: echo x | docker login ghcr.io -u x --password-stdin
+    outputs:
+      foo: bar
+`
+	if got := activeLoginStepIfs(withFollowingKey); !slices.Equal(got, []string{"ok"}) {
+		t.Fatalf("activeLoginStepIfs(withFollowingKey) = %q", got)
+	}
+}
+
+func TestCodeQLMatrixBlockStopsAtNextJobKey(t *testing.T) {
+	t.Parallel()
+	block := "    strategy:\n      matrix:\n        include: x\n    permissions:\n      actions: read\n"
+	want := "      matrix:\n        include: x"
+	if got := codeqlMatrixBlock(block); got != want {
+		t.Fatalf("codeqlMatrixBlock = %q, want %q", got, want)
 	}
 }

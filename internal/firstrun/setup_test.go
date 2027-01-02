@@ -135,3 +135,93 @@ func TestSetupSeedDirectorySnippetsPreservesDirectoryReadError(t *testing.T) {
 	require.Equal(t, path, cause.Path)
 	require.Empty(t, snippets)
 }
+
+func TestCheckSetupSeedWalksTheClaudeStateFileAsItsProjection(t *testing.T) {
+	for name, test := range map[string]struct {
+		agentName  string
+		hostFiles  map[string]string
+		hostOrder  []string
+		snippetRel string
+		snippet    string
+		wantErr    string
+	}{
+		"conflicting state projection": {
+			agentName: claudeCodeName,
+			hostFiles: map[string]string{
+				claudeStateFile: `{"mcpServers":{"docs":{"command":"npx"}},"primaryApiKey":"sk-secret"}`,
+			},
+			snippetRel: "claude/settings-extra.json",
+			snippet:    `{"mcpServers":{}}`,
+			wantErr:    "would overlap",
+		},
+		"state projection leaves out raw state keys": {
+			agentName: claudeCodeName,
+			hostFiles: map[string]string{
+				claudeStateFile: `{"mcpServers":{"docs":{"command":"npx"}},"primaryApiKey":"sk-secret"}`,
+			},
+			snippetRel: "claude/settings-extra.json",
+			snippet:    `{"primaryApiKey":"x"}`,
+			wantErr:    "",
+		},
+		"settings file is read whole": {
+			agentName: claudeCodeName,
+			hostFiles: map[string]string{
+				".claude/settings.json": `{"model":"sonnet","mcpServers":{"docs":{"command":"npx"}}}`,
+			},
+			snippetRel: "claude/settings-extra.json",
+			snippet:    `{"model":"opus"}`,
+			wantErr:    "would overlap",
+		},
+		"another agent does not walk the claude state": {
+			agentName: "codex",
+			hostFiles: map[string]string{
+				claudeStateFile: `{"mcpServers":{"docs":{"command":"npx"}}}`,
+			},
+			snippetRel: "codex/config-extra.toml",
+			snippet:    "mcpServers = 1\n",
+			wantErr:    "",
+		},
+		"the state file continues to the next host file": {
+			agentName: claudeCodeName,
+			hostFiles: map[string]string{
+				claudeStateFile:         `{"mcpServers":{"docs":{"command":"npx"}}}`,
+				".claude/settings.json": `{"theme":"dark"}`,
+			},
+			hostOrder:  []string{claudeStateFile, ".claude/settings.json"},
+			snippetRel: "claude/settings-extra.json",
+			snippet:    `{"theme":"light"}`,
+			wantErr:    "would overlap",
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			configpathstest.WithMockConfigPaths(t)
+			paths := configpaths.Get()
+			hostHome := t.TempDir()
+			for rel, content := range test.hostFiles {
+				writeHostFile(t, hostHome, rel, content)
+			}
+			order := test.hostOrder
+			if order == nil {
+				for rel := range test.hostFiles {
+					order = append(order, rel)
+				}
+			}
+			var hostFiles []string
+			for _, rel := range order {
+				hostFiles = append(hostFiles, filepath.Join(hostHome, rel))
+			}
+			writeHostFile(t, paths.UserSlugConfigDir("widget-abc"), test.snippetRel, test.snippet)
+			facts := Facts{
+				Agent: test.agentName, Slug: "widget-abc", StrictTransfer: true, HostFiles: hostFiles,
+			}
+
+			err := facts.checkSetupSeed(paths, hostHome)
+
+			if test.wantErr == "" {
+				require.NoError(t, err)
+				return
+			}
+			require.ErrorContains(t, err, test.wantErr)
+		})
+	}
+}

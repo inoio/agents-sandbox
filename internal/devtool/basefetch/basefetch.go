@@ -112,11 +112,13 @@ func (processRunner) Run(
 ) (proc.Output, error) {
 	argv := append([]string{"git", "-C", repo}, args...)
 	return procRun(ctx, argv, proc.Options{
-		Dir:         "",
-		Env:         Environment(env),
-		Stdin:       nil,
-		Grace:       0,
-		Interactive: false,
+		Dir:   "",
+		Env:   Environment(env),
+		Stdin: nil,
+		Grace: 0,
+		// Keep git in the caller's process group so terminal credential
+		// prompts inherit the foreground group instead of stopping on SIGTTIN.
+		Interactive: true,
 	})
 }
 

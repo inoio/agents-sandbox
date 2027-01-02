@@ -2,9 +2,12 @@ package main
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
+	"strings"
 
+	"github.com/inoio/agents-sandbox/internal/devtool/basefetch"
 	"github.com/inoio/agents-sandbox/internal/devtool/deadcodecheck"
 	"github.com/inoio/agents-sandbox/internal/devtool/proc"
 )
@@ -42,9 +45,26 @@ trusted or the input is invalid.
 `
 
 var (
-	checkDeadcode                   = deadcodecheck.Run
-	checkDeadcodeRunner proc.Runner = proc.Default()
+	checkDeadcode                           = deadcodecheck.Run
+	checkDeadcodeRunner    proc.Runner      = proc.Default()
+	checkDeadcodeGitRunner basefetch.Runner = basefetch.DefaultRunner()
 )
+
+func resolveCheckDeadcodeRoot(
+	ctx context.Context,
+	runner basefetch.Runner,
+	directory string,
+) (string, error) {
+	output, err := runner.Run(ctx, directory, nil, "rev-parse", "--show-toplevel")
+	if err != nil {
+		return "", err
+	}
+	root := strings.TrimSpace(output.Stdout)
+	if root == "" {
+		return "", errors.New("git rev-parse --show-toplevel returned no path")
+	}
+	return root, nil
+}
 
 func runCheckDeadcode(
 	ctx context.Context,
@@ -75,9 +95,14 @@ func runCheckDeadcode(
 	if value, ok := lookupEnv("TAGS"); ok {
 		tags = &value
 	}
-	repository, err := getwd()
+	invocationDir, err := getwd()
 	if err != nil {
 		fmt.Fprintf(stderr, "check-deadcode: cannot determine working directory: %v\n", err)
+		return 2
+	}
+	repository, err := resolveCheckDeadcodeRoot(ctx, checkDeadcodeGitRunner, invocationDir)
+	if err != nil {
+		fmt.Fprintf(stderr, "check-deadcode: cannot determine repository root: %v\n", err)
 		return 2
 	}
 	options := deadcodecheck.Options{

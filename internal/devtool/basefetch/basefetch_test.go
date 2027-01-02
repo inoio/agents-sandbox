@@ -126,8 +126,8 @@ func TestDefaultRunner(t *testing.T) {
 		if !reflect.DeepEqual(argv, wantArgv) {
 			t.Fatalf("argv = %v, want %v", argv, wantArgv)
 		}
-		if opts.Dir != "" || opts.Stdin != nil || opts.Grace != 0 || opts.Interactive {
-			t.Fatalf("options = %+v, want zero non-env fields", opts)
+		if opts.Dir != "" || opts.Stdin != nil || opts.Grace != 0 || !opts.Interactive {
+			t.Fatalf("options = %+v, want interactive runner with empty dir/stdin/grace", opts)
 		}
 		if diff := cmp.Diff([]string{"GIT_OPTIONAL_LOCKS=0"}, opts.Env); diff != "" {
 			t.Fatalf("Env = %v (-want +got):\n%s", opts.Env, diff)

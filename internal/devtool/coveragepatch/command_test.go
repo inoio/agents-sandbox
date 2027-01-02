@@ -1006,6 +1006,35 @@ diff --git a/short.go b/short.go
 	}
 }
 
+func TestResolveInvocationPathPreservesSymlinkParentSemantics(t *testing.T) {
+	t.Parallel()
+	invocationDir := t.TempDir()
+	profilesDir := filepath.Join(t.TempDir(), "profiles")
+	runDir := filepath.Join(profilesDir, "run")
+	if err := os.MkdirAll(runDir, 0o750); err != nil {
+		t.Fatalf("mkdir run: %v", err)
+	}
+	writeTestFile(t, filepath.Join(profilesDir, "coverage.out"), "mode: set\n// resolved through symlink parent\n")
+	writeTestFile(t, filepath.Join(invocationDir, "coverage.out"), "mode: set\n// invocation directory\n")
+	if err := os.Symlink(runDir, filepath.Join(invocationDir, "link")); err != nil {
+		t.Fatalf("symlink: %v", err)
+	}
+
+	relativeProfile := "link/../coverage.out"
+	if got, want := resolveInvocationPath(invocationDir, relativeProfile),
+		invocationDir+string(filepath.Separator)+relativeProfile; got != want {
+		t.Fatalf("resolveInvocationPath = %q, want uncleaned %q", got, want)
+	}
+	var stderr bytes.Buffer
+	data, ok := loadProfile(invocationDir, Options{Profile: relativeProfile}, &stderr)
+	if !ok {
+		t.Fatalf("loadProfile failed: %s", stderr.String())
+	}
+	if want := "mode: set\n// resolved through symlink parent\n"; string(data) != want {
+		t.Fatalf("profile data = %q, want %q", string(data), want)
+	}
+}
+
 func TestParseModulePath(t *testing.T) {
 	t.Parallel()
 
