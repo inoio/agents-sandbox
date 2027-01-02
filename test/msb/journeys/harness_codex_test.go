@@ -11,6 +11,7 @@ import (
 
 	"github.com/inoio/agents-sandbox/internal/agent"
 	"github.com/inoio/agents-sandbox/internal/sandbox/readback"
+	"github.com/inoio/agents-sandbox/test/msb/driver"
 )
 
 // codex writes through exec_command with a shell command line; the line must
@@ -55,6 +56,28 @@ func TestCodexStubConfigSelectsAResponsesProviderAtTheStub(t *testing.T) {
 		if !strings.Contains(content, want) {
 			t.Errorf("snippet = %q, want %s", content, want)
 		}
+	}
+}
+
+// Codex shows a provisional composer while its startup runs; an Enter there
+// only records a submission intent, so journey prompts wait for the live status
+// line that replaces it. The startup smoke spec keeps its own readiness.
+func TestCodexJourneysWaitForTheLiveStatusLineBeforeTyping(t *testing.T) {
+	t.Parallel()
+	const want = "· /workspace"
+	if got := codexHarness.Drive.ReadyMarker; got != want {
+		t.Errorf("codex Drive.ReadyMarker = %q, want %q", got, want)
+	}
+	loading := "  >_ OpenAI Codex (v0.180.0)\n     /workspace\n\n› Ask Codex to do anything\n\n  ? for shortcuts\n"
+	if strings.Contains(driver.MarkerText(loading), driver.MarkerText(want)) {
+		t.Errorf("codex's startup loading frame matches the status-line marker %q", want)
+	}
+	live := "  stub default · /workspace\n"
+	if !strings.Contains(driver.MarkerText(live), driver.MarkerText(want)) {
+		t.Errorf("codex's live status line does not match the readiness marker %q", want)
+	}
+	if got := driver.Specs[codexAgentName].ReadyMarker; got != "" {
+		t.Errorf("the codex startup smoke spec gained ReadyMarker %q; smoke tests stay on the alternate screen", got)
 	}
 }
 

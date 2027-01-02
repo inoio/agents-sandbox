@@ -515,7 +515,7 @@ func TestResolveProvisioningPathsResolvesInOneExec(t *testing.T) {
 			"/home/dev/.config/opencode/tui.json": []byte(`{}`),
 		},
 		StateDefaults: []StateDefault{
-			{VMPath: claudeState},
+			{VMPath: claudeState, BasePath: mainConfigBasePath(VMHomeDir, claudeState)},
 			{VMPath: claudeState},
 		},
 		Remove:  []string{"/home/dev/.config/opencode/stale.json", opencodeMergedPath},
@@ -536,6 +536,8 @@ func TestResolveProvisioningPathsResolvesInOneExec(t *testing.T) {
 		opencodeMergedPath,
 		"/home/dev/.config/opencode/stale.json",
 		"/home/dev/.config/opencode/tui.json",
+		"/home/dev/.local/state/agents-sandbox/config-base",
+		"/home/dev/.local/state/agents-sandbox/config-base/.claude.json",
 		"/home/dev/.m2",
 		"/home/dev/.m2/repository",
 		"/home/dev/.m2/settings.xml",

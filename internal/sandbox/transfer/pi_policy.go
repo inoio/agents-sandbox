@@ -12,6 +12,7 @@ import (
 
 	"github.com/inoio/agents-sandbox/internal/agent"
 	"github.com/inoio/agents-sandbox/internal/configdecode"
+	"github.com/inoio/agents-sandbox/internal/sandbox/readback"
 	"github.com/inoio/agents-sandbox/internal/sandbox/transfer/versions"
 )
 
@@ -68,11 +69,6 @@ var (
 	// TOOL_SEARCH_TOOL_NAME (dist/extensions/tool-search/tool.js), sorted.
 	piBuiltInToolNames = []string{
 		piToolBash, piToolCodemode, "edit", "find", "grep", "ls", "powershell", "read", piToolSearch, "write",
-	}
-	// piState is what pi records in its settings about its own use, which the
-	// walk removes from the unit before it decides anything.
-	piState = [][]string{
-		{"lastChangelogVersion"}, {"radiusIntroShown"}, {"extensionChangelogVersions"}, {"deviceId"}, {"trackingId"},
 	}
 )
 
@@ -680,9 +676,9 @@ var piProjectTrustEffect = map[string]settingEffect{
 var piUnit = sync.OnceValue(func() agent.ConfigUnit { return configUnitOf(piPolicyName) })
 
 // piPolicy is the reviewed strict-transfer policy for pi's
-// ~/.pi/agent/settings.json: the rows admit the host seed and remove pi's own
-// state from the unit. It implements only the host seed: no write-back policy
-// exists until pi's reviewed save lands.
+// ~/.pi/agent/{settings,models,mcp}.json: the rows admit the host seed and
+// remove pi's own state from the unit. It implements only the host seed: no
+// write-back policy exists until pi's reviewed save lands.
 type piPolicy struct{}
 
 func piTransferPolicy() TransferPolicy { return piPolicy{} }
@@ -695,8 +691,7 @@ func (piPolicy) FileSupported(filePath string) bool {
 	return piUnit().Reads(path.Base(filePath))
 }
 
-// UnitMember admits the same file: models.json and mcp.json join the unit when
-// their reviewed rows land.
+// UnitMember admits the same files: settings.json, models.json and mcp.json.
 func (piPolicy) UnitMember(filePath string) bool {
 	return piUnit().Reads(path.Base(filePath))
 }
@@ -718,13 +713,15 @@ func (piPolicy) Decides(keyPath []string, node *configdecode.TransferValue, ctx 
 
 // DropState removes pi's analytics and state from the unit first and reports
 // the state the walk dropped; the schema link stays off the copy without being
-// reported, since it is no setting pi reads.
+// reported, since it is no setting pi reads. The state keys are the read-back's
+// PiSettingsStateKeys, so the seed's copy and the digest that judges the
+// session hold one idea of pi's bookkeeping.
 func (piPolicy) DropState(document *configdecode.TransferDocument) [][]string {
 	removeMember(document, []string{keySchema})
 	var dropped [][]string
-	for _, path := range piState {
-		if removeMember(document, path) {
-			dropped = append(dropped, path)
+	for _, key := range readback.PiSettingsStateKeys {
+		if removeMember(document, []string{key}) {
+			dropped = append(dropped, []string{key})
 		}
 	}
 	return dropped
@@ -882,9 +879,9 @@ var piRows = []policyRow{
 // value a row decision is called with.
 func (piPolicy) table() rowTable { return piTable }
 
-// piTable is pi's rows: the settings rows and the provider rows of its model
-// file.
+// piTable is pi's rows: the settings rows, the provider rows of its model file
+// and the server rows of its MCP file.
 var piTable = rowTable{
-	rows:     slices.Concat(piRows, piModelRows),
+	rows:     slices.Concat(piRows, piModelRows, piMCPRows),
 	receiver: opencode2Policy{catalogue: nil, providers: nil},
 }

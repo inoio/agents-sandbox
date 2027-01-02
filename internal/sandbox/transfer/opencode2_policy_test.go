@@ -271,6 +271,16 @@ func TestOpencode2PermissionRules(t *testing.T) {
 		t,
 		v2(rule("read", "*.env", "deny"), rule("shell", "git status *", "ask"), rule("*", "*", "allow")).Refusals,
 	)
+	for _, action := range []string{
+		"artifact_publish", "generate_image", "generate_video", "handoff", "machine_forward", "opencode_api",
+		"opencode_list_mcp_events", "opencode_session_create", "opencode_session_interrupt",
+		"opencode_session_move", "opencode_session_prompt", "opencode_session_rename",
+		"opencode_watch_mcp_event",
+	} {
+		require.Empty(t, v2(rule(action, "*", "allow")).Refusals, action)
+		require.Empty(t, opencode2Seed(t, `{"permission":{"`+action+`":"allow"}}`).Refusals, action)
+		require.Empty(t, opencode2Seed(t, `{"permission":{"`+action+`":{"*":"ask"}}}`).Refusals, action)
+	}
 	for _, action := range []string{"mcp.use", "plugin.use", "integration.connect", "made_up", "bash"} {
 		require.Equal(
 			t,
@@ -306,6 +316,33 @@ func TestOpencode2PermissionRules(t *testing.T) {
 	}
 }
 
+// The four permission action names v2.7.0 adds only to its `policies` setting
+// stay outside the reviewed permission vocabulary: a `permissions` rule naming
+// one refuses, whichever effect it carries, and the v1 `permission` map keeps
+// it where the unknown keys live.
+func TestOpencode2PoliciesOnlyPermissionActionsStayOutside(t *testing.T) {
+	t.Parallel()
+	for _, action := range []string{
+		"websearch.use", "experimental.tool.auto", "experimental.permission.save", "experimental.server.pair",
+	} {
+		for _, effect := range []string{"allow", claudePermissionDeny} {
+			rule := `{"action":"` + action + `","resource":"*","effect":"` + effect + `"}`
+			require.Equal(
+				t,
+				[]TransferReason{ReasonUnsupportedPath},
+				reasons(opencode2Seed(t, `{"permissions":[`+rule+`]}`).Refusals),
+				action,
+			)
+		}
+		require.Equal(
+			t,
+			[]TransferReason{ReasonUnsupportedPath},
+			reasons(opencode2Seed(t, `{"permission":{"`+action+`":"deny"}}`).Refusals),
+			action,
+		)
+	}
+}
+
 func TestOpencode2FiniteDomains(t *testing.T) {
 	t.Parallel()
 	model := func(member, raw string) TransferResult {
@@ -331,6 +368,7 @@ func TestOpencode2FiniteDomains(t *testing.T) {
 		"shell":         {`"bash"`: true, `"/bin/zsh"`: true, `"/usr/bin/fish"`: true, `"/opt/whatever --token x"`: false, `"/usr/local/bin/bash"`: false},
 		"snapshot":      {`true`: true, `"yes"`: false},
 		"formatter":     {`false`: true, `{"x":{"command":["y"]}}`: false},
+		"automations":   {`true`: true, `false`: true, `"yes"`: false, `1`: false},
 		"lsp":           {`true`: true, `{}`: false},
 		"compaction":    {`{"auto":true,"prune":false,"reserved":123456}`: true, `{"buffer":"10%"}`: true, `{"buffer":"100%"}`: false, `{"reserved":1000001}`: false, `{"reserved":"0%"}`: false},
 		"websearch":     {`{"provider":"random"}`: true, `{"provider":false}`: true, `{"provider":"openrouter"}`: true, `{"provider":"bogus"}`: false, `{"provider":true}`: false},
@@ -529,6 +567,7 @@ func TestOpencode2G4AndConsentRows(t *testing.T) {
 		"share":                            CompareNone,
 		"default_agent":                    CompareExact,
 		"formatter":                        CompareExact,
+		"automations":                      CompareExact,
 		"lsp":                              CompareNone,
 		"model":                            CompareNone,
 		"provider.p.name":                  CompareNone,
@@ -698,6 +737,11 @@ func TestOpencode2RefusesIdentitySettingsAsCredentialHelpers(t *testing.T) {
 			keyPath:     []string{"providers", "gw", "identity"},
 			userPattern: "providers.gw.**",
 		},
+		"legacy provider": {
+			document:    `{"provider":{"gw":{"name":"GW","identity":"acme"}}}`,
+			keyPath:     []string{"provider", "gw", "identity"},
+			userPattern: "provider.gw.**",
+		},
 		"native MCP server": {
 			document:    `{"mcp":{"servers":{"jira":` + remote + `}}}`,
 			keyPath:     []string{"mcp", "servers", "jira", "identity"},
@@ -770,6 +814,21 @@ func TestOpencode2WriteBackNeverSavesAnIdentitySetting(t *testing.T) {
 	// change refuses the save through the table's own checks.
 	require.NotEmpty(t, refusalReasons(
 		writeBackOf(t, baselineProvider, providerChange, "providers.gw.**")))
+
+	const baselineLegacyProvider = `{"provider":{"gw":{"name":"GW","identity":"acme"}}}`
+	legacyProviderChange := strings.Replace(baselineLegacyProvider, `"acme"`, `"other"`, 1)
+	legacyProvider := writeBackOf(t, baselineLegacyProvider, legacyProviderChange)
+	require.Empty(t, legacyProvider.Refusals)
+	require.Empty(t, legacyProvider.Changes)
+	require.NotEmpty(t, legacyProvider.LeftOut)
+	require.NotContains(t, savedEffect(t, legacyProvider), "other")
+	if identity := settingByPath(legacyProvider.Settings, "provider", "gw", "identity"); identity != nil {
+		require.False(t, identity.Selectable, "a credential helper cannot be chosen")
+	}
+	// A saved pattern covers the legacy change like the reviewed paths', so it
+	// refuses the save.
+	require.Equal(t, []TransferReason{ReasonWriteBackChanged}, refusalReasons(
+		writeBackOf(t, baselineLegacyProvider, legacyProviderChange, "provider.gw.**")))
 }
 
 // The identity placeholder opencode2 v2.7.0 fills into request headers is a
@@ -846,6 +905,20 @@ func TestOpencode2WriteBackLeavesOutShareAndLSPChanges(t *testing.T) {
 	require.ElementsMatch(t, []string{"share", "lsp"}, result.LeftOut)
 }
 
+func TestOpencode2AutomationsIsHeldOnWriteBack(t *testing.T) {
+	t.Parallel()
+
+	for name, test := range map[string]struct{ baseline, candidate string }{
+		"added":   {`{}`, `{"automations":true}`},
+		"changed": {`{"automations":false}`, `{"automations":true}`},
+		"removed": {`{"automations":false}`, `{}`},
+	} {
+		result := writeBackOf(t, test.baseline, test.candidate)
+
+		require.Equal(t, []TransferReason{ReasonWriteBackChanged}, refusalReasons(result), name)
+	}
+}
+
 func TestOpencode2IntegrationConsentOnlyNamesReviewedRootGroups(t *testing.T) {
 	t.Parallel()
 	const remote = `{"type":"remote","url":"https://mcp.context7.com/mcp","oauth":false}`
@@ -915,7 +988,7 @@ func TestOpencode2BaseURLTreatsAnEmptyAPIKeyAsKeyless(t *testing.T) {
 }
 
 func TestOpencode2ProviderIDCollisionsScaleWithTheDocument(t *testing.T) {
-	t.Parallel()
+	// Not parallel: process CPU time would include sibling tests' work.
 	var providers strings.Builder
 	for index := range 20000 {
 		if index > 0 {
@@ -925,11 +998,13 @@ func TestOpencode2ProviderIDCollisionsScaleWithTheDocument(t *testing.T) {
 	}
 	document := `{"provider":{` + providers.String() + `}}`
 
-	start := time.Now()
-	result := opencode2Seed(t, document)
-	require.Empty(t, result.Refusals)
+	const budget = 30 * time.Second
+	timing := measureWithinBudget(t, budget, func() TransferResult {
+		return opencode2Seed(t, document)
+	})
+	require.Empty(t, timing.result.Refusals)
 	// About 2s under the race detector, minutes if a lookup rescans the ids.
-	require.Less(t, time.Since(start), 30*time.Second)
+	require.Less(t, timing.elapsed, budget)
 }
 
 func TestOpencode2StaticSegmentNamesOnlyRowSpelledKeys(t *testing.T) {
@@ -952,6 +1027,7 @@ func TestOpencode2StaticSegmentNamesOnlyRowSpelledKeys(t *testing.T) {
 		"snapshot",
 		"snapshots",
 		"formatter",
+		"automations",
 		"lsp",
 		"mcp",
 		"plugin",
@@ -1259,6 +1335,7 @@ func TestOpencode2CompareNamesOnlyTheFixedGroups(t *testing.T) {
 		"share.x":                        CompareNone,
 		"default_agent":                  CompareExact,
 		"formatter.x":                    CompareExact,
+		"automations.x":                  CompareExact,
 		"lsp.x.y":                        CompareNone,
 		"snapshot":                       CompareNone,
 		"mcp":                            CompareExact,
@@ -1502,14 +1579,15 @@ func opencode2ProviderListDocument(count int) string {
 }
 
 func TestOpencode2ProviderListOfARealisticSizeParsesQuickly(t *testing.T) {
-	t.Parallel()
+	// Not parallel: process CPU time would include sibling tests' work.
 	// Warm the catalogue so its one-time load is outside the measurement.
 	require.Empty(t, opencode2Seed(t, `{"provider":{"warm":{}}}`).Refusals)
-	start := time.Now()
-	result := opencode2Seed(t, opencode2ProviderListDocument(100))
-	measured := time.Since(start)
-	require.Empty(t, result.Refusals)
-	require.Less(t, measured, time.Second, "100 providers took %v", measured)
+	const budget = time.Second
+	timing := measureWithinBudget(t, budget, func() TransferResult {
+		return opencode2Seed(t, opencode2ProviderListDocument(100))
+	})
+	require.Empty(t, timing.result.Refusals)
+	require.Less(t, timing.elapsed, budget, "100 providers took %v", timing.elapsed)
 }
 
 func TestOpencode2PermissionsIsAFlatListOfRules(t *testing.T) {

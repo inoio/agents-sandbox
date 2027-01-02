@@ -54,6 +54,17 @@ type UnsureSecret struct {
 	Variable string
 }
 
+// needsNodeHooks are hooks that need node and whose image does not already
+// carry it. A profile whose package is an npm node bundle, such as pi's, runs
+// its node hooks on its own node, so only the other profiles are asked to add
+// node to the project Dockerfile.
+func (run seedRun) needsNodeHooks(hooks []transfer.Hook) []transfer.Hook {
+	if run.profile.ImageSpec().RequiresNode {
+		return nil
+	}
+	return run.hookScripts.needingNode(hooks)
+}
+
 // offerHooks offers, per member whose hooks no saved pattern authorizes, to
 // import the ones that can run in the sandbox. The offer is made only when the
 // file would then import, so a user never consents to hooks a later refusal
@@ -101,7 +112,7 @@ func (run seedRun) offerMemberHooks(
 		Blocked:            review.Blocked,
 		Needs:              needs,
 		GroupOnlyVariables: groupOnly,
-		NeedsNode:          run.hookScripts.needingNode(review.Runnable),
+		NeedsNode:          run.needsNodeHooks(review.Runnable),
 		TurnedOffOnHost:    false,
 		Unsure:             unsureOfHooks(run.hookScripts, review.Runnable),
 		DeclinedUnsure:     map[transfer.Hook]bool{},
@@ -194,7 +205,7 @@ func (run seedRun) selectHooks(offer HookOffer, opts SeedOptions) (selectedHooks
 		return selectedHooks{chosen: nil, report: report, leftOut: declined, scripts: nil, nodeHooks: nil}, false
 	}
 	leftOut := append(slices.Clone(offer.Blocked), declined...)
-	nodeHooks := run.hookScripts.needingNode(chosen)
+	nodeHooks := run.needsNodeHooks(chosen)
 	if len(nodeHooks) > 0 && opts.ImportNodeHooks != nil && !opts.ImportNodeHooks(nodeHooks) {
 		chosen = withoutHooks(chosen, nodeHooks)
 		for _, hook := range nodeHooks {

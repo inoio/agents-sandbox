@@ -58,7 +58,9 @@ tests never execute is the failure mode this catches.
   annotations. A change to the file changes the gate, so review it like production code and validate it at
   `https://api.codecov.io/validate`. `.github/workflows/ci.yml` uploads the profile via `codecov/codecov-action`; its
   second upload (`report_type: test_results`, `junit.xml`) feeds Codecov Test Analytics, whose PR comment the
-  `comment:` block does not govern.
+  `comment:` block does not govern. `nightly.yml`'s `coverage` job re-uploads `coverage.out` from the default
+  branch, because the `test` job's merge-group upload runs on a temporary `gh-readonly-queue/...` ref that Codecov
+  does not attribute to `main`.
 - **codecov is not a required status check on `main`.** The required checks come from the repository ruleset
   `protect main`, which requires `lint`, `test`, `race`, `deadcode`, `changelog`, and `integration` (see
   `specs/ci/ci-pipeline.md`); classic branch protection has no required contexts, so consult the ruleset, not

@@ -16,7 +16,7 @@ name: backport-audit
 on:
   schedule:
     # Nightly, from the default branch only, on a slot clear of the fuzz
-    # (`17 3 * * *`) and ci (`43 2 * * *`) schedules.
+    # (`17 3 * * *`) and nightly (`43 2 * * *`) schedules.
     - cron: "23 4 * * *"
   workflow_dispatch:
 

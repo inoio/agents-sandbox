@@ -189,6 +189,9 @@ type MCPFacts struct {
 	// Snippets renders the launcher snippets (file name to content) that
 	// declare the remote MCP server name at url in the harness's config.
 	Snippets func(name, url string) map[string]string
+	// LauncherFiles renders launcher agent-config-dir files (file name to
+	// content) that declare the server, such as claude-code's mcp.json.
+	LauncherFiles func(name, url string) map[string]string
 	// PinsCallbackPort marks a harness whose MCP OAuth callback listener
 	// defaults to a fixed host-visible port, so a journey chooses a free host
 	// loopback port instead of colliding with a service on the host.

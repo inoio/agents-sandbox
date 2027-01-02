@@ -18,7 +18,7 @@ Read: #1461 and linked #1356, #1458, #1459, #1227, #1405, #249, #1499;
 [secret offer](../specs/onboarding/learn-mode/secret-offer.md), [onboarding](../specs/onboarding/onboarding.md),
 [per-setting selection](2026-12-26-per-setting-selection.md), and the transfer/analyser code on `main`.
 #1356 header classification landed (#1463, #1469); read-back already classifies pi's `models.json`/`mcp.json` headers.
-The transfer-side tokenizer and thin header rules remain PR 2/3, using the tokenizer but not read-back's credential
+The transfer-side tokenizer and thin header rules use the tokenizer but not read-back's credential
 heuristics.
 
 pi claims below were checked against the published npm packages
@@ -46,7 +46,9 @@ marks what needs a run. Before writing any reviewed enum/range row, read `schema
   (`schemas/models.schema.json`). Provider fields include `baseUrl`, `api`, `apiKey`, `headers`, `authHeader`,
   `compat`, `models`, and the three override maps; chat models have `id`, `name`, `input`, `cost`, `contextWindow`,
   `maxTokens`, `reasoning`, `samplingParams*`, `compat`; image and classifier models exist too
-  (`docs/models-configuration.md`, added in 1.11.0 per `CHANGELOG.md`).
+  (`docs/models-configuration.md`, added in 1.11.0 per `CHANGELOG.md`). A `modelOverrides` entry carries the metadata
+  names and `compat` of a chat model alone — no `baseUrl` and no `api` (read from `schemas/models.schema.json`), so an
+  override moves no endpoint and `baseUrl` under one fixes out.
 - **`mcp.json`** is strict JSON with optional `$schema` and `autoEnableCodemode`, plus `mcpServers` (`docs/mcp.md`,
   `dist/core/mcp-config-schema.js`). Servers are stdio (`command`, `args`, `env`, `cwd`) or HTTP (`url`, `headers`,
   `oauth`, `auth`, `type` http/streamable-http), with `enabled`, `exposure`, `toolExposure`, `description`, `timeout`,
@@ -69,7 +71,13 @@ marks what needs a run. Before writing any reviewed enum/range row, read `schema
   (`lastChangelogVersion` is recorded on a fresh interactive start, `interactive-mode.js getChangelogForDisplay`);
   `pi mcp add/remove` and `/mcp` change `mcp.json` (`docs/mcp.md`); `/login`, `/logout`, `pi auth` write `auth.json`;
   `models-store.json` is the refreshed catalog cache. `/model` and `/thinking` persist defaults only through their
-  save-default action (`docs/models.md`); ordinary selection is session-only.
+  save-default action (`docs/models.md`); ordinary selection is session-only. Verified against the published 1.12.0
+  source (#1799): every `settings.json` write runs through `SettingsManager`, and the keys it records without a user
+  setting are the state keys below — the changelog version on every fresh start of a home without one (and again when
+  the saved version is unreadable), `radiusIntroShown` once at the fullscreen intro, `extensionChangelogVersions` only
+  for npm package extensions, `deviceId` on its first use, and `trackingId` generated on a first analytics opt-in. pi
+  1.12.0 writes no `models.json` (its loader keeps an immutable snapshot) and changes `mcp.json` only through
+  `pi mcp add`/`remove` and `/mcp` (`extensions/mcp/config.js editMcpServers`).
 - **First-time analytics dialog** (`dist/cli/startup-ui.js`, `first-time-setup.js`): runs only for the official package
   with `PI_EXPERIMENTAL=1`, default agent dir, and no `settings.json`. It is not triggered by a normal seeded
   `settings.json`; **unverified** in a VM.
@@ -94,8 +102,9 @@ marks what needs a run. Before writing any reviewed enum/range row, read `schema
   whether `/settings` or Ctrl+S writes the expected keys).
 - Whether `${NAME}`/`$NAME` in `models.json`/`mcp.json` reaches the msb secret placeholder in the header or API key the
   provider/MCP client actually sends, including `Authorization` and `x-api-key`.
-- Whether pi rewrites `models.json` or `mcp.json` by itself beyond `/mcp`/`pi mcp add/remove`; PR 5's unit handling
-  relies on this. Also what reprovisioning does to an in-VM edit.
+- Whether pi's published `settings.json` writer set holds in a live run — the source shows only `SettingsManager`
+  writes it and never `models.json` (`mcp.json` only via `/mcp` and `pi mcp add`/`remove`), but a run still owes
+  confirmation. PR 5's unit handling relies on it. Also what reprovisioning does to an in-VM edit.
 - Project trust in `/workspace` with default `ask` and with an imported `trust` setting.
 - The reviewed domains (enums, ranges, defaults) of grouped settings, built-in tool names, and share/external-
   destination settings. `sessionShareDestination` stays unpreselected until a run confirms its vocabulary cannot
@@ -198,7 +207,12 @@ Files and behaviour:
   findings; otherwise warn once with the exact text
   `Did not save changed %s: the strict transfer for %s does not save changes yet. Set them in your agents-sandbox config instead.`
   (changed member paths joined `", "`, then `f.Agent`) and return no findings. Never enter the heuristic loop. No
-  baseline is recorded because baseline capture gates on `WriteBackPolicyFor`.
+  baseline is recorded because baseline capture gates on `WriteBackPolicyFor`. The harness's own state is no change
+  (#1799): the read-back hashes pi's settings state-free at both points — over the content without the keys in
+  `readback.PiSettingsStateKeys`, which the pi walk's `DropState` shares — so pi's own state-only rewrite of the merged
+  file (the generic, per-slug, project, and sibling sources the home starts with) is no change at all, and only a
+  difference beyond pi's own state warns. A rewrite the settings parser cannot read keeps the plain digest, which
+  warns as the digest change always does.
 - `internal/firstrun/host.go` needs no PR 1 change: `settings.json` is already a provision rule; `models.json`/`mcp.json`
   join strict unit discovery in PR 2/4. A models-only host therefore has no host-seed offer until PR 2.
 
@@ -347,9 +361,8 @@ PR 1 tests and journey:
   a selector naming a provider nobody declares asks about it at every import, with a warning that names no raw value; a
   provider whose entry survives its file's left-outs, even as a bare entry, keeps its selectors: pi then treats an
   unresolvable selector as no startup model, exactly as it does on the host.
-- Fixed out with reasons, so the file still imports without them: provider `headers` (PR 3 reviews literal headers),
-  provider `compat`, provider `oauth` (`radius`), `modelOverrides`/`imageModelOverrides`/`classifierModelOverrides`
-  (per-model `headers` and `compat` with them), chat-model `headers` and `baseUrl`, `samplingParams`/
+- Fixed out with reasons, so the file still imports without them: provider `compat`, provider `oauth` (`radius`),
+  `imageModelOverrides`/`classifierModelOverrides`, per-model `compat`, chat-model `baseUrl`, `samplingParams`/
   `samplingParamsByThinkingLevel`, image and classifier `models` entries, and `cost.tiers`. Image/classifier entries
   refuse the whole `models` part, since an entry cannot be left out of an array by path.
 - Tests: tokenizer grammar for every literal/reference/escape/command form; provider and model reroute cases with and
@@ -358,23 +371,26 @@ PR 1 tests and journey:
   and raw provisioning does not copy it; extend `strict-pi-seed` with imported models, a `${VAR}` reference and secret
   offer, raw-value absence, Ollama-style dummy key, and left-out cases.
 
-### PR 3 — `models.json` headers and plain overrides
+### PR 3 — `models.json` headers and plain overrides (built)
 
-- Provider/model/override `headers`: only explicitly reviewed plain headers pass; every other literal header is a
-  header-scoped credential binding for a known `https` host on port 443 (otherwise refused); no read-back short-value
-  heuristic. `Cookie`, `Set-Cookie`, `Proxy-Authorization`, `Host` are never copied.
-- `modelOverrides`/`imageModelOverrides`/`classifierModelOverrides` admit only reviewed plain metadata; keep `compat`,
-  nested routing objects (`openRouterRouting`, `vercelGatewayRouting`, `chatTemplateKwargs`, `chatTemplateArgs`),
-  `samplingParams*`, image/classifier model definitions, per-model `baseUrl`, and `oauth: "radius"` unreviewed/refused.
-- Tests: header host/port/name cases, each override map, unknown fields, `oauth: "radius"` leave-out. Safety review.
+Header rules are in the [config transfer spec](../specs/onboarding/learn-mode/config-transfer.md#pi-provider-headers).
+`modelOverrides` admits the chat model's metadata (`name`, `reasoning`, `input`, `cost`, `contextWindow`, `maxTokens`,
+`thinkingLevelMap`, `promptCache`, `inputLimits`, plain `headers`).
 
-### PR 4 — `mcp.json` remote HTTP
+Left out: credential headers on a single model or override (a `models` array element has no path a secret can be written
+back to, and two levels would derive one secret name), `imageModelOverrides`/`classifierModelOverrides` (the models they
+change are not reviewed), `compat` with its routing objects, `samplingParams*`, image/classifier model definitions,
+per-model `baseUrl` (of a `models` entry and of a `modelOverrides` entry alike; pi 1.12.0's override schema carries no
+`api` to fix out beside it), and `oauth: "radius"`.
+
+### PR 4 — `mcp.json` remote HTTP (built)
 
 - Add `.pi/agent/mcp.json` to the `ConfigUnit` and strict `HostFiles` discovery (raw provisioning still does not copy
   it). Reviewed server fields: `type` (`http`/`streamable-http`/absent), `url`, `headers`, `enabled`, `exposure`,
   `toolExposure`, `description`, `timeout`, `protocol`; server name grammar `^[A-Za-z0-9_-]+$`. URL rules reuse PR 2
   (HTTPS, no userinfo/query; host gateway/loopback forms as reviewed). HTTP header literals become header-scoped secrets
-  (`MCP_<SERVER>_TOKEN`/`_API_KEY`, `header_fields`), `${NAME}` references use the secret offer; `Cookie`,
+  in the plan's `MCP_<SERVER>_TOKEN`/`_API_KEY` spelling with a pair tag so folding server or header names keep apart
+  (`header_fields`), `${NAME}` references use the secret offer; `Cookie`,
   `Set-Cookie`, `Proxy-Authorization`, `Host` are never copied; unsupported header shapes refuse.
 - A server with `oauth.clientSecret`, `oauth.authServerMetadataUrl`, or `auth.provider` is left out (the secret goes
   to a metadata-selected or provider-credential endpoint). A plain remote server with only `url` imports; the user

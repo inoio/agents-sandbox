@@ -142,7 +142,7 @@ func (run seedRun) chooseCodexHooks(hostHome string, opts SeedOptions) codexHook
 		Blocked:            review.Blocked,
 		Needs:              needs,
 		GroupOnlyVariables: groupOnly,
-		NeedsNode:          run.hookScripts.needingNode(review.Runnable),
+		NeedsNode:          run.needsNodeHooks(review.Runnable),
 		TurnedOffOnHost:    sources.turnedOff,
 		Unsure:             unsureOfHooks(run.hookScripts, review.Runnable),
 		DeclinedUnsure:     map[transfer.Hook]bool{},

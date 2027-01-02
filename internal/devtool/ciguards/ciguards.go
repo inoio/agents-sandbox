@@ -34,15 +34,9 @@ var (
 	blockScalarHeaderPattern   = regexp.MustCompile(
 		`^[[:space:]]*[A-Za-z_-]+:[[:space:]]*\|[-+0-9]*[[:space:]]*$`,
 	)
-	commentOnlyLinePattern            = regexp.MustCompile(`^[[:space:]]*#`)
-	onLinePattern                     = regexp.MustCompile(`^on:[[:space:]]*$`)
-	workflowCallTriggerPattern        = regexp.MustCompile(`^[[:space:]]*["']?workflow_call["']?[[:space:]]*:`)
-	workflowPullRequestTriggerPattern = regexp.MustCompile(`^[[:space:]]*["']?pull_request["']?[[:space:]]*:`)
-	workflowMergeGroupTriggerPattern  = regexp.MustCompile(`^[[:space:]]*["']?merge_group["']?[[:space:]]*:`)
-	workflowAcceptanceTriggerPattern  = regexp.MustCompile(
-		`^[[:space:]]*["']?(schedule|workflow_dispatch)["']?[[:space:]]*:`,
-	)
-	msbSuiteUsePattern = regexp.MustCompile(
+	commentOnlyLinePattern = regexp.MustCompile(`^[[:space:]]*#`)
+	onLinePattern          = regexp.MustCompile(`^on:[[:space:]]*$`)
+	msbSuiteUsePattern     = regexp.MustCompile(
 		`^[[:space:]]*uses:[[:space:]]*\./\.github/workflows/msb-suite\.yml[[:space:]]*$`,
 	)
 	msbPackagesWritePattern   = regexp.MustCompile(`^[[:space:]]*packages:[[:space:]]*write[[:space:]]*$`)
@@ -57,6 +51,10 @@ var (
 	releaseNeedsTokenPattern       = regexp.MustCompile(`^    needs:`)
 	jobNeedsPattern                = regexp.MustCompile(`^    needs:`)
 	jobIfPattern                   = regexp.MustCompile(`^    if:`)
+	jobLevelKeyPattern             = regexp.MustCompile(`^    [A-Za-z0-9_-]+:`)
+	mainPushExclusion              = "github.event_name != 'push' || github.ref != 'refs/heads/main'"
+	continueOnErrorPattern         = regexp.MustCompile(`^[[:space:]]*["']?continue-on-error["']?[[:space:]]*:`)
+	mappingChildKeyPattern         = regexp.MustCompile(`^["']*[A-Za-z0-9_-]+["']*[[:space:]]*:`)
 	changelogIfPattern             = regexp.MustCompile(`^    if:`)
 	fragmentShapeStepPattern       = regexp.MustCompile(`^[[:space:]]*- name: Check fragment shape`)
 	anyStepNamePattern             = regexp.MustCompile(`^[[:space:]]*- name:`)
@@ -68,6 +66,8 @@ var (
 	changelogDisableErrexitPattern = regexp.MustCompile(`set[[:space:]]+\+([A-Za-z]*e|o[[:space:]]+errexit)`)
 	changesDiffFallbackPattern     = regexp.MustCompile(`git diff.*\|\|[[:space:]]*true`)
 	noRenamesDiffPattern           = regexp.MustCompile(`git diff[^|]*--no-renames`)
+	stepLevelGithubShaPattern      = regexp.MustCompile(`^[[:space:]]*GITHUB_SHA:`)
+	changelogHeadDiffPattern       = regexp.MustCompile(`git diff[^|]*"\$PR_HEAD_SHA"`)
 )
 
 // Check runs every CI guard invariant against root and returns one message per
@@ -85,6 +85,7 @@ func Check(ctx context.Context, runner git.Runner, root string) []string {
 	c.checkFastPath(ctx, runner, ci)
 	c.checkWorkflowTimeouts()
 	c.checkReleaseInvariants(ci, ciContent)
+	c.checkTriggersAndNightly()
 	c.checkHostedMSBWorkflows()
 	c.checkIntegrationCacheWriter(ci)
 	c.checkIntegrationReleaseClause(ci)

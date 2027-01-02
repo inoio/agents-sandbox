@@ -16,6 +16,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/creack/pty"
+	"github.com/google/go-cmp/cmp"
 	"golang.org/x/sys/unix"
 	"golang.org/x/term"
 )
@@ -811,6 +812,37 @@ func TestPTYOutputTailCutsOnRuneBoundary(t *testing.T) {
 	}
 	if !utf8.ValidString(text) {
 		t.Errorf("OutputTail = %q, want valid UTF-8", text)
+	}
+}
+
+// TestOutputTailCapsAtLiteralLimits pins both tail caps with literal lengths
+// around the boundary: a text at or below the cap passes through unmarked, and
+// one byte over is cut to exactly the cap behind the ellipsis. The lengths are
+// literals rather than the constants' values, so a mutated cap fails the test.
+func TestOutputTailCapsAtLiteralLimits(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name   string
+		render func(*Session) string
+		limit  int
+	}{
+		{"OutputTail", (*Session).OutputTail, 500},
+		{"QuitOutputTail", (*Session).QuitOutputTail, 8192},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			for _, length := range []int{tc.limit - 1, tc.limit, tc.limit + 1} {
+				ses := &Session{}
+				ses.buffer.WriteString(strings.Repeat("a", length))
+				want := strconv.Quote(strings.Repeat("a", length))
+				if length > tc.limit {
+					want = strconv.Quote("…" + strings.Repeat("a", tc.limit))
+				}
+				if diff := cmp.Diff(tc.render(ses), want); diff != "" {
+					t.Errorf("%s of %d bytes (-got +want):\n%s", tc.name, length, diff)
+				}
+			}
+		})
 	}
 }
 

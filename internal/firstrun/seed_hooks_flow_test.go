@@ -9,6 +9,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/google/go-cmp/cmp"
 	"github.com/stretchr/testify/require"
 
 	"github.com/inoio/agents-sandbox/internal/configpaths"
@@ -490,6 +491,45 @@ func TestStrictSeedImportsNodeHooksUnlessTheyAreTurnedDown(t *testing.T) {
 	}
 }
 
+const npxHooks = `{"model":"claude-sonnet-4-5","hooks":{"Stop":[{"hooks":[` +
+	`{"type":"command","command":"npx prettier --check"},` +
+	`{"type":"command","command":"echo hi"}]}]}}`
+
+// A hook that calls a program of the node family is offered like a hook that
+// runs a node script: the node question decides about the selected ones.
+func TestStrictSeedImportsHooksCallingTheNodeFamilyUnlessNodeIsTurnedDown(t *testing.T) {
+	for name, test := range map[string]struct {
+		ask, accept, imported bool
+	}{
+		"accepted":      {ask: true, accept: true, imported: true},
+		"turned down":   {ask: true, accept: false, imported: false},
+		"nobody to ask": {ask: false, accept: false, imported: true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			var offered []transfer.Hook
+			opts := SeedOptions{SelectHooks: importAllHooks}
+			if test.ask {
+				opts.ImportNodeHooks = func(hooks []transfer.Hook) bool { offered = hooks; return test.accept }
+			}
+
+			slugDir, result, err := claudeCodeStrictSeedIn(t, npxHooks, nil, opts)
+
+			require.NoError(t, err)
+			require.Equal(t, test.ask, len(offered) == 1, "only the hook that needs node: %v", offered)
+			require.Equal(t, test.imported, len(result.NodeHooks) == 1, result.NodeHooks)
+			managed := managedClaudeSettings(t, slugDir)
+			require.Equal(t, test.imported, strings.Contains(managed, "npx prettier"), managed)
+			require.Contains(t, managed, "echo hi")
+			if !test.imported {
+				require.Empty(t, cmp.Diff([]transfer.Hook{{
+					Event: "Stop", Shown: "npx prettier --check", Reason: needsNodeReason,
+					Command: "npx prettier --check",
+				}}, result.LeftOutHooks), "the left-out report names the reason")
+			}
+		})
+	}
+}
+
 func TestStrictSeedAsksForNodeOnlyIfTheImportCanHappen(t *testing.T) {
 	_, _, err := claudeCodeStrictSeedIn(t,
 		`{"enabledPlugins":{"x":true},`+strings.TrimPrefix(nodeHooks, "{"),
@@ -617,6 +657,45 @@ func TestStrictSeedRefusesTheUnitWhenAGroupSecretFileChangesDuringHooks(t *testi
 	require.ErrorContains(t, err, "Did not copy the transfer unit")
 	require.ErrorIs(t, projectguard.Violation(), projectguard.ErrNotApproved)
 	require.NoFileExists(t, filepath.Join(paths.UserSlugConfigDir("widget-abc"), "claude", "settings.json"))
+}
+
+// TestNodeHooksOfAProfileWhoseImageHasNodeImportWithoutANodeAddition pins pi:
+// its image installs node with the agent, so its node hooks import without a
+// node-addition ask and without a node warning.
+func TestNodeHooksOfAProfileWhoseImageHasNodeImportWithoutANodeAddition(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	paths := configpaths.Get()
+	hostHome := t.TempDir()
+	writeHostFile(
+		t,
+		hostHome,
+		".pi/agent/settings.json",
+		`{"theme":"dark","hooks":{"SessionStart":[{"hooks":[{"type":"command","command":"node ~/.claude/hooks/done.js"}]}]}}`,
+	)
+	writeHostFile(t, hostHome, ".claude/hooks/done.js", "process.exit(0)\n")
+	facts, err := BuildFacts("pi", "widget-abc", hostHome, Gates{Learn: true, StrictTransfer: true}, paths)
+	require.NoError(t, err)
+	asked := 0
+	var offers []HookOffer
+	result, err := SeedFromHost(facts, paths, hostHome, SeedOptions{
+		ImportNodeHooks: func([]transfer.Hook) bool { asked++; return false },
+		SelectHooks: func(offer HookOffer) ([]transfer.Hook, bool) {
+			offers = append(offers, offer)
+			return importAllHooks(offer)
+		},
+	})
+	require.NoError(t, err)
+	require.Empty(t, result.LeftOutHooks, "the hooks import: pi's image has node")
+	managed, ok := managedPi(paths.UserSlugConfigDir("widget-abc"), "settings.json")
+	require.True(t, ok, "pi's managed settings.json carries the imported hooks")
+	require.Contains(t, managed, "node ~/.claude/hooks/done.js")
+	script, err := os.ReadFile(filepath.Join(paths.UserSlugConfigDir("widget-abc"), "pi", "hooks", "done.js"))
+	require.NoError(t, err, "the copied script")
+	require.Equal(t, "process.exit(0)\n", string(script))
+	require.Zero(t, asked, "pi's image has node, so the node addition is not asked")
+	require.Empty(t, result.NodeHooks, "no node hook leaves addNode silent")
+	require.Len(t, offers, 1)
+	require.Empty(t, offers[0].NeedsNode, "the hook offer does not mark hooks as needing node")
 }
 
 // The warnings are about the default image, whatever the answer about node.

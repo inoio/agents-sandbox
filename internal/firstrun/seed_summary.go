@@ -133,6 +133,9 @@ func (run seedRun) offerSettings(
 			return
 		}
 		collected.refusal = run.refusalWithoutAsking(review, offer.Hidden)
+		if collected.refusal == "" {
+			collected.leaveOutNotRead(review)
+		}
 		return
 	}
 	if collected.unconsentedCommands {
@@ -214,6 +217,29 @@ func (collected *declarations) record(offer SummaryOffer, review transfer.Import
 			collected.authorize(consentPattern(consent))
 		}
 	}
+}
+
+// leaveOutNotRead leaves out, without asking, the entries the harness does not
+// read, when they are all the review refuses; any other refusal keeps the unit
+// refused.
+func (collected *declarations) leaveOutNotRead(review transfer.ImportReview) {
+	var names []string
+	var entries []NotImported
+	for _, setting := range review.Settings {
+		if setting.Refusal == nil {
+			continue
+		}
+		if !setting.Refusal.NotRead() {
+			return
+		}
+		names = append(names, setting.Name)
+		entries = append(entries, NotImported{
+			Item: setting.Name, Reason: setting.Refusal.Explanation(), File: setting.File,
+		})
+	}
+	collected.leftOut = review.LeftOutPaths
+	collected.leftOutNames = append(collected.leftOutNames, names...)
+	collected.leftOutSettings = append(collected.leftOutSettings, entries...)
 }
 
 // leftOutOf reports whether review removes setting.

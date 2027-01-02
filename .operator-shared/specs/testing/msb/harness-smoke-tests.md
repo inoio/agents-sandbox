@@ -259,10 +259,10 @@ configuration or state. Each run creates one temp root, shared by all subtests, 
 - the root is created under a **short base** — `smokeRootBaseDefault` (`/tmp`) or the `AGENTS_SANDBOX_MSB_ROOT_BASE`
   override — not the host's `TMPDIR`: microsandbox
   derives its sandbox control-socket path from the private home under `XDG_DATA_HOME` (`<root>/data/agents-sandbox/msb`)
-  and rejects a derived path that does not fit a Unix socket's `sun_path` (104 bytes on macOS, the tighter
+  and rejects a derived path that does not fit a Unix socket's `sun_path` (104 bytes on macOS, 108 on Linux; the tighter
   target), so a long `TMPDIR` — macOS's default is ~49 bytes — would fail every harness before its TUI with
   "sandbox runtime socket path is too long"; a created root (fresh or reused) is validated against the budget and
-  rejected when it does not fit, and a fast unit test pins the default and the budget (`msb` appends a fixed 50-byte
+  rejected when it does not fit, and a fast unit test pins the default and the budget (`msb` appends a fixed 52-byte
   suffix and rejects a home above 55 bytes on Linux, microsandbox v0.7.8). The override exists because `/tmp` is a
   RAM-backed tmpfs where systemd mounts it as one, which the 10+ GiB image cache would exhaust or spend the RAM; the
   Makefile points it at the disk-backed `$(MSB_REUSE_ROOT)`;
@@ -402,7 +402,7 @@ exhausts at the largest runner image or spends the RAM — while `/opt` is disk-
 socket budget. The `msb-reuse-root` target creates it as the current user where the parent allows it and otherwise
 prints the `sudo install -d` command. The root may not sit under a
 group- or other-writable ancestor: microsandbox refuses such a storage root as vulnerable to path substitution, so the
-hosted `msb` workflow overrides the default with `$HOME/asb-reuse` (the runner image's `/opt` is group-writable) and
+hosted `msb` workflow overrides the default with `$HOME/asb` (the runner image's `/opt` is group-writable, and `$HOME/asb-reuse/smoke` left no room for the 52-byte suffix under the 104-byte `sun_path` limit) and
 runs under `umask 022`. The default (unset) is a fresh
 root removed after the run; the reused directory is left in place. A reused root is held under an exclusive lock beside it for
 the run's lifetime, so a second run that shares the root waits rather than racing: the run that finishes first

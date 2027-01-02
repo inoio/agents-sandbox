@@ -249,8 +249,29 @@ func StepQuit() Step {
 			return errors.New("the harness has no quit key")
 		}
 		budget := c.scaled(driver.QuitTimeout)
-		return driver.QuitUntilMarker(ses, c.Spec.QuitKey, learnExitPromptMarker, budget)
+		err = driver.QuitUntilMarker(ses, c.Spec.QuitKey, learnExitPromptMarker, budget)
+		if err != nil && !ses.HasExited() {
+			logQuitDiagnostics(c)
+		}
+		return err
 	}}
+}
+
+// quitDiagnosticsCommand is the quit-timeout diagnostic's shell command: the
+// VM's process list, whose args column shows whether the harness process still
+// runs and what it waits on.
+const quitDiagnosticsCommand = "ps -eo pid,ppid,stat,wchan:20,comm,args 2>&1"
+
+// logQuitDiagnostics logs the VM's process list when the learn exit prompt
+// never appears, so a swallowed quit key is distinguishable from a dead TUI.
+// The active launcher session is kept; the command runs in a shell beside it.
+func logQuitDiagnostics(c *Context) {
+	code, ses, err := runInShellAsideForCleanup(c, quitDiagnosticsCommand)
+	output := ""
+	if ses != nil {
+		output = driver.StripANSI(ses.Output())
+	}
+	c.TB.Logf("quit diagnostics (exit %d, %v):\n%s", code, err, output)
 }
 
 // exitChoiceLabel names a learn exit prompt key as the prompt shows it.
