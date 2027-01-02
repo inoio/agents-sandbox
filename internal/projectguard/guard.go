@@ -34,16 +34,23 @@ type Approval struct {
 
 type guard struct {
 	roots []string
-	reads map[string]Approval
+	// exactRoots guard only the named path itself, never a child, so a
+	// symlinked or directory exact input does not cover other files under it.
+	exactRoots []string
+	reads      map[string]Approval
 	// locations record where each guarded root resolved when the guard was
 	// installed, so a relinked root is refused even when its new target is
 	// approved for another scope.
-	locations []rootLocation
+	locations      []rootLocation
+	exactLocations []exactRootLocation
 	// groups record the identity of each approved group directory, including
 	// directories with no input yet, so replacing an empty group with a link
 	// to another approved group is refused before a later read can borrow the
 	// outer approval at inner-group precedence.
-	groups    []GroupDir
+	groups []GroupDir
+	// fatal refuses every read when installation itself found a conflict, such
+	// as two approvals normalizing to the same path.
+	fatal     error
 	violation error
 }
 
@@ -64,10 +71,36 @@ func CaptureGroupDir(dir string) GroupDir {
 	return GroupDir{dir: lexical(dir), location: locationOf(dir)}
 }
 
+// ExactFileRoot is an approved exact-file root paired with its identity
+// captured when the source's projection was computed, so a root whose parent
+// is relinked between projection and installation is refused against the
+// captured identity rather than trusting the relinked location.
+type ExactFileRoot struct {
+	path     string
+	location rootLocation
+	key      string
+}
+
+// CaptureExactFileRoot records path's identity now, for
+// InstallWithGroupDirs. Capture it while computing the source's projection,
+// before approval can be followed by a replacement.
+func CaptureExactFileRoot(path string) ExactFileRoot {
+	return ExactFileRoot{path: identitySpelling(path), location: locationOf(path), key: absolute(path)}
+}
+
 var (
 	mutex sync.Mutex
 	// current starts as an empty approval, under which every read passes.
-	current = &guard{roots: nil, reads: nil, locations: nil, groups: nil, violation: nil}
+	current = &guard{
+		roots:          nil,
+		exactRoots:     nil,
+		reads:          nil,
+		locations:      nil,
+		exactLocations: nil,
+		groups:         nil,
+		fatal:          nil,
+		violation:      nil,
+	}
 )
 
 // Install makes reads the approval for this command: every file under roots
@@ -94,26 +127,62 @@ func InstallWithGroups(
 			groups = append(groups, CaptureGroupDir(dir))
 		}
 	}
-	return InstallWithGroupDirs(roots, exactFileRoots, groups, reads)
+	return InstallWithGroupDirs(roots, exactFileRoots, groups, nil, reads)
 }
 
-// InstallWithGroupDirs is InstallWithGroups with group directory identities
-// captured earlier by CaptureGroupDir. A group replaced between its projection
-// and this installation is refused against the captured identity rather than
-// accepted with the replacement's identity.
+// InstallWithGroupDirs is InstallWithGroups with group directory identities and
+// exact-file root identities captured earlier by CaptureGroupDir and
+// CaptureExactFileRoot. A root replaced between its projection and this
+// installation is refused against the captured identity rather than accepted
+// with the replacement's identity. Installation also refuses every read when
+// two approved reads normalize to the same path with different approvals, so
+// map order cannot decide which bytes are trusted.
 func InstallWithGroupDirs(
-	roots, exactFileRoots []string, groupDirs []GroupDir, reads map[string]Approval,
+	roots, exactFileRoots []string,
+	groupDirs []GroupDir,
+	exactFileLocations []ExactFileRoot,
+	reads map[string]Approval,
 ) func() {
 	normalized := make(map[string]Approval, len(reads))
-	for path, approval := range reads {
-		normalized[absolute(path)] = approval
+	var conflict error
+	for _, path := range slices.Sorted(maps.Keys(reads)) {
+		approval := reads[path]
+		normalizedPath := absolute(path)
+		if previous, seen := normalized[normalizedPath]; seen && previous != approval {
+			conflict = fmt.Errorf("%w: conflicting approvals for %s", ErrNotApproved, path)
+			break
+		}
+		normalized[normalizedPath] = approval
 	}
 	var expanded []string
 	for _, root := range roots {
 		expanded = append(expanded, rootForms(root)...)
 	}
+	capturedExact := make(map[string]ExactFileRoot, len(exactFileLocations))
+	for _, root := range exactFileLocations {
+		if root.path != "" {
+			capturedExact[identitySpelling(root.path)] = root
+		}
+	}
+	var expandedExact []string
+	var exactLocations []exactRootLocation
 	for _, root := range exactFileRoots {
-		expanded = append(expanded, exactFileRootForms(root)...)
+		forms := exactFileRootForms(root)
+		captured, hasCaptured := capturedExact[identitySpelling(root)]
+		for _, form := range forms {
+			expandedExact = append(expandedExact, form)
+			if hasCaptured {
+				exactLocations = append(exactLocations, exactRootLocation{
+					location: captured.location,
+					key:      captured.key,
+				})
+			} else {
+				exactLocations = append(exactLocations, exactRootLocation{
+					location: locationOf(form),
+					key:      absolute(form),
+				})
+			}
+		}
 	}
 	groups := make([]GroupDir, 0, len(groupDirs))
 	for _, group := range groupDirs {
@@ -132,7 +201,11 @@ func InstallWithGroupDirs(
 		// no identity and keeps the guard's existing behaviour.
 		locations[index] = locationOf(root)
 	}
-	current = &guard{roots: expanded, reads: normalized, locations: locations, groups: groups, violation: nil}
+	current = &guard{
+		roots: expanded, exactRoots: expandedExact, reads: normalized,
+		locations: locations, exactLocations: exactLocations, groups: groups,
+		fatal: conflict, violation: conflict,
+	}
 	return func() {
 		mutex.Lock()
 		defer mutex.Unlock()
@@ -172,8 +245,11 @@ func Violation() error {
 func ReadFile(path string, read func(string) ([]byte, error)) ([]byte, error) {
 	mutex.Lock()
 	defer mutex.Unlock()
+	if current.fatal != nil {
+		return nil, current.record(current.fatal)
+	}
 	lexicalPath := lexical(path)
-	if current.groupRelocated(lexicalPath) || current.relocated(lexicalPath) {
+	if current.groupRelocated(lexicalPath) || current.relocated(lexicalPath, path) {
 		return nil, current.record(
 			fmt.Errorf("%w: %s changed location since it was approved", ErrNotApproved, path),
 		)
@@ -246,7 +322,7 @@ func (g *guard) guarded(path string) bool {
 			return true
 		}
 	}
-	return false
+	return slices.Contains(g.exactRoots, path)
 }
 
 // covers reports whether path lies at or below root. Both paths are absolute,
@@ -273,7 +349,7 @@ func (g *guard) escaped(lexicalPath, absolutePath string) bool {
 // file or directory cannot borrow another approved group's approval. Every
 // covering root is checked: an unchanged enclosing root cannot hide a changed
 // inner one when the path was approved for another scope.
-func (g *guard) relocated(lexicalPath string) bool {
+func (g *guard) relocated(lexicalPath, path string) bool {
 	for index, root := range g.roots {
 		if !covers(root, lexicalPath) {
 			continue
@@ -287,7 +363,31 @@ func (g *guard) relocated(lexicalPath string) bool {
 			return true
 		}
 	}
+	if index := g.exactRootIndex(path); index >= 0 {
+		want := g.exactLocations[index]
+		if want.key != absolute(path) {
+			return true
+		}
+		if want.location.known && locationOf(path) != want.location {
+			return true
+		}
+	}
 	return false
+}
+
+// exactRootIndex finds the exact-file root matching path under the
+// component-preserving spelling it was captured under, then the resolved and
+// cleaned spellings used for approval lookup.
+func (g *guard) exactRootIndex(path string) int {
+	for _, spelling := range []string{identitySpelling(path), absolute(path), lexical(path)} {
+		if spelling == "" {
+			continue
+		}
+		if index := slices.Index(g.exactRoots, spelling); index >= 0 {
+			return index
+		}
+	}
+	return -1
 }
 
 // rootLocation is what identifies a guarded root across relinks: the resolved
@@ -299,14 +399,23 @@ type rootLocation struct {
 	dev, ino uint64
 }
 
+// exactRootLocation pairs an exact-file root's captured location with its
+// parent-resolved path key, which stays defined when the file or its parent
+// was missing at capture.
+type exactRootLocation struct {
+	location rootLocation
+	key      string
+}
+
 func locationOf(root string) rootLocation {
 	info, err := os.Stat(root)
 	if err != nil {
 		return rootLocation{}
 	}
-	dir := filepath.Dir(root)
-	if info.IsDir() {
-		dir = root
+	dir := root
+	if !info.IsDir() {
+		parent, _ := splitTrailingComponent(root)
+		dir = parent
 	}
 	identity, ok := identityOf(dir)
 	return rootLocation{known: ok, resolved: identity.resolved, dev: identity.dev, ino: identity.ino}
@@ -328,16 +437,52 @@ func (g *guard) approvalFor(absolutePath string) (Approval, bool) {
 // that directory's physical path. Without a readable working directory it is
 // empty, which matches no approved path and lies under no root.
 func absolute(path string) string {
-	absolutePath, _ := filepath.Abs(path)
-	if absolutePath == "" {
+	absolutePath, ok := absoluteSpelled(path)
+	if !ok {
 		return ""
 	}
-	dir, name := filepath.Split(absolutePath)
-	resolvedDir, err := filepath.EvalSymlinks(filepath.Clean(dir))
-	if err != nil {
-		return absolutePath
+	parent, name := splitTrailingComponent(absolutePath)
+	if parent == "" {
+		return filepath.Clean(absolutePath)
 	}
-	return filepath.Join(resolvedDir, name)
+	resolvedParent, err := filepath.EvalSymlinks(parent)
+	if err != nil {
+		return filepath.Clean(absolutePath)
+	}
+	return filepath.Join(resolvedParent, name)
+}
+
+// absoluteSpelled makes path absolute without cleaning its components, so a
+// parent component after a symlink keeps following that symlink when resolved.
+func absoluteSpelled(path string) (string, bool) {
+	if filepath.IsAbs(path) {
+		return path, true
+	}
+	workingDir, err := os.Getwd()
+	if err != nil {
+		return "", false
+	}
+	if path == "" {
+		return workingDir, true
+	}
+	return strings.TrimSuffix(workingDir, string(filepath.Separator)) + string(filepath.Separator) + path, true
+}
+
+// splitTrailingComponent splits path into its parent and final component
+// without lexically collapsing a parent component that follows a symlink.
+func splitTrailingComponent(path string) (string, string) {
+	trimmed := strings.TrimRight(path, string(filepath.Separator))
+	if trimmed == "" {
+		return "", ""
+	}
+	parent, name, found := strings.CutLast(trimmed, string(filepath.Separator))
+	if !found {
+		return ".", trimmed
+	}
+	if parent == "" {
+		parent = string(filepath.Separator)
+	}
+	return parent, name
 }
 
 // lexical returns path made absolute and cleaned without resolving symlinks,
@@ -348,6 +493,17 @@ func lexical(path string) string {
 		return ""
 	}
 	return filepath.Clean(absolutePath)
+}
+
+// identitySpelling returns path made absolute without cleaning its components,
+// so spellings the kernel resolves differently (a parent component after a
+// symlink) keep distinct identity keys.
+func identitySpelling(path string) string {
+	spelled, ok := absoluteSpelled(path)
+	if !ok {
+		return ""
+	}
+	return spelled
 }
 
 // rootForms returns a guarded root as spelled and, when the root is a
@@ -389,12 +545,12 @@ func rootForms(root string) []string {
 // group input symlinked to a directory does not guard that directory and
 // unrelated files under it stay readable.
 func exactFileRootForms(root string) []string {
-	spelled := lexical(root)
+	spelled := identitySpelling(root)
 	if spelled == "" {
 		return nil
 	}
 	forms := []string{spelled}
-	if parentResolved := absolute(spelled); parentResolved != spelled {
+	if parentResolved := absolute(root); parentResolved != spelled {
 		forms = append(forms, parentResolved)
 	}
 	return forms
@@ -418,9 +574,12 @@ func ApprovalOf(data []byte) Approval {
 func Missing(paths ...string) error {
 	mutex.Lock()
 	defer mutex.Unlock()
+	if current.fatal != nil {
+		return current.record(current.fatal)
+	}
 	for _, path := range paths {
 		lexicalPath := lexical(path)
-		if current.groupRelocated(lexicalPath) || current.relocated(lexicalPath) {
+		if current.groupRelocated(lexicalPath) || current.relocated(lexicalPath, path) {
 			return current.record(fmt.Errorf("%w: %s changed location since it was approved", ErrNotApproved, path))
 		}
 		absolutePath := absolute(path)
@@ -452,6 +611,9 @@ func CheckListing(root string, listed []string, relevant func(rel string) bool) 
 	absoluteRoot := absolute(root)
 	mutex.Lock()
 	defer mutex.Unlock()
+	if current.fatal != nil {
+		return current.record(current.fatal)
+	}
 	for _, path := range slices.Sorted(maps.Keys(current.reads)) {
 		rel, _ := filepath.Rel(absoluteRoot, path)
 		if current.reads[path].Absent || found[path] || !inside(rel) || !relevant(rel) {

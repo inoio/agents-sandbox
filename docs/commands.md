@@ -575,10 +575,10 @@ Each host file is listed as `merged` (its VM path is the main config path, recon
 
 Materialize the agent's provisioned config into a host directory instead of a VM. It writes exactly the files the
 launcher would provision into a sandbox — the merged snippet config, the verbatim config-dir mirror, the host drop-in
-copy, and the `home:` files — under the target directory, mapping each VM path to the same relative path. Used to seed
-a machine that runs the agent directly, or another host-side tool that needs the provisioned config without a VM.
-If the target reaches your own home, the command still writes into it but does not delete your agent config files
-there.
+copy, and the `home:` files and hook scripts — under the target directory, mapping each VM path to the same relative
+path. It does not run the hook scripts there. Used to seed a machine that runs the agent directly, or another
+host-side tool that needs the provisioned config without a VM. If the target reaches your own home, the command
+still writes into it but does not delete your agent config files there.
 
 ```console
 agents-sandbox config provision --target /home/dev
@@ -594,8 +594,9 @@ agents-sandbox config provision opencode2 --target ./staging
 
 The agent is resolved like `config agent` — the `--agent` flag, then the positional `[name]`, then the configured agent,
 then `opencode2`. Whether host config is drop-in provisioned follows the same `provision-host-config` setting as a run,
-and the project config trust gate applies: an unapproved project config is ignored, and approved group agent config is
-read in precedence order while an unapproved group is warned about and ignored.
+and the project config trust gate applies: an unapproved project config is ignored, and approved group config
+(agent config, `home:` files, and hooks) is read in precedence order while an unapproved group is warned about and
+ignored.
 
 #### config paths
 
@@ -637,6 +638,10 @@ List the resolved home-file mappings from the config `home:` key (VM target path
 ```console
 agents-sandbox config home
 ```
+
+The mappings merge in precedence order — generic user < project groups (outer to inner) < per-slug user < project —
+with later scopes winning per VM target; the merged list is sorted by VM target. Unapproved project groups are warned
+about and omitted.
 
 #### config learn
 

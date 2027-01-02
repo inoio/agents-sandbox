@@ -164,11 +164,15 @@ func approveGroupConfigs(t *testing.T) {
 		if scope.Kind != configpaths.ScopeGroup {
 			continue
 		}
-		projection, err := projecttrust.ComputeGroup(scope.Dir)
+		projection, err := projecttrust.ComputeGroup(scope.Dir, configpaths.Get().WorkspaceRoot())
 		if err != nil {
 			t.Fatalf("compute group config %s: %v", scope.Dir, err)
 		}
-		if err := projecttrust.RecordGroupApproval(scope.Dir, projection); err != nil {
+		if err := projecttrust.RecordGroupApprovals(
+			scope.Dir,
+			configpaths.Get().WorkspaceRoot(),
+			projection,
+		); err != nil {
 			t.Fatalf("record group approval %s: %v", scope.Dir, err)
 		}
 	}

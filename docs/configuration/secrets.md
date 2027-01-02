@@ -84,15 +84,15 @@ not read, so it cannot stop a run.
 > are declared. `agents-sandbox config harden` drops the field from a per-slug user secret in place and moves a secret in
 > the project scope to the per-slug user scope without it, keeping a custom `placeholder` either way; a secret in the
 > generic user scope (the top-level `env.secret.yaml`) and a secret that declares no hosts are reported rather than
-> rewritten. Group secrets are not audited by `config harden` yet: inspect and edit a group's secret files by hand until
-> group auditing is implemented. Harden also leaves a secret with an empty `value` untouched and reports it, so remove
-> the field from that secret by hand.
+> rewritten. Group secrets are not audited by `config harden`: inspect and edit a group's secret files by hand. Harden
+> also leaves a secret with an empty `value` untouched and reports it, so remove the field from that secret by hand.
 
 ## Shared project groups
 
 A directory strictly inside your home that contains a `.agents-sandbox/` directory is a **project group**. Projects
-under that directory inherit the group's `env`, `env.secret`, and `env.secret.yaml` (and its launcher config file and
-agent config directories; see [launcher.md]({% link configuration/launcher.md %}#shared-project-groups)):
+under that directory inherit the group's `env`, `env.secret`, and `env.secret.yaml` (and its launcher config file,
+including its `home:` entries and startup hooks, and its agent config directories; see
+[launcher.md]({% link configuration/launcher.md %}#shared-project-groups)):
 
 ```text
 ~/projects/
@@ -118,17 +118,27 @@ Group rules:
   project or per-slug `env.secret` entry (see [Precedence](#precedence)).
 - Group scopes are approved by content per group directory, separately from project-config approval. The first
   applying command under a group lists its shared inputs and asks you to approve them; a change to a value in an approved
-  group's launcher config file, its `env` values, or its secret names, hosts, header fields, or dangerous flag asks
-  again, while a secret `value` change does not, as with project secrets (see [launcher.md]({% link configuration/launcher.md %})).
-  Edits that leave these recorded entries unchanged do not ask again, and the approved inputs are read only as
-  approved. A group with no projected entries is approved automatically on first run, so its first run does not
-  prompt, and removing a group's last approved entry also does not prompt because the empty projection is approved
-  again. Without a terminal an applying command refuses, `--dry-run` reports the change and leaves the group out, and
-  other commands warn and ignore it. An unapproved project config layer is left out while an approved group scope
-  stays.
-- Project groups are currently read for the launcher config file, `env`, `env.secret`, `env.secret.yaml`, and the
-  agent config directories (`<group>/.agents-sandbox/<agent>/`, approved per group like the launcher config);
-  group `home:` content is not read yet.
+  group's launcher config file, its `home:` manifest entries, a guest-writable `home:` source it copies (a source
+  whose spelled path, resolved path, or any intermediate path it resolves through is inside the group directory
+  (`<group>/`, including its `.agents-sandbox/` and every sibling project under it) or the workspace directory,
+  including a hook script's content), its `env`
+  values, or its secret names, hosts, header fields, or dangerous flag asks again, while a secret `value` change
+  does not, as with project secrets (see [launcher.md]({% link configuration/launcher.md %})) — unless that secret
+  file is itself copied by a group `home:` entry: such a source, or a project under the group's own secret file, is
+  approved by its file digest, so changing a value
+  changes the approved digest and asks again (and a non-interactive applying command then refuses). Shared group
+  inputs are approved per canonical group directory; a home source that is guest-writable only through the current
+  workspace directory is approved per group directory and workspace, so approving one project does not clear another
+  project's approval. Edits that leave these recorded entries unchanged do not ask again, and the approved inputs
+  are read only as approved. A group with no projected entries is approved
+  automatically on first run, so its first run does not prompt, and removing a group's last approved entry also does
+  not prompt because the empty projection is approved again. Without a terminal an applying command refuses,
+  `--dry-run` reports the change and leaves the group out, and other commands warn and ignore it. An unapproved
+  project config layer is left out while an approved group scope stays.
+- Project groups are read for the launcher config file (including its `home:` entries and hooks), `env`,
+  `env.secret`, `env.secret.yaml`, the agent config directories (`<group>/.agents-sandbox/<agent>/`), and the `home:`
+  sources those entries copy from a guest-writable location, all approved per group like the launcher config. The
+  launcher never writes a group config or home-source file automatically.
 
 ## Precedence
 

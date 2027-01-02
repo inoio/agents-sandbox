@@ -285,6 +285,63 @@ func resolveLayerSources(layers []Layer) []Layer {
 	return layers
 }
 
+// mergedEntry is one winning home manifest entry after merging, carrying the
+// raw target spelling and declaring config file for provenance.
+type mergedEntry struct {
+	entry      Entry
+	target     string
+	configFile string
+}
+
+// mergeLayers resolves every target to its canonical VM path before merging, so
+// two spellings of one VM target (for example a group "b" and a project "./b")
+// are one mapping and the later layer wins. Within one layer, sorted raw target
+// order keeps the same later-spelling winner as before.
+func mergeLayers(layers []Layer, homeBase string, reserved []string) (map[string]mergedEntry, error) {
+	merged := make(map[string]mergedEntry)
+	for _, layer := range layers {
+		for _, target := range slices.Sorted(maps.Keys(layer.Manifest)) {
+			vmPath, err := ResolveVMTarget(homeBase, target, reserved)
+			if err != nil {
+				return nil, err
+			}
+			merged[vmPath] = mergedEntry{
+				entry:      layer.Manifest[target],
+				target:     target,
+				configFile: layer.ConfigFile,
+			}
+		}
+	}
+	return merged, nil
+}
+
+// mergeHookLayers resolves targets to canonical VM paths for BuildHooks. A
+// non-hook entry with an invalid target is skipped here, as before; the
+// home-files loader reports it.
+func mergeHookLayers(
+	layers []Layer, homeBase string, reserved []string,
+) (map[string]mergedEntry, error) {
+	merged := make(map[string]mergedEntry)
+	for _, layer := range layers {
+		for _, target := range slices.Sorted(maps.Keys(layer.Manifest)) {
+			entry := layer.Manifest[target]
+			vmPath, err := ResolveVMTarget(homeBase, target, reserved)
+			if err != nil {
+				if entry.Hook == "" {
+					continue
+				}
+				return nil, err
+			}
+			merged[vmPath] = mergedEntry{
+				entry:      entry,
+				target:     target,
+				configFile: layer.ConfigFile,
+			}
+		}
+	}
+	return merged, nil
+}
+
 // ResolveManifestSource resolves a manifest source value to a host path.
 //
 //	empty            -> host $HOME/<target>
@@ -357,14 +414,14 @@ type HomeFile struct {
 }
 
 // BuildHomeFilesWithModes loads the home manifests from dirs in order, merges
-// them (later dirs win per target), resolves each entry, and reads the host
-// source files. It returns the desired home files keyed by absolute VM path, the
-// resolved source paths that could not be read (missing files), and whether any
-// manifest existed. A missing host source file is skipped, not fatal; its
-// resolved path is reported so callers can warn. The reserved list holds
-// home-relative VM paths the manifest must not target (e.g., the agent's merged
-// config path); when empty, no target is reserved. Each returned file carries its
-// source's ordinary Unix permission bits.
+// them (later dirs win per resolved VM target), resolves each entry, and reads
+// the host source files. It returns the desired home files keyed by absolute VM
+// path, the resolved source paths that could not be read (missing files), and
+// whether any manifest existed. A missing host source file is skipped, not
+// fatal; its resolved path is reported so callers can warn. The reserved list
+// holds home-relative VM paths the manifest must not target (e.g., the agent's
+// merged config path); when empty, no target is reserved. Each returned file
+// carries its source's ordinary Unix permission bits.
 func BuildHomeFilesWithModes(
 	dirs []string,
 	homeBase string,
@@ -375,13 +432,9 @@ func BuildHomeFilesWithModes(
 		return nil, nil, false, err
 	}
 	resolved := resolveLayerSources(layers)
-	merged := Manifest{}
-	declaredIn := make(map[string]string)
-	for _, l := range resolved {
-		maps.Copy(merged, l.Manifest)
-		for target := range l.Manifest {
-			declaredIn[target] = l.ConfigFile
-		}
+	merged, err := mergeLayers(resolved, homeBase, reserved)
+	if err != nil {
+		return nil, nil, false, err
 	}
 	// An empty merged manifest short-circuits to an empty (non-nil) map, which is
 	// exactly what the general path below returns for zero entries; the boundary
@@ -392,32 +445,28 @@ func BuildHomeFilesWithModes(
 	}
 	files := make(map[string]HomeFile)
 	var missing []string
-	for _, target := range slices.Sorted(maps.Keys(merged)) {
-		e := merged[target]
-		vmPath, vErr := ResolveVMTarget(homeBase, target, reserved)
-		if vErr != nil {
-			return nil, nil, false, vErr
-		}
-		info, infoErr := os.Stat(e.Source)
+	for _, vmPath := range slices.Sorted(maps.Keys(merged)) {
+		e := merged[vmPath]
+		info, infoErr := os.Stat(e.entry.Source)
 		if infoErr != nil {
 			// An approved source that is gone must stop the run, not go missing.
-			if goneErr := projectguard.Missing(e.Source); goneErr != nil {
+			if goneErr := projectguard.Missing(e.entry.Source); goneErr != nil {
 				return nil, nil, false, goneErr
 			}
-			missing = append(missing, e.Source)
+			missing = append(missing, e.entry.Source)
 			continue
 		}
-		data, rErr := projectguard.ReadFile(e.Source, os.ReadFile)
+		data, rErr := projectguard.ReadFile(e.entry.Source, os.ReadFile)
 		if rErr != nil {
-			missing = append(missing, e.Source)
+			missing = append(missing, e.entry.Source)
 			continue
 		}
 		files[vmPath] = HomeFile{
 			Data:       data,
 			Mode:       info.Mode().Perm(),
-			KeepLogin:  e.KeepLogin,
-			Key:        target,
-			ConfigFile: declaredIn[target],
+			KeepLogin:  e.entry.KeepLogin,
+			Key:        e.target,
+			ConfigFile: e.configFile,
 		}
 	}
 	// Reaching here means merged has at least one entry, which requires a layer
@@ -431,17 +480,13 @@ func BuildHomeFilesWithModes(
 // files exist.
 func DescribeLayers(layers []Layer, homeBase string, reserved []string) ([][2]string, error) {
 	resolved := resolveLayerSources(layers)
-	merged := Manifest{}
-	for _, l := range resolved {
-		maps.Copy(merged, l.Manifest)
+	merged, err := mergeLayers(resolved, homeBase, reserved)
+	if err != nil {
+		return nil, err
 	}
-	var pairs [][2]string
-	for target, e := range merged {
-		vmPath, err := ResolveVMTarget(homeBase, target, reserved)
-		if err != nil {
-			return nil, err
-		}
-		pairs = append(pairs, [2]string{vmPath, e.Source})
+	pairs := make([][2]string, 0, len(merged))
+	for vmPath, e := range merged {
+		pairs = append(pairs, [2]string{vmPath, e.entry.Source})
 	}
 	sort.Slice(pairs, func(i, j int) bool { return describePairLess(pairs[i], pairs[j]) })
 	return pairs, nil
@@ -465,61 +510,53 @@ type HookSpec struct {
 	Order      int       // ascending order within the phase
 }
 
-// hasShebang reports whether the file at path begins with a `#!` marker, so the
-// VM kernel resolves the script's interpreter. A missing file or a bare marker
-// yields false.
-func hasShebang(path string) bool {
-	f, err := os.Open(path)
-	// gomutants:disable-next-line BRANCH_IF reason="a nil *os.File reads as ErrInvalid, so the missing-file fall-through reaches the read guard below and returns false exactly like this branch"
-	if err != nil {
-		return false
-	}
-	defer f.Close()
-	var line []byte
-	buf := make([]byte, 1)
-	for range 2 {
-		// gomutants:disable-next-line BRANCH_IF reason="a skipped read appends the zero byte, so both the early return and the fall-through yield an all-zero line that is not #!"
-		if _, err := f.Read(buf); err != nil {
-			return false
-		}
-		line = append(line, buf[0])
-	}
-	return string(line) == "#!"
+// hasShebang reports whether data begins with a `#!` marker, so the VM kernel
+// resolves the script's interpreter.
+func hasShebang(data []byte) bool {
+	return len(data) >= 2 && data[0] == '#' && data[1] == '!'
 }
 
 // BuildHooks returns the merged manifest's hook entries whose host source
 // exists, sorted by phase, order, and VM target. Manifests are read from dirs
 // in order, with later dirs winning per target. A hook whose host source is
-// missing is skipped (its script will not have been provisioned). The reserved
-// list holds home-relative VM paths the manifest must not target (e.g., the
-// agent's merged config path); when empty, no target is reserved.
+// missing is skipped (its script will not have been provisioned), while an
+// approved source that is gone is refused through projectguard. Each source is
+// read once through projectguard, and a refused or unreadable source is
+// skipped with the violation recorded. The reserved list holds home-relative VM
+// paths the manifest must not target (e.g., the agent's merged config path);
+// when empty, no target is reserved.
 func BuildHooks(dirs []string, homeBase string, reserved []string) ([]HookSpec, error) {
 	layers, _, err := LoadLayers(dirs)
 	if err != nil {
 		return nil, err
 	}
 	resolved := resolveLayerSources(layers)
-	merged := Manifest{}
-	for _, l := range resolved {
-		maps.Copy(merged, l.Manifest)
+	merged, err := mergeHookLayers(resolved, homeBase, reserved)
+	if err != nil {
+		return nil, err
 	}
 	var hooks []HookSpec
-	for _, target := range slices.Sorted(maps.Keys(merged)) {
-		e := merged[target]
+	for _, vmPath := range slices.Sorted(maps.Keys(merged)) {
+		e := merged[vmPath].entry
 		if e.Hook == "" {
 			continue
 		}
 		if _, err := os.Stat(e.Source); err != nil {
+			// An approved source that is gone must stop the run, not go missing.
+			if goneErr := projectguard.Missing(e.Source); goneErr != nil {
+				return nil, goneErr
+			}
 			continue
 		}
-		vmPath, vErr := ResolveVMTarget(homeBase, target, reserved)
-		if vErr != nil {
-			return nil, vErr
+		data, readErr := projectguard.ReadFile(e.Source, os.ReadFile)
+		if readErr != nil {
+			// Provisioning skips this source; a refusal is recorded by the guard.
+			continue
 		}
 		hooks = append(hooks, HookSpec{
 			Target:     vmPath,
 			Source:     e.Source,
-			HasShebang: hasShebang(e.Source),
+			HasShebang: hasShebang(data),
 			Root:       e.Root,
 			Phase:      e.Hook,
 			Detached:   e.Detached,

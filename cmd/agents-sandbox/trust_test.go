@@ -1,7 +1,9 @@
 package main
 
 import (
+	"bytes"
 	"errors"
+	"maps"
 	"os"
 	"path/filepath"
 	"slices"
@@ -20,6 +22,7 @@ import (
 	"github.com/inoio/agents-sandbox/internal/projecttrust"
 	"github.com/inoio/agents-sandbox/internal/termio"
 	"github.com/inoio/agents-sandbox/internal/termio/termiotest"
+	"github.com/inoio/agents-sandbox/internal/testutil"
 	"github.com/inoio/agents-sandbox/internal/upgrade"
 	launcherconfig "github.com/inoio/agents-sandbox/internal/viperconfig"
 )
@@ -426,7 +429,7 @@ func groupDirsInEffect() []string {
 
 func groupApprovalRecorded(t *testing.T, groupDir string) bool {
 	t.Helper()
-	_, found, err := projecttrust.LoadGroupApproval(groupDir)
+	_, found, err := projecttrust.LoadGroupApprovals(groupDir, configpaths.Get().WorkspaceRoot())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -489,7 +492,7 @@ func TestGateApprovesGroupLauncherConfigAndReapprovesOnChange(t *testing.T) {
 			recorded, groupDirsInEffect())
 	}
 	firstProjection := mustGroupProjection(t, groupConfig)
-	firstApproval, found, err := projecttrust.LoadGroupApproval(groupConfig)
+	firstApproval, found, err := projecttrust.LoadGroupApprovals(groupConfig, configpaths.Get().WorkspaceRoot())
 	if err != nil || !found {
 		t.Fatalf("load group approval: found %v, err %v", found, err)
 	}
@@ -506,7 +509,7 @@ func TestGateApprovesGroupLauncherConfigAndReapprovesOnChange(t *testing.T) {
 	if err := f.gate(t, cmdRun); !errors.Is(err, projecttrust.ErrGroupApprovalRequired) {
 		t.Fatalf("gate after change without terminal = %v, want ErrGroupApprovalRequired", err)
 	}
-	if approval, _, err := projecttrust.LoadGroupApproval(groupConfig); err != nil {
+	if approval, _, err := projecttrust.LoadGroupApprovals(groupConfig, configpaths.Get().WorkspaceRoot()); err != nil {
 		t.Fatal(err)
 	} else if diff := cmp.Diff(firstApproval, approval); diff != "" {
 		t.Errorf("a refused change altered the recorded approval (-want +got):\n%s", diff)
@@ -524,7 +527,7 @@ func TestGateApprovesGroupLauncherConfigAndReapprovesOnChange(t *testing.T) {
 	if !prompted {
 		t.Error("re-approval did not prompt")
 	}
-	newApproval, found, err := projecttrust.LoadGroupApproval(groupConfig)
+	newApproval, found, err := projecttrust.LoadGroupApprovals(groupConfig, configpaths.Get().WorkspaceRoot())
 	if err != nil || !found {
 		t.Fatalf("load new group approval: found %v, err %v", found, err)
 	}
@@ -563,7 +566,7 @@ func TestGateApprovesGroupAgentConfigAndReapprovesOnChange(t *testing.T) {
 			recorded, groupDirsInEffect())
 	}
 	firstProjection := mustGroupProjection(t, groupConfig)
-	firstApproval, found, err := projecttrust.LoadGroupApproval(groupConfig)
+	firstApproval, found, err := projecttrust.LoadGroupApprovals(groupConfig, configpaths.Get().WorkspaceRoot())
 	if err != nil || !found {
 		t.Fatalf("load group approval: found %v, err %v", found, err)
 	}
@@ -580,7 +583,7 @@ func TestGateApprovesGroupAgentConfigAndReapprovesOnChange(t *testing.T) {
 	if err := f.gate(t, cmdRun); !errors.Is(err, projecttrust.ErrGroupApprovalRequired) {
 		t.Fatalf("gate after agent config change without terminal = %v, want ErrGroupApprovalRequired", err)
 	}
-	if approval, _, err := projecttrust.LoadGroupApproval(groupConfig); err != nil {
+	if approval, _, err := projecttrust.LoadGroupApprovals(groupConfig, configpaths.Get().WorkspaceRoot()); err != nil {
 		t.Fatal(err)
 	} else if diff := cmp.Diff(firstApproval, approval); diff != "" {
 		t.Errorf("a refused change altered the recorded approval (-want +got):\n%s", diff)
@@ -598,7 +601,7 @@ func TestGateApprovesGroupAgentConfigAndReapprovesOnChange(t *testing.T) {
 	if !prompted {
 		t.Error("re-approval did not prompt")
 	}
-	newApproval, found, err := projecttrust.LoadGroupApproval(groupConfig)
+	newApproval, found, err := projecttrust.LoadGroupApprovals(groupConfig, configpaths.Get().WorkspaceRoot())
 	if err != nil || !found {
 		t.Fatalf("load new group approval: found %v, err %v", found, err)
 	}
@@ -636,6 +639,254 @@ func TestGateDryRunReportsUnapprovedGroupAndLeavesItOut(t *testing.T) {
 	warning := strings.Join(f.ui.WarnCalls, "\n")
 	if !strings.Contains(warning, groupConfig) || !strings.Contains(warning, "preview leaves it out") {
 		t.Errorf("group preview warning %q does not report the group change", warning)
+	}
+}
+
+func groupGateFileBytes(t *testing.T, path string) []byte {
+	t.Helper()
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatalf("read %s: %v", path, err)
+	}
+	return data
+}
+
+func requireGroupFileUnchanged(t *testing.T, path, label string, want []byte) {
+	t.Helper()
+	if got := groupGateFileBytes(t, path); !bytes.Equal(want, got) {
+		t.Errorf("%s bytes changed: before %q after %q", label, want, got)
+	}
+}
+
+// TestGateApprovesGroupHomeManifestAndReapprovesOnChange pins that a group's
+// home: manifest and its guest-writable group-local and workspace-root sources
+// take part in group approval: an interactive applying gate records them, a
+// source or manifest change requires re-approval, a non-interactive gate refuses
+// without altering the approval, and group files stay unchanged.
+func TestGateApprovesGroupHomeManifestAndReapprovesOnChange(t *testing.T) {
+	f, groupConfig := newGroupGateFixture(t)
+	t.Cleanup(projectguard.Install(nil, nil))
+	workspaceRoot := configpaths.Get().WorkspaceRoot()
+	groupConfigPath := filepath.Join(groupConfig, "config.yaml")
+	groupSource := filepath.Join(groupConfig, "group-home.txt")
+	workspaceSource := filepath.Join(workspaceRoot, "workspace-home.txt")
+	testutil.WriteFile(t, groupConfig, "group-home.txt", "group-home-v1\n")
+	testutil.WriteFile(t, workspaceRoot, "workspace-home.txt", "workspace-home-v1\n")
+	writeManifest := func(extra map[string]any) {
+		t.Helper()
+		home := map[string]any{
+			".group-home.txt":     "group-home.txt",
+			".workspace-home.txt": workspaceSource,
+		}
+		maps.Copy(home, extra)
+		testutil.WriteYAML(t, groupConfig, "config.yaml", map[string]any{"home": home})
+	}
+	writeManifest(nil)
+	initialConfigBytes := groupGateFileBytes(t, groupConfigPath)
+	initialGroupSourceBytes := groupGateFileBytes(t, groupSource)
+	initialWorkspaceSourceBytes := groupGateFileBytes(t, workspaceSource)
+	f.ui.IsInteractiveResult = true
+	f.ui.SelectFn = func(string, []termio.Choice, string) (string, error) { return "a", nil }
+
+	if err := f.gate(t, cmdRun); err != nil {
+		t.Fatalf("gate: %v", err)
+	}
+	recorded := groupApprovalRecorded(t, groupConfig)
+	if !recorded || !slices.Contains(groupDirsInEffect(), groupConfig) {
+		t.Fatalf(
+			"approved group home not recorded or in effect: recorded %v, dirs %v",
+			recorded,
+			groupDirsInEffect(),
+		)
+	}
+	firstProjection := mustGroupProjection(t, groupConfig)
+	firstApproval, found, err := projecttrust.LoadGroupApprovals(groupConfig, workspaceRoot)
+	if err != nil || !found {
+		t.Fatalf("load group approval: found %v, err %v", found, err)
+	}
+	if !projecttrust.Evaluate(firstProjection, firstApproval).Approved {
+		t.Error("recorded approval does not match the group home projection")
+	}
+	requireGroupFileUnchanged(t, groupConfigPath, "group config", initialConfigBytes)
+	requireGroupFileUnchanged(t, groupSource, "group source", initialGroupSourceBytes)
+	requireGroupFileUnchanged(t, workspaceSource, "workspace source", initialWorkspaceSourceBytes)
+
+	testutil.WriteFile(t, groupConfig, "group-home.txt", "group-home-v2\n")
+	groupSourceProjection := mustGroupProjection(t, groupConfig)
+	if projecttrust.Evaluate(groupSourceProjection, firstApproval).Approved {
+		t.Fatal("the changed group-local source matched the earlier approval")
+	}
+	testutil.WriteFile(t, workspaceRoot, "workspace-home.txt", "workspace-home-v2\n")
+	workspaceSourceProjection := mustGroupProjection(t, groupConfig)
+	if workspaceSourceProjection.Digest() == groupSourceProjection.Digest() {
+		t.Error("the workspace-root source change did not change the group projection")
+	}
+	if projecttrust.Evaluate(workspaceSourceProjection, firstApproval).Approved {
+		t.Fatal("the changed workspace-root source matched the earlier approval")
+	}
+	writeManifest(map[string]any{".extra-home.txt": "group-home.txt"})
+	secondProjection := mustGroupProjection(t, groupConfig)
+	if secondProjection.Digest() == workspaceSourceProjection.Digest() {
+		t.Error("the manifest change did not change the group projection")
+	}
+	if projecttrust.Evaluate(secondProjection, firstApproval).Approved {
+		t.Fatal("the changed home manifest matched the earlier approval")
+	}
+	finalConfigBytes := groupGateFileBytes(t, groupConfigPath)
+	finalGroupSourceBytes := groupGateFileBytes(t, groupSource)
+	finalWorkspaceSourceBytes := groupGateFileBytes(t, workspaceSource)
+
+	f.ui.IsInteractiveResult = false
+	if err := f.gate(t, cmdRun); !errors.Is(err, projecttrust.ErrGroupApprovalRequired) {
+		t.Fatalf("gate after home change without terminal = %v, want ErrGroupApprovalRequired", err)
+	}
+	if approval, _, err := projecttrust.LoadGroupApprovals(groupConfig, workspaceRoot); err != nil {
+		t.Fatal(err)
+	} else if diff := cmp.Diff(firstApproval, approval); diff != "" {
+		t.Errorf("a refused change altered the recorded approval (-want +got):\n%s", diff)
+	}
+	requireGroupFileUnchanged(t, groupConfigPath, "refused gate group config", finalConfigBytes)
+	requireGroupFileUnchanged(t, groupSource, "refused gate group source", finalGroupSourceBytes)
+	requireGroupFileUnchanged(t, workspaceSource, "refused gate workspace source", finalWorkspaceSourceBytes)
+
+	f.ui.IsInteractiveResult = true
+	prompted := false
+	f.ui.SelectFn = func(string, []termio.Choice, string) (string, error) {
+		prompted = true
+		return "a", nil
+	}
+	if err := f.gate(t, cmdRun); err != nil {
+		t.Fatalf("re-approval gate: %v", err)
+	}
+	if !prompted {
+		t.Error("re-approval did not prompt")
+	}
+	newApproval, found, err := projecttrust.LoadGroupApprovals(groupConfig, workspaceRoot)
+	if err != nil || !found {
+		t.Fatalf("load new group approval: found %v, err %v", found, err)
+	}
+	if !projecttrust.Evaluate(secondProjection, newApproval).Approved {
+		t.Error("re-approval did not record the new projection")
+	}
+	requireGroupFileUnchanged(t, groupConfigPath, "re-approval gate group config", finalConfigBytes)
+	requireGroupFileUnchanged(t, groupSource, "re-approval gate group source", finalGroupSourceBytes)
+	requireGroupFileUnchanged(t, workspaceSource, "re-approval gate workspace source", finalWorkspaceSourceBytes)
+}
+
+// TestGateApprovesSiblingGroupHomeSourceSharedAndReapprovesOnEdit pins that a
+// home source in a sibling project under the group root is gated and approved
+// under the shared group key: approving from project A also approves it for
+// project B, and editing the script in project B asks again in project A.
+func TestGateApprovesSiblingGroupHomeSourceSharedAndReapprovesOnEdit(t *testing.T) {
+	homeDir := t.TempDir()
+	for _, name := range []string{"XDG_CONFIG_HOME", "XDG_CACHE_HOME", "XDG_STATE_HOME", "XDG_DATA_HOME"} {
+		t.Setenv(name, t.TempDir())
+	}
+	t.Setenv("HOME", homeDir)
+	home, err := filepath.EvalSymlinks(homeDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("HOME", home)
+	groupRoot := filepath.Join(home, "group")
+	groupConfig := filepath.Join(groupRoot, configpaths.ProjectConfigDir)
+	projectA := filepath.Join(groupRoot, "projA")
+	projectB := filepath.Join(groupRoot, "projB")
+	for _, dir := range []string{groupConfig, projectA, projectB} {
+		if err := os.MkdirAll(dir, 0o750); err != nil {
+			t.Fatal(err)
+		}
+	}
+	testutil.WriteFile(t, projectB, "hook.sh", "b-v1\n")
+	testutil.WriteYAML(t, groupConfig, "config.yaml", map[string]any{
+		"home": map[string]any{
+			".b-home": "../projB/hook.sh",
+		},
+	})
+	configpathstest.WithRealConfigPaths(t)
+	currentProject := ""
+	configpathstest.WithWorkspaceRootLocator(t, func(string) (string, bool) { return currentProject, true })
+	ui := &termiotest.Mock{IsInteractiveResult: true}
+	var prompts []string
+	ui.SelectFn = func(message string, _ []termio.Choice, _ string) (string, error) {
+		prompts = append(prompts, message)
+		return "a", nil
+	}
+	f := gateFixture{root: buildRootCmd(ui), ui: ui}
+	t.Cleanup(projectguard.Install(nil, nil))
+
+	runFrom := func(project string) {
+		t.Helper()
+		currentProject = project
+		t.Chdir(project)
+	}
+	runFrom(projectA)
+	if err := f.gate(t, cmdRun); err != nil {
+		t.Fatalf("gate in project A: %v", err)
+	}
+	if len(prompts) != 1 || !strings.Contains(prompts[0], "b-v1") {
+		t.Fatalf("project A prompts = %d %q, want one naming b-v1", len(prompts), prompts)
+	}
+
+	runFrom(projectB)
+	if err := f.gate(t, cmdRun); err != nil {
+		t.Fatalf("gate in project B: %v", err)
+	}
+	if len(prompts) != 1 {
+		t.Fatalf("project B prompted for the shared sibling source: %d %q", len(prompts), prompts)
+	}
+
+	testutil.WriteFile(t, projectB, "hook.sh", "b-v2\n")
+	runFrom(projectA)
+	if err := f.gate(t, cmdRun); err != nil {
+		t.Fatalf("gate in project A after sibling edit: %v", err)
+	}
+	if len(prompts) != 2 || !strings.Contains(prompts[1], "b-v2") {
+		t.Fatalf("project A prompts = %d %q, want a new one naming b-v2", len(prompts), prompts)
+	}
+	if !slices.Contains(groupDirsInEffect(), groupConfig) {
+		t.Errorf("approved group not in effect in project A: %v", groupDirsInEffect())
+	}
+}
+
+// TestGateDryRunLeavesUnapprovedGroupHomeOut pins that a dry run reports an
+// unapproved group home config without prompting or recording it, leaves the
+// group out of ConfigScopesWithGroups, and that a non-applying command warns and
+// ignores it.
+func TestGateDryRunLeavesUnapprovedGroupHomeOut(t *testing.T) {
+	f, groupConfig := newGroupGateFixture(t)
+	t.Cleanup(projectguard.Install(nil, nil))
+	testutil.WriteFile(t, groupConfig, "group-home.txt", "group-home\n")
+	testutil.WriteYAML(t, groupConfig, "config.yaml", map[string]any{
+		"home": map[string]any{".group-home.txt": "group-home.txt"},
+	})
+	f.ui.IsInteractiveResult = true
+	f.ui.SelectFn = func(string, []termio.Choice, string) (string, error) {
+		t.Fatal("a dry run prompted for a group")
+		return "", nil
+	}
+
+	if err := f.gate(t, cmdRun, "--dry-run"); err != nil {
+		t.Fatalf("gate: %v", err)
+	}
+	if groupApprovalRecorded(t, groupConfig) || len(groupDirsInEffect()) != 0 {
+		t.Error("a dry run recorded or used an unapproved group home")
+	}
+	warning := strings.Join(f.ui.WarnCalls, "\n")
+	if !strings.Contains(warning, groupConfig) || !strings.Contains(warning, "preview leaves it out") {
+		t.Errorf("group preview warning %q does not report the group change", warning)
+	}
+
+	if err := f.gate(t, cmdStop); err != nil {
+		t.Fatalf("non-applying gate: %v", err)
+	}
+	if groupApprovalRecorded(t, groupConfig) || len(groupDirsInEffect()) != 0 {
+		t.Error("a non-applying command recorded or used an unapproved group home")
+	}
+	warning = strings.Join(f.ui.WarnCalls, "\n")
+	if !strings.Contains(warning, groupConfig) || !strings.Contains(warning, "not approved yet") ||
+		!strings.Contains(warning, "ignored for this command") {
+		t.Errorf("non-applying group warning %q does not name and ignore the group", warning)
 	}
 }
 
@@ -766,7 +1017,9 @@ func TestGateWarnsOtherCommandsAndGuardsApprovedGroupReads(t *testing.T) {
 
 	f2, groupConfig2 := newGroupGateFixture(t)
 	approveProjectConfig(t)
-	if err := projecttrust.RecordGroupApproval(groupConfig2, mustGroupProjection(t, groupConfig2)); err != nil {
+	if err := projecttrust.RecordGroupApprovals(
+		groupConfig2, configpaths.Get().WorkspaceRoot(), mustGroupProjection(t, groupConfig2),
+	); err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(projectguard.Install(nil, nil))
@@ -788,7 +1041,7 @@ func TestGateWarnsOtherCommandsAndGuardsApprovedGroupReads(t *testing.T) {
 
 func mustGroupProjection(t *testing.T, groupConfig string) projecttrust.Projection {
 	t.Helper()
-	projection, err := projecttrust.ComputeGroup(groupConfig)
+	projection, err := projecttrust.ComputeGroup(groupConfig, configpaths.Get().WorkspaceRoot())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -807,14 +1060,26 @@ func TestResolveGroupLayerReportsNoKeepWhenItOmitsTheGroup(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, keep, err := resolveGroupLayer(runCmd, f.ui, groupConfig); err == nil || keep {
+	if _, keep, err := resolveGroupLayer(
+		runCmd,
+		f.ui,
+		groupConfig,
+		configpaths.Get().WorkspaceRoot(),
+	); err == nil ||
+		keep {
 		t.Errorf("applying unreadable group = keep %v, err %v; want keep false, err set", keep, err)
 	}
 	stopCmd, _, err := f.root.Find([]string{cmdStop})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, keep, err := resolveGroupLayer(stopCmd, f.ui, groupConfig); err != nil || keep {
+	if _, keep, err := resolveGroupLayer(
+		stopCmd,
+		f.ui,
+		groupConfig,
+		configpaths.Get().WorkspaceRoot(),
+	); err != nil ||
+		keep {
 		t.Errorf("non-applying unreadable group = keep %v, err %v; want keep false, nil", keep, err)
 	}
 
@@ -824,6 +1089,7 @@ func TestResolveGroupLayerReportsNoKeepWhenItOmitsTheGroup(t *testing.T) {
 		runCmd,
 		f2.ui,
 		groupConfig2,
+		configpaths.Get().WorkspaceRoot(),
 	); !errors.Is(err, projecttrust.ErrGroupApprovalRequired) ||
 		keep {
 		t.Errorf(
@@ -838,6 +1104,7 @@ func TestResolveGroupLayerReportsNoKeepWhenItOmitsTheGroup(t *testing.T) {
 		runCmd,
 		f2.ui,
 		groupConfig2,
+		configpaths.Get().WorkspaceRoot(),
 	); !errors.Is(err, projecttrust.ErrGroupDeclined) ||
 		keep {
 		t.Errorf("declined group = keep %v, err %v; want keep false, ErrGroupDeclined", keep, err)
@@ -849,7 +1116,13 @@ func TestResolveGroupLayerReportsNoKeepWhenItOmitsTheGroup(t *testing.T) {
 	if err := dryRunCmd.Flags().Parse([]string{"--dry-run"}); err != nil {
 		t.Fatal(err)
 	}
-	if _, keep, err := resolveGroupLayer(dryRunCmd, f2.ui, groupConfig2); err != nil || keep {
+	if _, keep, err := resolveGroupLayer(
+		dryRunCmd,
+		f2.ui,
+		groupConfig2,
+		configpaths.Get().WorkspaceRoot(),
+	); err != nil ||
+		keep {
 		t.Errorf("preview group = keep %v, err %v; want keep false, nil", keep, err)
 	}
 }

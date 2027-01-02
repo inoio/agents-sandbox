@@ -17,6 +17,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"syscall"
 	"unicode/utf8"
 
 	"github.com/inoio/agents-sandbox/internal/configpaths"
@@ -54,8 +55,19 @@ const maxContentBytes = 64 * 1024
 // or FIFO a symlink points at), which could not be read to its end.
 var errNotRegularFile = errors.New("not a regular file")
 
-// openInput opens a project input file for reading.
-var openInput = func(path string) (fs.File, error) { return os.Open(path) }
+// openInput opens a project input file for reading without blocking on a FIFO;
+// readFileInput rejects a non-regular descriptor after opening it.
+var openInput = func(path string) (fs.File, error) {
+	return os.OpenFile(path, os.O_RDONLY|syscall.O_NONBLOCK, 0)
+}
+
+// The filesystem calls symlink resolution uses; tests replace them to exercise
+// the resolution error paths.
+var (
+	evalSymlinks = filepath.EvalSymlinks
+	lstatPath    = os.Lstat
+	readlinkPath = os.Readlink
+)
 
 // noFinalNewline marks a file whose last line has no newline, so a content
 // change in the final byte is not lost.
@@ -93,6 +105,17 @@ type Projection struct {
 	// ComputeGroup while the projection was read, so the guard verifies later
 	// reads against it instead of sampling the directory at installation.
 	groupDirIdentity *projectguard.GroupDir
+	// groupHomeSources are the guest-writable home: sources ComputeGroup
+	// projected, guarded as exact files so unrelated files stay readable.
+	groupHomeSources []string
+	// groupWorkspaceSources are the group home sources that are guest-writable
+	// only through the current workspace root, not the group root; their
+	// approval is keyed by both the group dir and the workspace root.
+	groupWorkspaceSources []string
+	// groupHomeLocations record each group home source's identity captured when
+	// ComputeGroup projected it, so the guard verifies later reads against it
+	// instead of sampling the source location at installation.
+	groupHomeLocations map[string]projectguard.ExactFileRoot
 }
 
 // Empty reports whether the project layer contributes nothing the launcher
@@ -174,7 +197,7 @@ func Compute(sources Sources) (Projection, error) {
 		if !guestWritable(source, projectDir, sources.CheckoutRoot) {
 			continue
 		}
-		if err := collector.addHomeSource(source, slices.Contains(secretFiles, source)); err != nil {
+		if err := collector.addHomeSource(source, isSecretHomeSource(source, secretFiles...)); err != nil {
 			return Projection{}, err
 		}
 	}
@@ -210,7 +233,10 @@ func (c inputCollector) projection() Projection {
 	for _, key := range slices.Sorted(maps.Keys(c.byKey)) {
 		inputs = append(inputs, c.byKey[key])
 	}
-	return Projection{Inputs: inputs, reads: c.reads, groupDirIdentity: nil}
+	return Projection{
+		Inputs: inputs, reads: c.reads, groupDirIdentity: nil, groupHomeSources: nil,
+		groupWorkspaceSources: nil, groupHomeLocations: nil,
+	}
 }
 
 // readParsedFile reads a file the projection parses, once, and records the
@@ -242,7 +268,7 @@ var errChangedWhileReading = errors.New("changed while the project config was re
 // recordRead records what the projection read from path. A path read twice
 // must have read the same bytes.
 func (c inputCollector) recordRead(path string, approval projectguard.Approval) error {
-	key := filepath.Clean(path)
+	key := path
 	if previous, seen := c.reads[key]; seen && previous != approval {
 		return fmt.Errorf("read project input %s: %w", path, errChangedWhileReading)
 	}
@@ -253,6 +279,17 @@ func (c inputCollector) recordRead(path string, approval projectguard.Approval) 
 // addConfigFile adds the launcher config file's keys and its home: manifest,
 // both parsed from one read, and returns the manifest.
 func (c inputCollector) addConfigFile(projectDir string) (homeconfig.Manifest, error) {
+	return c.addConfigFileWith(projectDir, viperconfig.ParseLayerSettings, settingEntries)
+}
+
+// addConfigFileWith adds the launcher config file's keys rendered by
+// renderSettings and its home: manifest, both parsed from one read, and returns
+// the manifest.
+func (c inputCollector) addConfigFileWith(
+	projectDir string,
+	parseSettings func(path string, data []byte) (viperconfig.LayerSettings, error),
+	renderSettings func(viperconfig.LayerSettings) []string,
+) (homeconfig.Manifest, error) {
 	path, _, found := configpaths.FindConfigFile(projectDir)
 	if !found {
 		return homeconfig.Manifest{}, nil
@@ -261,7 +298,7 @@ func (c inputCollector) addConfigFile(projectDir string) (homeconfig.Manifest, e
 	if err != nil {
 		return nil, err
 	}
-	settings, err := viperconfig.ParseLayerSettings(path, data)
+	settings, err := parseSettings(path, data)
 	if err != nil {
 		return nil, err
 	}
@@ -269,7 +306,7 @@ func (c inputCollector) addConfigFile(projectDir string) (homeconfig.Manifest, e
 	if err != nil {
 		return nil, err
 	}
-	c.add(Input{Path: path, Kind: KindLauncherConfig, Entries: settingEntries(settings)})
+	c.add(Input{Path: path, Kind: KindLauncherConfig, Entries: renderSettings(settings)})
 	c.add(Input{Path: path, Kind: KindHomeManifest, Entries: manifestEntries(manifest)})
 	return manifest, nil
 }
@@ -355,6 +392,43 @@ func (c inputCollector) addTree(root string) error {
 		}
 		return c.addFile(spelledTreePath(root, walkRoot, path))
 	})
+}
+
+// isSecretHomeSource reports whether source names one of the scope's secret
+// files or any project layer's env.secret / env.secret.yaml, comparing path
+// identity rather than spelling so a symlink or cleaned alias to a secret file
+// is still represented digest-only.
+func isSecretHomeSource(source string, secretFiles ...string) bool {
+	if isProjectSecretFile(source) || isProjectSecretFile(resolvedPath(source)) {
+		return true
+	}
+	for _, secret := range secretFiles {
+		if sameSourcePath(source, secret) {
+			return true
+		}
+		if sourceInfo, err := os.Stat(source); err == nil {
+			secretInfo, _ := os.Stat(secret)
+			if os.SameFile(sourceInfo, secretInfo) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// isProjectSecretFile reports whether path is named like a project config
+// layer's secret file, so sibling projects under a group root stay digest-only
+// without enumerating every project directory.
+func isProjectSecretFile(path string) bool {
+	if path == "" {
+		return false
+	}
+	cleaned := filepath.Clean(path)
+	name := filepath.Base(cleaned)
+	if name != configpaths.EnvSecretFileName && name != configpaths.EnvSecretFileName+".yaml" {
+		return false
+	}
+	return filepath.Base(filepath.Dir(cleaned)) == configpaths.ProjectConfigDir
 }
 
 // resolvedTreeRoot resolves root when root itself is a symlink to a directory,
@@ -467,6 +541,10 @@ type GuardLayer struct {
 	// captured when their projections were computed. GuardLayers verifies later
 	// reads against that identity instead of sampling it at installation.
 	GroupLocations []projectguard.GroupDir
+	// ExactFileLocations are approved exact-file roots paired with the identity
+	// captured when their projections were computed, so relinking a home
+	// source's parent between projection and installation is refused.
+	ExactFileLocations []projectguard.ExactFileRoot
 }
 
 // GuardLayers makes the run verify every later read of the approved layers
@@ -479,6 +557,7 @@ func GuardLayers(layers ...GuardLayer) {
 	var roots []string
 	var exactFileRoots []string
 	var groupLocations []projectguard.GroupDir
+	var exactFileLocations []projectguard.ExactFileRoot
 	reads := map[string]projectguard.Approval{}
 	for _, layer := range layers {
 		for _, root := range layer.Roots {
@@ -497,17 +576,23 @@ func GuardLayers(layers ...GuardLayer) {
 			}
 		}
 		groupLocations = append(groupLocations, layer.GroupLocations...)
+		exactFileLocations = append(exactFileLocations, layer.ExactFileLocations...)
 		maps.Copy(reads, layer.Projection.reads)
 	}
-	projectguard.InstallWithGroupDirs(roots, exactFileRoots, groupLocations, reads)
+	projectguard.InstallWithGroupDirs(roots, exactFileRoots, groupLocations, exactFileLocations, reads)
 }
 
 // guestWritable reports whether path lies inside one of the guest-writable
-// roots, comparing each as spelled and with symlinks resolved.
+// roots, comparing each root as spelled and with symlinks resolved, and the
+// source at every path visited while resolving it — including each intermediate
+// symlink hop — so a source that passes through a workspace link into a host
+// directory is still guest-writable. A symlink loop counts the paths visited
+// before the loop was detected.
 func guestWritable(path string, roots ...string) bool {
+	pathForms := visitedResolutionPaths(path)
 	for _, root := range roots {
 		for _, rootForm := range withResolved(root) {
-			for _, pathForm := range withResolved(path) {
+			for _, pathForm := range pathForms {
 				if within(rootForm, pathForm) {
 					return true
 				}
@@ -517,20 +602,210 @@ func guestWritable(path string, roots ...string) bool {
 	return false
 }
 
-// withResolved returns path and, when it resolves, its symlink-free form. A
-// path that does not exist yet resolves through its parent, so a root still
-// covers a directory created later.
-func withResolved(path string) []string {
-	resolved, err := filepath.EvalSymlinks(path)
-	if errors.Is(err, fs.ErrNotExist) {
-		var parent string
-		parent, err = filepath.EvalSymlinks(filepath.Dir(path))
-		resolved = filepath.Join(parent, filepath.Base(path))
+// visitedResolutionPaths returns every path visited while resolving path, one
+// symlink hop at a time: the spelled path, its absolute spelling, each resolved
+// prefix and intermediate symlink target, and the final resolved path. A
+// resolution error or symlink loop keeps the paths visited up to that point.
+func visitedResolutionPaths(path string) []string {
+	visited := []string{path}
+	walkPath := path
+	if absolutePath, err := absoluteSpelledPath(path); err == nil {
+		walkPath = absolutePath
+		if absolutePath != path {
+			visited = append(visited, absolutePath)
+		}
 	}
+	budget := symlinkHopBudget{remaining: maxSymlinkDepth}
+	_, _ = resolveVisitedPath(walkPath, &budget, &visited)
+	return visited
+}
+
+// symlinkHopBudget bounds the total symlink hops followed across one path
+// resolution, including every recursive branch, so repeated link targets
+// cannot expand exponentially below the per-branch depth limit.
+type symlinkHopBudget struct {
+	remaining int
+}
+
+func (b *symlinkHopBudget) take() bool {
+	if b.remaining <= 0 {
+		return false
+	}
+	b.remaining--
+	return true
+}
+
+// resolveVisitedPath resolves one path component at a time, appending every
+// visited candidate to visited, and returns the resolution. Parent components
+// apply to the resolved path walked so far, and symlink targets keep their own
+// components unresolved until walked, matching how the kernel opens the file.
+func resolveVisitedPath(
+	path string, budget *symlinkHopBudget, visited *[]string,
+) (string, bool) {
+	volume := filepath.VolumeName(path)
+	rest := strings.TrimPrefix(path, volume)
+	current := volume
+	if strings.HasPrefix(rest, string(filepath.Separator)) {
+		current += string(filepath.Separator)
+		rest = strings.TrimPrefix(rest, string(filepath.Separator))
+	}
+	components := strings.Split(rest, string(filepath.Separator))
+	for index, component := range components {
+		if component == "" || component == "." {
+			continue
+		}
+		if component == ".." {
+			current = filepath.Dir(current)
+			continue
+		}
+		candidate := filepath.Join(current, component)
+		*visited = append(*visited, candidate)
+		info, err := lstatPath(candidate)
+		if err != nil {
+			final := applyRemainingComponents(candidate, components[index+1:])
+			*visited = append(*visited, final)
+			return final, true
+		}
+		if info.Mode()&os.ModeSymlink == 0 {
+			current = candidate
+			continue
+		}
+		if !budget.take() {
+			return "", false
+		}
+		target, err := readlinkPath(candidate)
+		if err != nil {
+			return "", false
+		}
+		if !filepath.IsAbs(target) {
+			target = joinSpelledPath(filepath.Dir(candidate), target)
+		}
+		resolvedTarget, ok := resolveVisitedPath(target, budget, visited)
+		if !ok {
+			return "", false
+		}
+		current = resolvedTarget
+	}
+	return current, true
+}
+
+// applyRemainingComponents applies the components after a missing one,
+// walking parent components against the path so far instead of collapsing them
+// lexically.
+func applyRemainingComponents(path string, remaining []string) string {
+	current := path
+	for _, component := range remaining {
+		switch component {
+		case "", ".":
+		case "..":
+			current = filepath.Dir(current)
+		default:
+			current = filepath.Join(current, component)
+		}
+	}
+	return current
+}
+
+// absoluteSpelledPath makes path absolute without cleaning its components, so
+// a parent component following a symlink stays behind that symlink.
+func absoluteSpelledPath(path string) (string, error) {
+	if filepath.IsAbs(path) {
+		return path, nil
+	}
+	workingDir, err := os.Getwd()
+	if err != nil {
+		return "", err
+	}
+	if path == "" {
+		return workingDir, nil
+	}
+	return joinSpelledPath(workingDir, path), nil
+}
+
+// joinSpelledPath appends rest to base without cleaning the result.
+func joinSpelledPath(base, rest string) string {
+	return strings.TrimSuffix(base, string(filepath.Separator)) + string(filepath.Separator) + rest
+}
+
+// withResolved returns path and, when it resolves, its symlink-free form. A
+// path that does not exist yet resolves through its parent and follows any
+// dangling symlink target, so a root still covers a directory created later
+// and a dangling link into a root stays classified inside it.
+func withResolved(path string) []string {
+	resolved, err := resolveSymlinks(path, 0)
 	if err != nil {
 		return []string{path}
 	}
 	return []string{path, resolved}
+}
+
+// maxSymlinkDepth bounds symlink traversal, matching the kernel's loop limit.
+const maxSymlinkDepth = 40
+
+// resolveSymlinks resolves path like filepath.EvalSymlinks, but also follows
+// symlinks whose target does not exist yet, returning the symlink-free path of
+// the missing target instead of treating the link as a leaf.
+func resolveSymlinks(path string, depth int) (string, error) {
+	if depth > maxSymlinkDepth {
+		return "", fmt.Errorf("resolve %s: too many levels of symbolic links", path)
+	}
+	resolved, err := evalSymlinks(path)
+	if err == nil {
+		return resolved, nil
+	}
+	if !errors.Is(err, fs.ErrNotExist) {
+		return "", err
+	}
+	dir, name := splitTrailingComponent(path)
+	if dir == path || dir == "" {
+		return "", err
+	}
+	resolvedDir, dirErr := resolveSymlinks(dir, depth)
+	if dirErr != nil {
+		return "", dirErr
+	}
+	candidate := filepath.Join(resolvedDir, name)
+	info, lstatErr := lstatPath(candidate)
+	if lstatErr != nil {
+		if errors.Is(lstatErr, fs.ErrNotExist) {
+			return candidate, nil
+		}
+		return "", lstatErr
+	}
+	if info.Mode()&os.ModeSymlink != 0 {
+		return followSymlink(candidate, depth)
+	}
+	return candidate, nil
+}
+
+// followSymlink resolves link's target relative to the link's directory; the
+// caller bounds the chain with depth.
+func followSymlink(link string, depth int) (string, error) {
+	target, err := readlinkPath(link)
+	if err != nil {
+		return "", err
+	}
+	if !filepath.IsAbs(target) {
+		target = joinSpelledPath(filepath.Dir(link), target)
+	}
+	return resolveSymlinks(target, depth+1)
+}
+
+// splitTrailingComponent splits path into its parent and final component
+// without lexically collapsing parent components before resolving symlinks.
+func splitTrailingComponent(path string) (string, string) {
+	trimmed := strings.TrimRight(path, string(filepath.Separator))
+	if trimmed == "" {
+		return path, ""
+	}
+	parent, name, found := strings.CutLast(trimmed, string(filepath.Separator))
+	if !found {
+		return ".", trimmed
+	}
+	if parent == "" {
+		parent = string(filepath.Separator)
+	}
+	return parent, name
 }
 
 // resolvedPath returns path with symlinks resolved, or path as it is when it

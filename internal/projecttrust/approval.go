@@ -68,12 +68,23 @@ func Approve(ui approvalUI, checkoutSlug string, decision Decision) error {
 	return RecordApproval(checkoutSlug, decision.Current)
 }
 
-// ApproveGroup asks the user to approve a changed project-group config layer
-// and records the approval keyed by its canonical directory. Only an
+// ApproveGroupForWorkspace asks for approval of a project-group layer in the
+// given workspace and records its shared inputs under the canonical group dir
+// and its workspace-only inputs under the group-dir/workspace-root key. Only an
 // interactive answer approves; without a terminal it returns
 // ErrGroupApprovalRequired, and assume-yes does not answer the prompt. A
 // declined prompt returns ErrGroupDeclined.
-func ApproveGroup(ui approvalUI, groupDir string, decision Decision) error {
+func ApproveGroupForWorkspace(
+	ui approvalUI, groupDir, workspaceRoot string, decision Decision,
+) error {
+	return approveGroup(ui, groupDir, decision, func(projection Projection) error {
+		return RecordGroupApprovals(groupDir, workspaceRoot, projection)
+	})
+}
+
+func approveGroup(
+	ui approvalUI, groupDir string, decision Decision, record func(Projection) error,
+) error {
 	if decision.Approved {
 		return nil
 	}
@@ -93,7 +104,7 @@ func ApproveGroup(ui approvalUI, groupDir string, decision Decision) error {
 	if key != approveKey {
 		return ErrGroupDeclined
 	}
-	return RecordGroupApproval(groupDir, decision.Current)
+	return record(decision.Current)
 }
 
 // RenderChanges renders the decision's changed inputs with their differing
@@ -222,23 +233,57 @@ func RecordApproval(checkoutSlug string, projection Projection) error {
 	return nil
 }
 
-// LoadGroupApproval returns the approval recorded for a project group's
-// canonical config dir.
-func LoadGroupApproval(groupDir string) (state.ApprovedProjectLayer, bool, error) {
+// groupWorkspaceApprovalKey combines the canonical group config dir and the
+// workspace root into one GroupTrust key for workspace-only group home sources.
+func groupWorkspaceApprovalKey(groupDir, workspaceRoot string) string {
+	return resolvedPath(groupDir) + "\n" + resolvedPath(workspaceRoot)
+}
+
+// LoadGroupApprovals loads the shared and workspace-only group approvals for
+// workspaceRoot and combines them into one approval for evaluating the current
+// combined group projection.
+func LoadGroupApprovals(
+	groupDir, workspaceRoot string,
+) (state.ApprovedProjectLayer, bool, error) {
 	root, err := state.ReadRootState()
 	if err != nil {
 		return state.ApprovedProjectLayer{}, false, fmt.Errorf("read project group config approval: %w", err)
 	}
-	approval, found := approvedGroupLayer(root, resolvedPath(groupDir))
-	return approval, found, nil
+	shared, sharedFound := approvedGroupLayer(root, resolvedPath(groupDir))
+	workspace, workspaceFound := approvedGroupLayer(root, groupWorkspaceApprovalKey(groupDir, workspaceRoot))
+	if !sharedFound && !workspaceFound {
+		return state.ApprovedProjectLayer{}, false, nil
+	}
+	return combineApprovals(shared, workspace), true, nil
 }
 
-// RecordGroupApproval records projection as a project group's approved config
-// layer, keyed by its canonical config dir.
-func RecordGroupApproval(groupDir string, projection Projection) error {
-	key := resolvedPath(groupDir)
+// combineApprovals merges recorded approvals into one approval whose inputs are
+// the union of theirs, recomputing the digest from those inputs.
+func combineApprovals(approvals ...state.ApprovedProjectLayer) state.ApprovedProjectLayer {
+	projection := Projection{
+		Inputs: nil, reads: nil, groupDirIdentity: nil, groupHomeSources: nil,
+		groupWorkspaceSources: nil, groupHomeLocations: nil,
+	}
+	for _, approval := range approvals {
+		projection.Inputs = append(projection.Inputs, fromApproval(approval).Inputs...)
+	}
+	return toApproval(projection)
+}
+
+// RecordGroupApprovals records projection split into its shared part keyed by
+// the canonical group dir and its workspace-only part keyed by both the group
+// dir and workspace root, in one atomic root-state transaction.
+func RecordGroupApprovals(groupDir, workspaceRoot string, projection Projection) error {
+	shared, workspace := projection.SplitGroup()
+	sharedKey := resolvedPath(groupDir)
+	workspaceKey := groupWorkspaceApprovalKey(groupDir, workspaceRoot)
 	_, err := state.WithRootState(true, func(txn *state.RootTxn) error {
-		approveGroupLayer(txn.State(), key, toApproval(projection))
+		approveGroupLayer(txn.State(), sharedKey, toApproval(shared))
+		if workspace.Empty() {
+			delete(txn.State().GroupTrust, workspaceKey)
+		} else {
+			approveGroupLayer(txn.State(), workspaceKey, toApproval(workspace))
+		}
 		return txn.Commit()
 	})
 	if err != nil {

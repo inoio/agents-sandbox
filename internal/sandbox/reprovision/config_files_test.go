@@ -2801,7 +2801,7 @@ func TestLoadConfigFilesGroupSymlinksMatchTheProjectionGuard(t *testing.T) {
 			require.True(t, ok)
 			outerConfigDir, _, _ := withNestedGroupAgentConfigs(t)
 			prepare(t, outerConfigDir)
-			projection, err := projecttrust.ComputeGroup(outerConfigDir)
+			projection, err := projecttrust.ComputeGroup(outerConfigDir, "")
 			require.NoError(t, err)
 			t.Cleanup(projectguard.Install(nil, nil))
 			projecttrust.GuardLayers(projecttrust.GroupGuardLayer(outerConfigDir, projection))
@@ -2835,7 +2835,7 @@ func TestLoadConfigFilesForHostReturnsARecordedGuardViolation(t *testing.T) {
 		t.Fatal(err)
 	}
 	testutil.WriteFile(t, agentDir, "opencode-model.json", `{"model":"group"}`)
-	projection, err := projecttrust.ComputeGroup(outerConfigDir)
+	projection, err := projecttrust.ComputeGroup(outerConfigDir, "")
 	require.NoError(t, err)
 	t.Cleanup(projectguard.Install(nil, nil))
 	projecttrust.GuardLayers(projecttrust.GroupGuardLayer(outerConfigDir, projection))

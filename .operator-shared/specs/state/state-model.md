@@ -56,7 +56,7 @@ The document schema stays in `state`; each feature section's accessors and polic
 | `root.migrations` | `Migration`, `MigrationStatus` | `internal/sandbox/runtimemigration` | unexported `migration`/`setMigration` (`pure`) |
 | `root.adopted_home_volumes` | `AdoptedHomeVolume` | `internal/sandbox/volume` | read-side only: `volume.AdoptedHomeVolume`, `volume.AdoptionClaims`, `volume.RemoveAdoptionClaim` (`pure`); unexported `forgetAdoptedHomeVolume` (`pure`), `clearAdoptedHomeVolume` (`txn`); the claim writer was removed with identity adoption |
 | `root.project_trust` | `ApprovedProjectLayer`, `TrustedInput` | `internal/projecttrust` | unexported `approvedProjectLayer`/`approveProjectLayer` (`pure`) |
-| `root.group_trust` | `ApprovedProjectLayer`, `TrustedInput` | `internal/projecttrust` | unexported `approvedGroupLayer`/`approveGroupLayer` (`pure`); `LoadGroupApproval`/`RecordGroupApproval` (`txn`) |
+| `root.group_trust` | `ApprovedProjectLayer`, `TrustedInput` | `internal/projecttrust` | unexported `approvedGroupLayer`/`approveGroupLayer` (`pure`); keys are the canonical group config dir for shared group inputs and that dir plus the workspace root for workspace-only group home sources; `LoadGroupApproval`/`RecordGroupApproval`, `LoadGroupWorkspaceApproval`/`RecordGroupWorkspaceApproval`, and combined `LoadGroupApprovals`/`RecordGroupApprovals` (`txn`) |
 | `root.learn_declines` | `LearnDecline` | `internal/sandbox/analyser` | unexported `recordLearnDecline`/`learnDeclined` (`txn`) |
 | `root.first_runs` | `FirstRunRecord`, `FirstRunChoice` | `internal/firstrun` | `firstrun.ReadFirstRun` (`txn`); unexported `recordFirstRun` (`txn`) |
 

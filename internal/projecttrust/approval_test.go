@@ -2,6 +2,7 @@ package projecttrust
 
 import (
 	"errors"
+	"fmt"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -851,7 +852,7 @@ func TestApproveGroupRecordsTheProjectionOnApproval(t *testing.T) {
 	configpathstest.WithMockConfigPaths(t)
 	groupDir := filepath.Join(t.TempDir(), configpaths.ProjectConfigDir)
 	writeGroupFile(t, groupDir, configpaths.EnvFileName, "GROUP=1\n")
-	projection, err := ComputeGroup(groupDir)
+	projection, err := ComputeGroup(groupDir, "")
 	require.NoError(t, err)
 	decision := Evaluate(projection, state.ApprovedProjectLayer{})
 	ui := &termiotest.Mock{IsInteractiveResult: true}
@@ -862,18 +863,18 @@ func TestApproveGroupRecordsTheProjectionOnApproval(t *testing.T) {
 		return approveKey, nil
 	}
 
-	require.NoError(t, ApproveGroup(ui, groupDir, decision))
+	require.NoError(t, ApproveGroupForWorkspace(ui, groupDir, "", decision))
 	require.Contains(t, prompt, "project group config")
 	require.Contains(t, prompt, groupDir)
 	require.Contains(t, prompt, "not approved yet")
 	require.Contains(t, prompt, "GROUP=1")
-	approval, found, err := LoadGroupApproval(groupDir)
+	approval, found, err := LoadGroupApprovals(groupDir, "")
 	require.NoError(t, err)
 	require.True(t, found)
 	require.True(t, Evaluate(projection, approval).Approved)
 
 	writeGroupFile(t, groupDir, configpaths.EnvFileName, "GROUP=2\n")
-	changedProjection, err := ComputeGroup(groupDir)
+	changedProjection, err := ComputeGroup(groupDir, "")
 	require.NoError(t, err)
 	changed := Evaluate(changedProjection, approval)
 	require.False(t, changed.Approved)
@@ -882,17 +883,17 @@ func TestApproveGroupRecordsTheProjectionOnApproval(t *testing.T) {
 }
 
 func TestApproveGroupIsNoOpWhenApprovedAndReportsPromptErrors(t *testing.T) {
-	require.NoError(t, ApproveGroup(&termiotest.Mock{}, "/tmp/group", Decision{Approved: true}))
+	require.NoError(t, ApproveGroupForWorkspace(&termiotest.Mock{}, "/tmp/group", "", Decision{Approved: true}))
 
 	groupDir := filepath.Join(t.TempDir(), configpaths.ProjectConfigDir)
 	writeGroupFile(t, groupDir, configpaths.EnvFileName, "GROUP=1\n")
-	projection, err := ComputeGroup(groupDir)
+	projection, err := ComputeGroup(groupDir, "")
 	require.NoError(t, err)
 	decision := Evaluate(projection, state.ApprovedProjectLayer{})
 	ui := &termiotest.Mock{IsInteractiveResult: true}
 	promptErr := os.ErrPermission
 	ui.SelectFn = func(string, []termio.Choice, string) (string, error) { return "", promptErr }
-	err = ApproveGroup(ui, groupDir, decision)
+	err = ApproveGroupForWorkspace(ui, groupDir, "", decision)
 	require.ErrorIs(t, err, promptErr)
 }
 
@@ -900,65 +901,53 @@ func TestGroupApprovalSurfacesRootStateErrors(t *testing.T) {
 	configpathstest.WithMockConfigPaths(t)
 	groupDir := filepath.Join(t.TempDir(), configpaths.ProjectConfigDir)
 	writeGroupFile(t, groupDir, configpaths.EnvFileName, "GROUP=1\n")
-	projection, err := ComputeGroup(groupDir)
+	projection, err := ComputeGroup(groupDir, "")
 	require.NoError(t, err)
 	testutil.WriteFile(t, configpaths.Get().UserStateDir(), "state.yaml", "schema: [not-valid")
 
-	approvalBefore, foundBefore, err := LoadGroupApproval(groupDir)
+	approvalBefore, foundBefore, err := LoadGroupApprovals(groupDir, "")
 	require.ErrorIs(t, err, state.ErrStateUnparsable)
 	require.False(t, foundBefore)
 	require.Empty(t, approvalBefore.Digest)
-	require.ErrorIs(t, RecordGroupApproval(groupDir, projection), state.ErrStateUnparsable)
+	require.ErrorIs(t, RecordGroupApprovals(groupDir, "", projection), state.ErrStateUnparsable)
 }
 
 func TestApproveGroupRefusesWithoutTerminalOrOnDecline(t *testing.T) {
 	configpathstest.WithMockConfigPaths(t)
 	groupDir := filepath.Join(t.TempDir(), configpaths.ProjectConfigDir)
 	writeGroupFile(t, groupDir, configpaths.EnvFileName, "GROUP=1\n")
-	projection, err := ComputeGroup(groupDir)
+	projection, err := ComputeGroup(groupDir, "")
 	require.NoError(t, err)
 	decision := Evaluate(projection, state.ApprovedProjectLayer{})
 
-	err = ApproveGroup(&termiotest.Mock{}, groupDir, decision)
+	err = ApproveGroupForWorkspace(&termiotest.Mock{}, groupDir, "", decision)
 	require.ErrorIs(t, err, ErrGroupApprovalRequired)
-	_, found, loadErr := LoadGroupApproval(groupDir)
+	_, found, loadErr := LoadGroupApprovals(groupDir, "")
 	require.NoError(t, loadErr)
 	require.False(t, found)
 
 	ui := &termiotest.Mock{IsInteractiveResult: true}
 	ui.SelectFn = func(string, []termio.Choice, string) (string, error) { return declineKey, nil }
-	err = ApproveGroup(ui, groupDir, decision)
+	err = ApproveGroupForWorkspace(ui, groupDir, "", decision)
 	require.ErrorIs(t, err, ErrGroupDeclined)
 	require.ErrorIs(t, err, termio.ErrCancelled)
-	_, found, loadErr = LoadGroupApproval(groupDir)
+	_, found, loadErr = LoadGroupApprovals(groupDir, "")
 	require.NoError(t, loadErr)
 	require.False(t, found)
-}
-
-func TestLoadGroupApprovalWithoutARecordedApprovalReportsNotFound(t *testing.T) {
-	configpathstest.WithMockConfigPaths(t)
-	groupDir := filepath.Join(t.TempDir(), configpaths.ProjectConfigDir)
-	writeGroupFile(t, groupDir, configpaths.EnvFileName, "GROUP=1\n")
-
-	approval, found, err := LoadGroupApproval(groupDir)
-
-	require.NoError(t, err)
-	require.False(t, found)
-	require.Empty(t, approval.Digest)
 }
 
 func TestGroupApprovalIsKeyedByCanonicalGroupDir(t *testing.T) {
 	configpathstest.WithMockConfigPaths(t)
 	groupDir := filepath.Join(t.TempDir(), configpaths.ProjectConfigDir)
 	writeGroupFile(t, groupDir, configpaths.EnvFileName, "GROUP=1\n")
-	projection, err := ComputeGroup(groupDir)
+	projection, err := ComputeGroup(groupDir, "")
 	require.NoError(t, err)
 	link := filepath.Join(t.TempDir(), "link")
 	require.NoError(t, os.Symlink(groupDir, link))
 
-	require.NoError(t, RecordGroupApproval(link, projection))
+	require.NoError(t, RecordGroupApprovals(link, "", projection))
 	for _, dir := range []string{groupDir, link} {
-		approval, found, err := LoadGroupApproval(dir)
+		approval, found, err := LoadGroupApprovals(dir, "")
 		require.NoError(t, err)
 		require.True(t, found)
 		require.True(t, Evaluate(projection, approval).Approved)
@@ -969,12 +958,158 @@ func TestGroupApprovalRemedyNamesAProjectInsideTheParent(t *testing.T) {
 	configpathstest.WithMockConfigPaths(t)
 	groupDir := filepath.Join(t.TempDir(), "group", configpaths.ProjectConfigDir)
 	writeGroupFile(t, groupDir, configpaths.EnvFileName, "GROUP=1\n")
-	projection, err := ComputeGroup(groupDir)
+	projection, err := ComputeGroup(groupDir, "")
 	require.NoError(t, err)
 	decision := Evaluate(projection, state.ApprovedProjectLayer{})
 
-	err = ApproveGroup(&termiotest.Mock{}, groupDir, decision)
+	err = ApproveGroupForWorkspace(&termiotest.Mock{}, groupDir, "", decision)
 	require.ErrorIs(t, err, ErrGroupApprovalRequired)
 	require.Contains(t, err.Error(), "in a project inside "+filepath.Dir(groupDir))
 	require.NotContains(t, err.Error(), "interactively under "+groupDir)
+}
+
+// TestLoadGroupApprovalsWithoutRecordedApprovalsReportsNotFound pins that a
+// group with neither shared nor workspace-only approvals reports not found.
+func TestLoadGroupApprovalsWithoutRecordedApprovalsReportsNotFound(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	groupDir := filepath.Join(t.TempDir(), configpaths.ProjectConfigDir)
+	workspaceRoot := t.TempDir()
+
+	approval, found, err := LoadGroupApprovals(groupDir, workspaceRoot)
+	require.NoError(t, err)
+	require.False(t, found)
+	require.Empty(t, approval.Digest)
+}
+
+// TestApproveGroupForWorkspaceSplitsApprovalByWorkspace pins that approving a
+// group with a workspace-only home source records the shared part under the
+// group dir and the workspace-only part under the group-dir/workspace-root
+// key, that both load back combined to the approved projection, and that a
+// later projection without workspace-only sources deletes the stale key.
+func TestApproveGroupForWorkspaceSplitsApprovalByWorkspace(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	groupDir := filepath.Join(t.TempDir(), configpaths.ProjectConfigDir)
+	workspaceRoot := t.TempDir()
+	sharedFile := filepath.Join(groupDir, "shared.txt")
+	workspaceFile := filepath.Join(workspaceRoot, "workspace.txt")
+	configPath := filepath.Join(groupDir, "config.yaml")
+	writeGroupFile(t, groupDir, "shared.txt", "shared\n")
+	writeFile(t, workspaceFile, "workspace\n")
+	writeGroupFile(t, groupDir, "config.yaml", fmt.Sprintf(`home:
+  .shared: {source: shared.txt}
+  .workspace: {source: %q}
+`, workspaceFile))
+
+	projection, err := ComputeGroup(groupDir, workspaceRoot)
+	require.NoError(t, err)
+	inputPaths := func(approval state.ApprovedProjectLayer) []string {
+		paths := make([]string, 0, len(approval.Inputs))
+		for _, input := range approval.Inputs {
+			paths = append(paths, input.Path)
+		}
+		slices.Sort(paths)
+		return slices.Compact(paths)
+	}
+
+	decision := Evaluate(projection, state.ApprovedProjectLayer{})
+	ui := &termiotest.Mock{IsInteractiveResult: true}
+	ui.SelectFn = func(string, []termio.Choice, string) (string, error) { return approveKey, nil }
+	require.NoError(t, ApproveGroupForWorkspace(ui, groupDir, workspaceRoot, decision))
+
+	sharedApproval, found := storedGroupApproval(t, resolvedPath(groupDir))
+	require.True(t, found)
+	require.Equal(t, []string{configPath, sharedFile}, inputPaths(sharedApproval))
+	workspaceApproval, found := storedGroupApproval(t, groupWorkspaceApprovalKey(groupDir, workspaceRoot))
+	require.True(t, found)
+	require.Equal(t, []string{workspaceFile}, inputPaths(workspaceApproval))
+	combined, found, err := LoadGroupApprovals(groupDir, workspaceRoot)
+	require.NoError(t, err)
+	require.True(t, found)
+	require.True(t, Evaluate(projection, combined).Approved)
+
+	writeGroupFile(t, groupDir, "config.yaml", "home:\n  .shared: {source: shared.txt}\n")
+	withoutWorkspace, err := ComputeGroup(groupDir, workspaceRoot)
+	require.NoError(t, err)
+	require.NoError(t, RecordGroupApprovals(groupDir, workspaceRoot, withoutWorkspace))
+	_, found = storedGroupApproval(t, groupWorkspaceApprovalKey(groupDir, workspaceRoot))
+	require.False(t, found)
+	combined, found, err = LoadGroupApprovals(groupDir, workspaceRoot)
+	require.NoError(t, err)
+	require.True(t, found)
+	require.True(t, Evaluate(withoutWorkspace, combined).Approved)
+}
+
+// storedGroupApproval reads one GroupTrust entry directly so a test can pin
+// how a combined approval is split across the shared and workspace keys.
+func storedGroupApproval(t *testing.T, key string) (state.ApprovedProjectLayer, bool) {
+	t.Helper()
+	root, err := state.ReadRootState()
+	require.NoError(t, err)
+	return approvedGroupLayer(root, key)
+}
+
+// TestGroupWorkspaceApprovalIsKeyedByCanonicalDirs pins that recording and
+// loading a workspace approval works through symlinked spellings of the group
+// directory and workspace root.
+func TestGroupWorkspaceApprovalIsKeyedByCanonicalDirs(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	groupDir := filepath.Join(t.TempDir(), configpaths.ProjectConfigDir)
+	workspaceRoot := t.TempDir()
+	workspaceFile := filepath.Join(workspaceRoot, "workspace.txt")
+	writeFile(t, workspaceFile, "workspace\n")
+	writeGroupFile(t, groupDir, "config.yaml", fmt.Sprintf("home:\n  .workspace: {source: %q}\n", workspaceFile))
+	projection, err := ComputeGroup(groupDir, workspaceRoot)
+	require.NoError(t, err)
+
+	require.NoError(t, RecordGroupApprovals(groupDir, workspaceRoot, projection))
+	groupLink := filepath.Join(t.TempDir(), "group-link")
+	require.NoError(t, os.Symlink(groupDir, groupLink))
+	workspaceLink := filepath.Join(t.TempDir(), "workspace-link")
+	require.NoError(t, os.Symlink(workspaceRoot, workspaceLink))
+
+	approval, found, err := LoadGroupApprovals(groupLink, workspaceLink)
+	require.NoError(t, err)
+	require.True(t, found)
+	require.True(t, Evaluate(projection, approval).Approved)
+}
+
+// TestGroupWorkspaceApprovalSurfacesStateErrors pins that an unreadable root
+// state is reported by every group approval read and write.
+func TestGroupWorkspaceApprovalSurfacesStateErrors(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	groupDir := filepath.Join(t.TempDir(), configpaths.ProjectConfigDir)
+	workspaceRoot := t.TempDir()
+	workspaceFile := filepath.Join(workspaceRoot, "workspace.txt")
+	writeFile(t, workspaceFile, "workspace\n")
+	writeGroupFile(t, groupDir, "config.yaml", fmt.Sprintf("home:\n  .workspace: {source: %q}\n", workspaceFile))
+	projection, err := ComputeGroup(groupDir, workspaceRoot)
+	require.NoError(t, err)
+	testutil.WriteFile(t, configpaths.Get().UserStateDir(), "state.yaml", "schema: [not-valid")
+
+	_, found, err := LoadGroupApprovals(groupDir, workspaceRoot)
+	require.ErrorIs(t, err, state.ErrStateUnparsable)
+	require.False(t, found)
+	require.ErrorIs(t, RecordGroupApprovals(groupDir, workspaceRoot, projection), state.ErrStateUnparsable)
+}
+
+// TestGroupWorkspaceApprovalReportsWriteFailures pins that a failed state
+// commit is reported by the workspace approval writer rather than treated as
+// recorded.
+func TestGroupWorkspaceApprovalReportsWriteFailures(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	groupDir := filepath.Join(t.TempDir(), configpaths.ProjectConfigDir)
+	workspaceRoot := t.TempDir()
+	workspaceFile := filepath.Join(workspaceRoot, "workspace.txt")
+	writeFile(t, workspaceFile, "workspace\n")
+	writeGroupFile(t, groupDir, "config.yaml", fmt.Sprintf("home:\n  .workspace: {source: %q}\n", workspaceFile))
+	projection, err := ComputeGroup(groupDir, workspaceRoot)
+	require.NoError(t, err)
+	restore := state.OverrideStateWriteForTest(func(string, []byte) error { return errors.New("boom") })
+	t.Cleanup(restore)
+
+	require.ErrorContains(
+		t,
+		RecordGroupApprovals(groupDir, workspaceRoot, projection),
+		"record project group config approval",
+	)
 }

@@ -13,6 +13,7 @@ import (
 	"testing"
 
 	"github.com/google/go-cmp/cmp"
+	"github.com/stretchr/testify/require"
 	"github.com/titanous/json5"
 
 	"github.com/inoio/agents-sandbox/internal/configpaths"
@@ -1341,6 +1342,52 @@ func TestBuildHomeFilesCollapsesSpellingsOfOneVM(t *testing.T) {
 	}
 }
 
+// TestHomeTargetPrecedenceNormalizesSpellings pins that a group target "b" and
+// a project target "./b" are one VM target before precedence is applied:
+// provisioning uses the project bytes and one hook, and config home lists one
+// mapping instead of two.
+func TestHomeTargetPrecedenceNormalizesSpellings(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	group := t.TempDir()
+	project := t.TempDir()
+	testutil.WriteFile(t, group, "group.txt", "group-old\n")
+	testutil.WriteFile(t, group, "group.sh", "#!/bin/sh\necho group\n")
+	testutil.WriteFile(t, project, "project.txt", "project-new\n")
+	testutil.WriteFile(t, project, "project.sh", "#!/bin/sh\necho project\n")
+	writeHomeConfig(t, group, ""+
+		"b: group.txt\n"+
+		"hook.sh:\n  source: group.sh\n  hook: startup\n")
+	writeHomeConfig(t, project, ""+
+		"./b: project.txt\n"+
+		"./hook.sh:\n  source: project.sh\n  hook: startup\n")
+
+	files, _, _, err := BuildHomeFilesWithModes([]string{group, project}, vmHome, nil)
+	require.NoError(t, err)
+	require.Len(t, files, 2)
+	if got, want := string(files["/home/dev/b"].Data), "project-new\n"; got != want {
+		t.Errorf("b content = %q, want project %q", got, want)
+	}
+	if got, want := files["/home/dev/b"].Key, "./b"; got != want {
+		t.Errorf("b key = %q, want %q", got, want)
+	}
+
+	hooks, err := BuildHooks([]string{group, project}, vmHome, nil)
+	require.NoError(t, err)
+	require.Len(t, hooks, 1)
+	require.Equal(t, "/home/dev/hook.sh", hooks[0].Target)
+	require.Equal(t, filepath.Join(project, "project.sh"), hooks[0].Source)
+
+	layers, _, err := LoadLayers([]string{group, project})
+	require.NoError(t, err)
+	pairs, err := DescribeLayers(layers, vmHome, nil)
+	require.NoError(t, err)
+	wantPairs := [][2]string{
+		{"/home/dev/b", filepath.Join(project, "project.txt")},
+		{"/home/dev/hook.sh", filepath.Join(project, "project.sh")},
+	}
+	require.Equal(t, wantPairs, pairs)
+}
+
 func TestDescribeLayersProjectWinsOnOverlap(t *testing.T) {
 	user := t.TempDir()
 	proj := t.TempDir()
@@ -1378,14 +1425,7 @@ func TestDescribePairLess(t *testing.T) {
 	}
 }
 
-func TestHasShebangMissingFile(t *testing.T) {
-	if got := hasShebang(filepath.Join(t.TempDir(), "nope.sh")); got {
-		t.Errorf("expected false for missing file, got true")
-	}
-}
-
 func TestHasShebang(t *testing.T) {
-	dir := t.TempDir()
 	cases := []struct {
 		name string
 		body string
@@ -1398,15 +1438,17 @@ func TestHasShebang(t *testing.T) {
 		{"with arg", "#!/bin/bash -e\n", true},
 		{"no shebang", "echo hi\n", false},
 		{"empty file", "", false},
+		{"hash bang only", "#!", true},
+		{"single hash", "#", false},
+		{"bang without hash", "x!", false},
+		{"hash without bang", "#x", false},
 		{"bare marker", "#! \n", true},
 		{"crlf shebang", "#!/bin/bash\r\n", true},
 		{"no trailing newline", "#!/bin/bash", true},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			p := filepath.Join(dir, "s.sh")
-			testutil.WritePath(t, p, tc.body)
-			if got := hasShebang(p); got != tc.want {
+			if got := hasShebang([]byte(tc.body)); got != tc.want {
 				t.Errorf("hasShebang(%q) = %v, want %v", tc.body, got, tc.want)
 			}
 		})
@@ -1423,6 +1465,26 @@ func TestBuildHooksSkipsNonStartupEntries(t *testing.T) {
 	writeHomeConfig(t, proj, ""+
 		".a:\n  source: a.sh\n"+
 		".b:\n  source: b.sh\n  hook: startup\n")
+	hooks, err := BuildHooks([]string{user, proj}, vmHome, nil)
+	if err != nil {
+		t.Fatalf("BuildHooks: %v", err)
+	}
+	if len(hooks) != 1 || hooks[0].Target != "/home/dev/.b" {
+		t.Errorf("hooks = %v, want only /home/dev/.b", hooks)
+	}
+}
+
+// TestBuildHooksSkipsNonHookEntriesWithInvalidTarget pins that BuildHooks
+// ignores a non-hook entry whose target is invalid instead of failing the
+// whole hook build, while still emitting the valid hooks beside it.
+func TestBuildHooksSkipsNonHookEntriesWithInvalidTarget(t *testing.T) {
+	user := t.TempDir()
+	proj := t.TempDir()
+	testutil.WritePath(t, filepath.Join(proj, "b.sh"), "#!/bin/sh\n")
+	writeHomeConfig(t, proj, ""+
+		"../evil: foo\n"+
+		".b:\n  source: b.sh\n  hook: startup\n")
+
 	hooks, err := BuildHooks([]string{user, proj}, vmHome, nil)
 	if err != nil {
 		t.Fatalf("BuildHooks: %v", err)
@@ -1833,6 +1895,236 @@ func TestHomeDiscoveryRefusesApprovedFilesThatAreGone(t *testing.T) {
 	}
 	if _, _, err := ReadHomeFromConfigDir(dir); !errors.Is(err, projectguard.ErrNotApproved) {
 		t.Errorf("ReadHomeFromConfigDir with the config gone = %v, want ErrNotApproved", err)
+	}
+}
+
+// TestGroupHomeLayersResolveSourcesAndMergeByTarget pins that group home
+// layers sit in the scope chain like any other layer: each relative source
+// resolves against its declaring dir, later scopes win per VM target, and
+// entries only a group declares stay.
+func TestGroupHomeLayersResolveSourcesAndMergeByTarget(t *testing.T) {
+	generic := t.TempDir()
+	outer := t.TempDir()
+	inner := t.TempDir()
+	perSlug := t.TempDir()
+	project := t.TempDir()
+	dirs := []string{generic, outer, inner, perSlug, project}
+	contents := map[string]string{
+		generic: "generic\n",
+		outer:   "outer\n",
+		inner:   "inner\n",
+		perSlug: "slug\n",
+		project: "project\n",
+	}
+	for _, dir := range dirs {
+		testutil.WriteFile(t, dir, "source.txt", contents[dir])
+	}
+	writeHomeConfig(t, generic, ".generic-only: source.txt\n.overridden: source.txt\n")
+	writeHomeConfig(t, outer, ".outer-only: source.txt\n.overridden: source.txt\n")
+	writeHomeConfig(t, inner, ".inner-only: source.txt\n.overridden: source.txt\n")
+	writeHomeConfig(t, perSlug, ".slug-only: source.txt\n.overridden: source.txt\n")
+	writeHomeConfig(t, project, ".project-only: source.txt\n.overridden: source.txt\n")
+
+	files, missing, has, err := BuildHomeFilesWithModes(dirs, vmHome, nil)
+	if err != nil {
+		t.Fatalf("BuildHomeFilesWithModes: %v", err)
+	}
+	if !has {
+		t.Fatal("expected has=true")
+	}
+	if len(missing) != 0 {
+		t.Errorf("missing = %v, want none", missing)
+	}
+	want := map[string][]byte{
+		"/home/dev/.generic-only": []byte("generic\n"),
+		"/home/dev/.outer-only":   []byte("outer\n"),
+		"/home/dev/.inner-only":   []byte("inner\n"),
+		"/home/dev/.slug-only":    []byte("slug\n"),
+		"/home/dev/.project-only": []byte("project\n"),
+		"/home/dev/.overridden":   []byte("project\n"),
+	}
+	if diff := cmp.Diff(want, homeContents(files)); diff != "" {
+		t.Errorf("home file contents (-want +got):\n%s", diff)
+	}
+}
+
+// TestGroupHomeLayersMergeHooksByPhaseOrder pins that hooks declared across
+// group and per-slug layers keep their fields, merge per target, and sort by
+// phase, explicit order, then VM target.
+func TestGroupHomeLayersMergeHooksByPhaseOrder(t *testing.T) {
+	generic := t.TempDir()
+	outer := t.TempDir()
+	inner := t.TempDir()
+	perSlug := t.TempDir()
+	project := t.TempDir()
+	dirs := []string{generic, outer, inner, perSlug, project}
+
+	outerSource := filepath.Join(outer, "outer.sh")
+	outerShared := filepath.Join(outer, "outer-shared.sh")
+	innerSource := filepath.Join(inner, "inner.sh")
+	innerShared := filepath.Join(inner, "inner-shared.sh")
+	slugShared := filepath.Join(perSlug, "slug-shared.sh")
+	for _, path := range []string{outerSource, outerShared, innerSource, innerShared, slugShared} {
+		testutil.WritePath(t, path, "#!/bin/sh\n")
+	}
+	writeHomeConfig(t, outer, ""+
+		".vpn/outer.sh:\n  source: outer.sh\n  hook: docker\n  order: 10\n"+
+		".vpn/shared.sh:\n  source: outer-shared.sh\n  hook: docker\n  order: 20\n")
+	writeHomeConfig(t, inner, ""+
+		".vpn/inner.sh:\n  source: inner.sh\n  hook: startup\n  order: 5\n  root: true\n"+
+		".vpn/shared.sh:\n  source: inner-shared.sh\n  hook: docker\n  order: 15\n")
+	writeHomeConfig(t, perSlug, ""+
+		".vpn/shared.sh:\n  source: slug-shared.sh\n  hook: startup\n  order: 1\n  detached: true\n")
+
+	hooks, err := BuildHooks(dirs, vmHome, nil)
+	if err != nil {
+		t.Fatalf("BuildHooks: %v", err)
+	}
+	want := []HookSpec{
+		{
+			Target:     "/home/dev/.vpn/shared.sh",
+			Source:     slugShared,
+			HasShebang: true,
+			Phase:      HookPhaseStartup,
+			Detached:   true,
+			Order:      1,
+		},
+		{
+			Target:     "/home/dev/.vpn/inner.sh",
+			Source:     innerSource,
+			HasShebang: true,
+			Root:       true,
+			Phase:      HookPhaseStartup,
+			Order:      5,
+		},
+		{
+			Target:     "/home/dev/.vpn/outer.sh",
+			Source:     outerSource,
+			HasShebang: true,
+			Phase:      HookPhaseDocker,
+			Order:      10,
+		},
+	}
+	if diff := cmp.Diff(want, hooks); diff != "" {
+		t.Errorf("hooks (-want +got):\n%s", diff)
+	}
+}
+
+// TestGroupHomeLayersSkipMissingSourceAndRejectInvalidManifest pins the
+// failure modes of group home layers: a missing relative group source is
+// reported and skipped, while a malformed home: section is an error.
+func TestGroupHomeLayersSkipMissingSourceAndRejectInvalidManifest(t *testing.T) {
+	t.Run("missing group source", func(t *testing.T) {
+		generic := t.TempDir()
+		group := t.TempDir()
+		writeHomeConfig(t, group, ".group-only: missing.txt\n")
+
+		files, missing, has, err := BuildHomeFilesWithModes([]string{generic, group}, vmHome, nil)
+		if err != nil {
+			t.Fatalf("BuildHomeFilesWithModes: %v", err)
+		}
+		if !has {
+			t.Error("expected has=true")
+		}
+		if len(files) != 0 {
+			t.Errorf("files = %v, want none", files)
+		}
+		wantMissing := []string{filepath.Join(group, "missing.txt")}
+		if !reflect.DeepEqual(missing, wantMissing) {
+			t.Errorf("missing = %v, want %v", missing, wantMissing)
+		}
+	})
+
+	t.Run("invalid group manifest", func(t *testing.T) {
+		group := t.TempDir()
+		testutil.WriteFile(t, group, "config.yaml", "home: [not, a, map]\n")
+
+		files, missing, has, err := BuildHomeFilesWithModes([]string{group}, vmHome, nil)
+		if err == nil {
+			t.Fatal("expected an error for a malformed group home manifest")
+		}
+		if has || files != nil || missing != nil {
+			t.Errorf("result = %v, %v, %v; want nil, nil, false", files, missing, has)
+		}
+	})
+}
+
+// TestBuildHooksRefusesAChangedGuardedSource pins that hook source reads go
+// through projectguard: changed approved bytes are refused and recorded, and
+// the hook is not emitted.
+func TestBuildHooksRefusesAChangedGuardedSource(t *testing.T) {
+	dir := t.TempDir()
+	config := filepath.Join(dir, "config.yaml")
+	manifest := "home:\n  .vpn/connect.sh:\n    source: hook.sh\n    hook: startup\n"
+	testutil.WriteFile(t, dir, "config.yaml", manifest)
+	source := filepath.Join(dir, "hook.sh")
+	testutil.WritePath(t, source, "#!/bin/sh\n")
+	t.Cleanup(projectguard.Install([]string{dir}, map[string]projectguard.Approval{
+		config: projectguard.ApprovalOf([]byte(manifest)),
+		source: projectguard.ApprovalOf([]byte("#!/bin/sh\n")),
+	}))
+	testutil.WritePath(t, source, "#!/bin/sh\necho changed\n")
+
+	hooks, err := BuildHooks([]string{dir}, vmHome, nil)
+	if err != nil {
+		t.Fatalf("BuildHooks: %v", err)
+	}
+	if len(hooks) != 0 {
+		t.Errorf("hooks = %v, want none for a changed guarded source", hooks)
+	}
+	if !errors.Is(projectguard.Violation(), projectguard.ErrNotApproved) {
+		t.Errorf("Violation() = %v, want ErrNotApproved", projectguard.Violation())
+	}
+}
+
+// TestBuildHooksSkipsApprovedAbsentSourceCreatedLater pins that a hook source
+// approved as absent cannot be introduced mid-command: the guarded read
+// returns its absence and no hook is emitted.
+func TestBuildHooksSkipsApprovedAbsentSourceCreatedLater(t *testing.T) {
+	dir := t.TempDir()
+	config := filepath.Join(dir, "config.yaml")
+	manifest := "home:\n  .vpn/connect.sh:\n    source: hook.sh\n    hook: startup\n"
+	testutil.WriteFile(t, dir, "config.yaml", manifest)
+	source := filepath.Join(dir, "hook.sh")
+	t.Cleanup(projectguard.Install([]string{dir}, map[string]projectguard.Approval{
+		config: projectguard.ApprovalOf([]byte(manifest)),
+		source: {Digest: "", Absent: true},
+	}))
+	testutil.WritePath(t, source, "#!/bin/sh\necho too late\n")
+
+	hooks, err := BuildHooks([]string{dir}, vmHome, nil)
+	if err != nil {
+		t.Fatalf("BuildHooks: %v", err)
+	}
+	if len(hooks) != 0 {
+		t.Errorf("hooks = %v, want none for an approved-absent source", hooks)
+	}
+	if err := projectguard.Violation(); err != nil {
+		t.Errorf("Violation() = %v, want nil for an approved-absent read", err)
+	}
+}
+
+// TestBuildHooksRefusesARemovedApprovedSource pins that a hook source approved
+// as present and then removed stops the run through projectguard.Missing, even
+// when another scope does not override the target.
+func TestBuildHooksRefusesARemovedApprovedSource(t *testing.T) {
+	dir := t.TempDir()
+	config := filepath.Join(dir, "config.yaml")
+	manifest := "home:\n  .vpn/connect.sh:\n    source: hook.sh\n    hook: startup\n"
+	testutil.WriteFile(t, dir, "config.yaml", manifest)
+	source := filepath.Join(dir, "hook.sh")
+	testutil.WritePath(t, source, "#!/bin/sh\n")
+	t.Cleanup(projectguard.Install([]string{dir}, map[string]projectguard.Approval{
+		config: projectguard.ApprovalOf([]byte(manifest)),
+		source: projectguard.ApprovalOf([]byte("#!/bin/sh\n")),
+	}))
+	if err := os.Remove(source); err != nil {
+		t.Fatal(err)
+	}
+
+	_, err := BuildHooks([]string{dir}, vmHome, nil)
+	if !errors.Is(err, projectguard.ErrNotApproved) {
+		t.Fatalf("BuildHooks = %v, want ErrNotApproved for a removed approved source", err)
 	}
 }
 

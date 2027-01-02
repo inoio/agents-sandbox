@@ -34,8 +34,8 @@ the [XDG base directory spec](https://specifications.freedesktop.org/basedir-spe
 | `~/.config/agents-sandbox/<slug>/<agent>/*`             | Per-project agent config dir, shared by every clone (see [Agent configuration]({% link configuration/agent.md %})) |
 
 `env` uses `KEY=value` format. `env.secret` uses `KEY=value@host` (see [Secrets]({% link configuration/secrets.md %})).
-Project-group `.agents-sandbox` directories contribute the launcher config file, `env`, secret files, and agent
-config dirs; see [Shared project groups](#shared-project-groups).
+Project-group `.agents-sandbox` directories contribute the launcher config file (including its `home:` entries
+and hooks), `env`, secret files, and agent config dirs; see [Shared project groups](#shared-project-groups).
 
 Supported configuration formats/filenames: YAML (`config.yaml`, `config.yml`), JSON(`config.json`, `config.jsonc`, `config.json5`). The
 first one found is used. All three JSON extensions are parsed as JSON5, so they also accept comments and trailing commas.
@@ -138,31 +138,39 @@ Unix socket, so they do not depend on the guest `docker` CLI.
 
 A directory strictly inside your home that contains a `.agents-sandbox/` directory is a **project group**. Projects
 under that directory inherit its launcher config file
-(`<group>/.agents-sandbox/config.{yaml,yml,json,jsonc,json5}`) as well as its `env`, `env.secret`, and
-`env.secret.yaml` files and its agent config directories (`<group>/.agents-sandbox/<agent>/`). The group's first
-existing launcher config file is read like any other launcher config layer.
-Group `home:` content is not read yet; discovery, boundary checks, and the full
-group rules live in [Shared project groups]({% link configuration/secrets.md %}#shared-project-groups).
+(`<group>/.agents-sandbox/config.{yaml,yml,json,jsonc,json5}`), including its `home:` file and startup-hook
+mappings, as well as its `env`, `env.secret`, and `env.secret.yaml` files and its agent config directories
+(`<group>/.agents-sandbox/<agent>/`). The group's first existing launcher config file is read like any other
+launcher config layer, and a relative `home:` source resolves against the group's `.agents-sandbox/` directory.
+Discovery, boundary checks, and the full group rules live in
+[Shared project groups]({% link configuration/secrets.md %}#shared-project-groups).
 
 Nested groups apply outer to inner, between the generic user config and the per-slug user config, so later scopes
 still override earlier ones: a per-slug or project value overrides a group value.
 
 Group scopes are approved by content per group directory, separately from project-config approval. The first
 applying command under a group (`run`, `shell`, `build`, `image build`) lists its shared inputs and asks you to
-approve them; a change to the group's launcher config file or its `env` values, a change to its secret names, hosts,
-header fields, or dangerous flags, or any added, removed, or changed file under its agent config directories asks
-again once for that canonical group directory, while a secret `value` change does not. Approved inputs are read only as
-approved: a command refuses if the group launcher config file or an agent config file is added, changed, or removed
-while it runs, rather than reading unapproved content. A group with no projected entries is approved automatically on
-first run.
-
-Without a terminal an applying command refuses, `--dry-run` reports the change and leaves the group out, and other
-commands warn and ignore it. An unapproved project config layer is left out while an approved group scope stays.
-
-agents-sandbox never writes a group config file automatically: an automatic per-slug override of a group-owned key
-(a setting raise, a config harden write, or a learned write) uses the same shape as the group key it replaces. A
-literal dotted group key gets a literal dotted override (which takes precedence over nested mappings at every layer),
-while a nested group key gets a nested per-slug override that a project-level nested value still overrides.
+approve them; a change to the group's launcher config file or its `home:` manifest entries, a change to a
+guest-writable home source it copies (a source whose spelled path, resolved path, or any intermediate path it
+resolves through is inside the group directory (`<group>/`, including its `.agents-sandbox/` and every sibling
+project under it) or the workspace directory, including a hook script's content), a change to its `env` values,
+a change to its secret names, hosts, header
+fields, or dangerous flags, or any added, removed, or changed file under its agent config directories asks again,
+while a secret `value` change does not — unless that secret file is itself copied by a group `home:` entry, where
+the approved file digest changes and asks again (a non-interactive applying command then refuses). Shared group
+inputs are approved per canonical group directory; a home source that is guest-writable only through the current
+workspace directory is approved per group directory and workspace, so approving one project does not clear another
+project's approval. A home source outside the group and workspace directories is trusted host config and its
+content is not part of group approval. Approved inputs are read only as
+approved: a command refuses if the group launcher config file, an agent config file, or a guest-writable home source
+is added, changed, or removed while it runs, rather than reading unapproved content. A group with no projected
+entries is approved automatically on first run. Without a terminal an applying command refuses, `--dry-run` reports
+the change and leaves the group out, and other commands warn and ignore it. An unapproved project config layer is
+left out while an approved group scope stays. agents-sandbox never writes a group config or home-source file
+automatically: an automatic per-slug override of a group-owned key (a setting raise, a config harden write, or a
+learned write) uses the same shape as the group key it replaces. A literal dotted group key gets a literal dotted
+override (which takes precedence over nested mappings at every layer), while a nested group key gets a nested per-slug
+override that a project-level nested value still overrides.
 
 ## Precedence
 
@@ -172,8 +180,8 @@ Configuration is resolved in this order (later entries override earlier ones):
 
 1. **Built-in / flag defaults** — compiled-in values and CLI flag defaults
 2. **User-level** — `~/.config/agents-sandbox/`
-3. **Project-group** — `<group>/.agents-sandbox/` outer to inner, for the launcher config, `env`, secret files, and
-   agent config dirs (see [Shared project groups](#shared-project-groups))
+3. **Project-group** — `<group>/.agents-sandbox/` outer to inner, for the launcher config, `home:` entries and
+   hooks, `env`, secret files, and agent config dirs (see [Shared project groups](#shared-project-groups))
 4. **User per-slug** — `~/.config/agents-sandbox/<slug>/`
 5. **Project-level** — `.agents-sandbox/`
 6. **Environment variables** — `AGENTS_SANDBOX_<KEY>`
@@ -464,11 +472,12 @@ config in precedence; see [Precedence](#precedence) for the full order.
 
 The directory carries the same file-based inputs as the generic user directory, at the same paths relative to it: the
 config file (including its `home:` key), the `env`, `env.secret`, and `env.secret.yaml` environment and secret files, and
-the per-agent config dirs (`<agent>/`). Launcher config, `home:` entries, and agent config dirs merge as generic user,
-then per-slug user, then project; the launcher config file, `env`, and secret files also include project-group scopes
-between generic user and per-slug user (see [Shared project groups]({% link configuration/secrets.md %}#shared-project-groups)).
-Within each input's order, later scopes override earlier ones per key, target, or file. Agent config dirs include
-project-group dirs outer to inner between generic user and per-slug user; group `home:` content is not read yet.
+the per-agent config dirs (`<agent>/`). Launcher config, `home:` entries and hooks, agent config dirs, `env`, and
+secret files all merge as generic user, project groups outer to inner, per-slug user, then project (see
+[Shared project groups]({% link configuration/secrets.md %}#shared-project-groups)). Within each input's order,
+later scopes override earlier ones per key, target, or file. For secret files, the scope order applies within each
+format: an `env.secret.yaml` entry always overrides an `env.secret` entry for the same key, even from an earlier
+scope (see [Precedence]({% link configuration/secrets.md %}#precedence)).
 
 The config file supports the same formats/filenames as the generic user config (`config.yaml`, `config.yml`,
 `config.json`, `config.jsonc`, `config.json5`).
