@@ -1271,12 +1271,12 @@ func TestPiForeignSettingsTablesRefuseOnlyAWriteBackThatChangesThem(t *testing.T
 		"providers",
 	)
 
-	writeBack := &PolicyContext{Direction: TransferWriteBack, File: piSettingsPath, Baseline: baseline}
+	writeBack := &PolicyContext{Direction: TransferWriteBack, Path: piSettingsPath, Baseline: baseline}
 	require.True(t, piRefusesForeignSettingsTable(writeBack, []string{"providers"}, changed))
 	require.False(t, piRefusesForeignSettingsTable(writeBack, []string{"providers"}, unchanged),
 		"the baseline's unchanged table keeps its own rows")
 	require.False(t, piRefusesForeignSettingsTable(
-		&PolicyContext{Direction: TransferSeed, File: piSettingsPath, Baseline: baseline},
+		&PolicyContext{Direction: TransferSeed, Path: piSettingsPath, Baseline: baseline},
 		[]string{"providers"}, changed,
 	), "an import never refuses a foreign table's change")
 	require.False(t, piRefusesForeignSettingsTable(nil, []string{"providers"}, changed),

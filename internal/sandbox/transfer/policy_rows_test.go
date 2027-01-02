@@ -429,6 +429,7 @@ var pinnedRows = map[string][]string{
 		"provider.*.options.setCacheKey: saved",
 		"provider.*.options.headers: left out",
 		"provider.*.options.*: left out",
+		"provider.*.identity: left out",
 		"provider.*.models: saved",
 		"provider.*.models.*: saved",
 		"provider.*.models.*.headers: left out",

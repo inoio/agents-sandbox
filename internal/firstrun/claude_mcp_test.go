@@ -1,6 +1,7 @@
 package firstrun
 
 import (
+	"encoding/json"
 	"os"
 	"path/filepath"
 	"strings"
@@ -8,6 +9,9 @@ import (
 
 	"github.com/google/go-cmp/cmp"
 	"github.com/stretchr/testify/require"
+
+	"github.com/inoio/agents-sandbox/internal/configpaths"
+	"github.com/inoio/agents-sandbox/internal/configpaths/configpathstest"
 )
 
 // claudeStateWithServers is a host state file with servers in user scope and in
@@ -262,4 +266,179 @@ func TestClaudeMCPNoteResolvesARelativeConfigDirFromTheLaunchDir(t *testing.T) {
 	require.Empty(t, cmp.Diff([]NotImported{
 		claudeNoteWants("MCP server `github-mcp`", filepath.Join("claude-meta", claudeStateFile)),
 	}, claudeMCPNote(hostHome, "claude-meta", "")))
+}
+
+// TestReadClaudeMCPProjectionMergesTheTwoScopes pins the projection: only the
+// user-scope and this checkout's local-scope server tables leave the file,
+// local wins per name, and no other content of the file enters the projection.
+func TestReadClaudeMCPProjectionMergesTheTwoScopes(t *testing.T) {
+	t.Parallel()
+	hostHome := t.TempDir()
+	projectRoot := filepath.Join(hostHome, "work", "widget")
+	content := `{"mcpServers":{"docs":{"type":"http","url":"https://user.example/mcp"},` +
+		`"jira":{"command":"npx"}}` +
+		`,"projects":{"` + projectRoot + `":{"mcpServers":{"docs":{"type":"http","url":"https://local.example/mcp"},` +
+		`"local-only":{"command":"x"}},"hasTrustDialogAccepted":true},` +
+		`"/customers/beta/server":{"mcpServers":{"beta-token-store":{"url":"https://beta.example"}}}}` +
+		`,"primaryApiKey":"sk-untold-value"}`
+	writeClaudeState(t, hostHome, content)
+
+	projection := readClaudeMCPProjection(filepath.Join(hostHome, claudeStateFile), projectRoot)
+
+	require.False(t, projection.missing)
+	require.False(t, projection.unreadable)
+	require.Equal(t, 3, projection.serverCount)
+	require.Empty(t, cmp.Diff(map[string]string{
+		"docs": "local", "jira": "user", "local-only": "local",
+	}, projection.scopes))
+	require.JSONEq(t, `{"mcpServers":{`+
+		`"docs":{"type":"http","url":"https://local.example/mcp"},`+
+		`"jira":{"command":"npx"},`+
+		`"local-only":{"command":"x"}}}`, string(projection.content))
+	for _, hidden := range []string{"beta-token-store", "beta.example", "/customers/beta/server", "sk-untold-value"} {
+		require.NotContains(t, string(projection.content), hidden)
+	}
+}
+
+func TestReadClaudeMCPProjectionMissingAndUnreadable(t *testing.T) {
+	t.Parallel()
+	missing := readClaudeMCPProjection(filepath.Join(t.TempDir(), claudeStateFile), "")
+	require.True(t, missing.missing)
+	require.False(t, missing.unreadable)
+	require.Zero(t, missing.serverCount)
+
+	for name, content := range map[string]string{
+		"invalid JSON": `{"mcpServers":{"docs":{"command":"x"}}`,
+		"JSON5":        `{mcpServers:{docs:{command:"x"}}}`,
+		"over cap":     `{"mcpServers":{"big":{"command":"x"}},"fill":"` + strings.Repeat("b", claudeStateReadCap) + `"}`,
+		"wrong table":  `{"mcpServers":[]}`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			hostHome := t.TempDir()
+			writeClaudeState(t, hostHome, content)
+			projection := readClaudeMCPProjection(filepath.Join(hostHome, claudeStateFile), "")
+			require.True(t, projection.unreadable, name)
+			require.Zero(t, projection.serverCount, name)
+			require.Empty(t, projection.content, name)
+		})
+	}
+}
+
+// TestClaudeMCPProjectionCanonicalisesServerMemberOrder pins that a state
+// rewrite that only reorders a server's members leaves the canonical
+// projection unchanged, so the source hash does not change.
+func TestClaudeMCPProjectionCanonicalisesServerMemberOrder(t *testing.T) {
+	t.Parallel()
+	hostHome := t.TempDir()
+	statePath := filepath.Join(hostHome, claudeStateFile)
+	writeClaudeState(t, hostHome, `{"mcpServers":{"docs":{"type":"http","url":"https://docs.example/mcp"}}}`)
+	before := readClaudeMCPProjection(statePath, "")
+	writeClaudeState(t, hostHome, `{"mcpServers":{"docs":{"url":"https://docs.example/mcp","type":"http"}}}`)
+	after := readClaudeMCPProjection(statePath, "")
+
+	require.Empty(t, cmp.Diff(before.content, after.content))
+}
+
+// TestReadClaudeMCPProjectionRejectsABrokenCheckoutEntry pins that a local
+// project entry the standard decoder cannot read leaves the whole projection
+// unreadable, so no server is imported from a file part of which does not parse.
+func TestReadClaudeMCPProjectionRejectsABrokenCheckoutEntry(t *testing.T) {
+	t.Parallel()
+	hostHome := t.TempDir()
+	writeClaudeState(t, hostHome, `{"mcpServers":{"github-mcp":{"command":"npx"}},`+
+		`"projects":{"`+hostHome+`":"oops"}}`)
+
+	projection := readClaudeMCPProjection(filepath.Join(hostHome, claudeStateFile), hostHome)
+
+	require.True(t, projection.unreadable)
+	require.Empty(t, projection.content)
+	require.Zero(t, projection.serverCount)
+}
+
+func TestCanonicalClaudeMCPServersRefusesInvalidRawJSON(t *testing.T) {
+	t.Parallel()
+	content := canonicalClaudeMCPServers(map[string]json.RawMessage{"bad": json.RawMessage("{")})
+	require.Empty(t, content)
+}
+
+func TestClaudeMCPProjectionForMemberReportsMissingAndUnreadable(t *testing.T) {
+	t.Parallel()
+	missingDir := t.TempDir()
+	_, ok := claudeMCPProjectionForMember(filepath.Join(missingDir, claudeStateFile), "")
+	require.False(t, ok)
+
+	writeClaudeState(t, missingDir, `{"mcpServers":{`)
+	_, ok = claudeMCPProjectionForMember(filepath.Join(missingDir, claudeStateFile), "")
+	require.False(t, ok)
+
+	validHome := t.TempDir()
+	writeClaudeState(t, validHome, `{"mcpServers":{"docs":{"command":"npx"}}}`)
+	content, ok := claudeMCPProjectionForMember(filepath.Join(validHome, claudeStateFile), "")
+	require.True(t, ok)
+	require.JSONEq(t, `{"mcpServers":{"docs":{"command":"npx"}}}`, string(content))
+}
+
+// TestCanonicalClaudeMCPServersKeepsExactNumbersAndHTML pins the canonical
+// encoding: a large integer keeps its exact digits and characters JSON would
+// escape by default stay literal.
+func TestCanonicalClaudeMCPServersKeepsExactNumbersAndHTML(t *testing.T) {
+	t.Parallel()
+	content := canonicalClaudeMCPServers(map[string]json.RawMessage{
+		"docs": json.RawMessage(`{"command":"npx","args":["12345678901234567890","a&b<c>"]}`),
+	})
+
+	//nolint:testifylint // exact JSON text pins the number's digits and the unescaped characters
+	require.Equal(t,
+		`{"mcpServers":{"docs":{"args":["12345678901234567890","a&b<c>"],"command":"npx"}}}`,
+		string(content))
+}
+
+func TestClaudeMCPStateMemberAndWithClaudeMCPMember(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	paths := claudeMCPPaths{ConfigPaths: configpaths.Get(), root: "/home/you/work/widget"}
+	hostHome := t.TempDir()
+
+	for name, test := range map[string]struct {
+		content string
+		want    bool
+	}{
+		"missing state file": {content: "", want: false},
+		"no servers":         {content: `{"projects":{},"primaryApiKey":"k"}`, want: false},
+		"invalid JSON":       {content: `{"mcpServers":{`, want: false},
+		"with servers":       {content: `{"mcpServers":{"docs":{"command":"npx"}}}`, want: true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			if test.content != "" {
+				writeClaudeState(t, hostHome, test.content)
+			} else {
+				require.NoError(t, os.RemoveAll(filepath.Join(hostHome, claudeStateFile)))
+			}
+			statePath, ok := claudeMCPStateMember(hostHome, paths, nil)
+			require.Equal(t, test.want, ok)
+			if !test.want {
+				require.Empty(t, statePath)
+				require.Empty(t, withClaudeMCPMember(nil, hostHome, paths, nil))
+				require.Equal(t, []string{"/other"},
+					withClaudeMCPMember([]string{"/other"}, hostHome, paths, nil))
+				return
+			}
+			require.Equal(t, filepath.Join(hostHome, claudeStateFile), statePath)
+			require.Equal(t, []string{statePath}, withClaudeMCPMember(nil, hostHome, paths, nil))
+			require.Equal(t, []string{statePath},
+				withClaudeMCPMember([]string{statePath}, hostHome, paths, nil))
+			require.Equal(t, []string{"/other", statePath},
+				withClaudeMCPMember([]string{"/other"}, hostHome, paths, nil))
+		})
+	}
+}
+
+func TestClaudeMCPProjectionKeepsLargeNumbersExact(t *testing.T) {
+	t.Parallel()
+	hostHome := t.TempDir()
+	writeClaudeState(t, hostHome, `{"mcpServers":{"github-mcp":{"command":"npx","timeout":9007199254740993}}}`)
+
+	projection := readClaudeMCPProjection(filepath.Join(hostHome, claudeStateFile), "")
+
+	require.Contains(t, string(projection.content), `"timeout":9007199254740993`)
 }

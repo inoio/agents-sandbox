@@ -144,12 +144,10 @@ func (b CredentialBinding) HeaderFields() []string {
 // PolicyContext is what a policy may consult beyond the entry itself.
 type PolicyContext struct {
 	Direction Direction
-	Document  *configdecode.TransferDocument
-	// File is the home-relative path of the walked document, which a policy
-	// whose rows serve several unit members reads to keep each member's
-	// authorization its own.
-	//exhaustruct:optional
-	File string
+	// Path is the file path of the document being walked, as TransferRequest
+	// names it.
+	Path     string
+	Document *configdecode.TransferDocument
 	// DeclaredEnvVars maps a declared secret's env-var name to the hosts its
 	// declaration scopes.
 	DeclaredEnvVars map[string][]string
@@ -175,6 +173,11 @@ type PolicyContext struct {
 	// a policy can still tell a value referred to one of them.
 	//exhaustruct:optional
 	LeftOut [][]string
+	// Unattended is true when no terminal can ask about a setting the user
+	// tier leaves open, so a policy may refuse an optional entry to be left out
+	// and reported instead of failing its unit.
+	//exhaustruct:optional
+	Unattended bool
 }
 
 // CompareMode is how the write-back compares a path with the baseline.
@@ -370,6 +373,11 @@ type TransferRequest struct {
 	// setting, which leaves what the walk refuses in any case.
 	//exhaustruct:optional
 	authorizeAll bool
+	// Unattended is true when no terminal can ask the user about an unreviewed
+	// setting; a policy may leave such an optional entry out instead of refusing
+	// its unit.
+	//exhaustruct:optional
+	Unattended bool
 	// Baseline is the recorded start effect, when a write-back asks whether a
 	// credential is unchanged.
 	//exhaustruct:optional
@@ -696,14 +704,15 @@ func walkTransfer(policy TransferPolicy, req TransferRequest) transferWalk {
 		patterns: keypattern.NewSet(req.UserPatterns),
 		context: &PolicyContext{
 			Direction:           req.Direction,
+			Path:                req.Path,
 			Document:            document,
-			File:                req.Path,
 			DeclaredEnvVars:     req.DeclaredEnvVars,
 			HeaderScopes:        req.HeaderScopes,
 			LiteralPlaceholders: req.LiteralPlaceholders,
 			UnitDocuments:       req.UnitDocuments,
 			Baseline:            req.Baseline,
 			LeftOut:             req.LeftOut,
+			Unattended:          req.Unattended,
 		},
 		walk:               &walk,
 		assumeAuthorized:   req.authorizeAll,

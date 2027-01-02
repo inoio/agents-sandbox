@@ -113,7 +113,7 @@ func BuildFacts(agentName, slug, hostHome string, gates Gates, paths configpaths
 	if err != nil {
 		return Facts{}, err
 	}
-	hostFiles, hostSourceHash := HostFiles(a, hostHome, gates.StrictTransfer)
+	hostFiles, hostSourceHash := hostFilesWithPaths(a, hostHome, gates.StrictTransfer, paths)
 	prior, _, err := ReadFirstRun(slug, agentName)
 	if err != nil {
 		return Facts{}, fmt.Errorf("firstrun: read prior decision: %w", err)

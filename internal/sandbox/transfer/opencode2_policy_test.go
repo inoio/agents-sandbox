@@ -316,6 +316,33 @@ func TestOpencode2PermissionRules(t *testing.T) {
 	}
 }
 
+// The four permission action names v2.7.0 adds only to its `policies` setting
+// stay outside the reviewed permission vocabulary: a `permissions` rule naming
+// one refuses, whichever effect it carries, and the v1 `permission` map keeps
+// it where the unknown keys live.
+func TestOpencode2PoliciesOnlyPermissionActionsStayOutside(t *testing.T) {
+	t.Parallel()
+	for _, action := range []string{
+		"websearch.use", "experimental.tool.auto", "experimental.permission.save", "experimental.server.pair",
+	} {
+		for _, effect := range []string{"allow", claudePermissionDeny} {
+			rule := `{"action":"` + action + `","resource":"*","effect":"` + effect + `"}`
+			require.Equal(
+				t,
+				[]TransferReason{ReasonUnsupportedPath},
+				reasons(opencode2Seed(t, `{"permissions":[`+rule+`]}`).Refusals),
+				action,
+			)
+		}
+		require.Equal(
+			t,
+			[]TransferReason{ReasonUnsupportedPath},
+			reasons(opencode2Seed(t, `{"permission":{"`+action+`":"deny"}}`).Refusals),
+			action,
+		)
+	}
+}
+
 func TestOpencode2FiniteDomains(t *testing.T) {
 	t.Parallel()
 	model := func(member, raw string) TransferResult {
@@ -710,6 +737,11 @@ func TestOpencode2RefusesIdentitySettingsAsCredentialHelpers(t *testing.T) {
 			keyPath:     []string{"providers", "gw", "identity"},
 			userPattern: "providers.gw.**",
 		},
+		"legacy provider": {
+			document:    `{"provider":{"gw":{"name":"GW","identity":"acme"}}}`,
+			keyPath:     []string{"provider", "gw", "identity"},
+			userPattern: "provider.gw.**",
+		},
 		"native MCP server": {
 			document:    `{"mcp":{"servers":{"jira":` + remote + `}}}`,
 			keyPath:     []string{"mcp", "servers", "jira", "identity"},
@@ -782,6 +814,21 @@ func TestOpencode2WriteBackNeverSavesAnIdentitySetting(t *testing.T) {
 	// change refuses the save through the table's own checks.
 	require.NotEmpty(t, refusalReasons(
 		writeBackOf(t, baselineProvider, providerChange, "providers.gw.**")))
+
+	const baselineLegacyProvider = `{"provider":{"gw":{"name":"GW","identity":"acme"}}}`
+	legacyProviderChange := strings.Replace(baselineLegacyProvider, `"acme"`, `"other"`, 1)
+	legacyProvider := writeBackOf(t, baselineLegacyProvider, legacyProviderChange)
+	require.Empty(t, legacyProvider.Refusals)
+	require.Empty(t, legacyProvider.Changes)
+	require.NotEmpty(t, legacyProvider.LeftOut)
+	require.NotContains(t, savedEffect(t, legacyProvider), "other")
+	if identity := settingByPath(legacyProvider.Settings, "provider", "gw", "identity"); identity != nil {
+		require.False(t, identity.Selectable, "a credential helper cannot be chosen")
+	}
+	// A saved pattern covers the legacy change like the reviewed paths', so it
+	// refuses the save.
+	require.Equal(t, []TransferReason{ReasonWriteBackChanged}, refusalReasons(
+		writeBackOf(t, baselineLegacyProvider, legacyProviderChange, "provider.gw.**")))
 }
 
 // The identity placeholder opencode2 v2.7.0 fills into request headers is a

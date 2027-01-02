@@ -539,10 +539,15 @@ v2.7.0 (source checked at tag v2.7.0) builds on this table: `providers.<id>.iden
 credential, and request headers may carry the placeholder `{identity:<id>}` for it
 (`packages/core/src/identity.ts`, schema `src/config/provider.ts` and `src/mcp.ts`). Both fields and the placeholder
 refuse as this section's helpers and references do: the identity settings refuse like the `identities` table wherever
-they appear, and `{identity:` is a reference form no declaration covers, so a header or key value holding it refuses —
+they appear — the v1 `provider.<id>` table's `identity` and the native `providers.<id>.identity` alike — and
+`{identity:` is a reference form no declaration covers, so a header or key value holding it refuses —
 an MCP credential header behind a kept scheme prefix as `mcp-header-unsupported`, a provider key as
-`unauthorized-reference` — in the seed and the write-back alike. The reviewed version stays v2.2.5; the other 2.7.0 changes in scope are
-the permission action names and the `automations` row below.
+`unauthorized-reference` — in the seed and the write-back alike. v2.7.0 sends only the native spelling: its legacy
+`provider` table migrates to `providers` field by field with no step for `identity`, the v1 provider schema does not
+declare the key, and decoding ignores excess properties (`packages/core/src/v1/config/migrate.ts`,
+`packages/core/src/config/normalize.ts` at tag v2.7.0), so a legacy identity is dropped without a diagnostic. The
+reviewed version stays v2.2.5; the other 2.7.0 changes in scope are the permission action names, the `automations`
+row below, and the project overlay below.
 
 ### OpenCode 2 permission actions and automations
 
@@ -561,6 +566,22 @@ reviewed row admits a boolean and holds it fixed on write-back: `false` restrict
 automations off") and is recommended for taking over, so a host that disabled automations keeps them
 off in the sandbox; `true` has the `runs a program` effect and is only imported when the user
 explicitly switches it on in the import summary. The reviewed version stays v2.2.5.
+
+### OpenCode 2 project overlay
+
+v2.7.0 (source checked at tag v2.7.0) reads a config layer at `~/.config/opencode/project/<project-id>/`: while the
+`experimental.project_overlay` flag resolves on, its `opencode.json(c)` is loaded like a project directory that ranks
+above the repo's own files (`packages/schema/src/config/flag.ts`, `packages/core/src/config/discovery.ts` and
+`config.ts`). Registry flags default on only in local and dev builds and off in releases, a release build embedding the
+`latest` channel (`packages/core/src/flag/resolve.ts`, `packages/cli/script/build.ts`), so the overlay is off by default
+in a release; the flag is not `optInOnly`, so `OPENCODE_FLAGS=all` or `experimental.all_flags: true` still enables it
+there. v2.2.5 declares no flag table and reads no overlay.
+
+The policy has no row, so a host value of either boolean decides unreviewed: the seed refuses with `unsupported-path`
+and names the path as an offered declaration, and the write-back drops a changed value. A host that named `true` and an
+authorized import turn the layer on in the sandbox; a `false` that is never imported holds nothing, the flag's value
+resting with the release the sandbox boots rather than with the review. The overlay's files lie under the
+reviewed config dir but outside the unit, so neither the seed's review nor the write-back comparison reaches them.
 
 ### Provider key headers
 
@@ -817,7 +838,9 @@ One summary per unit, on the strict host seed only, after the secret, hook and p
   new file at the locked walk refuses the unit.
 - **Without `ChooseSettings`.** The CLI's setup menu needs a terminal, so only another caller omits it. The unit
   installs only when every listed setting is recommended for taking over; otherwise the
-  refusal names the others and `--setup`.
+  refusal names the others and `--setup`. A setting whose refusal is marked `NotRead` (one the harness does not read, or
+  a claude-code projected state-file MCP server, which only the summary's choice can take over) is left out and reported
+  instead of refusing the unit.
 - **Dry runs.** The dry run before the secret, hook and plugin questions answers the summary with everything that can be
   taken over and approves every plain-text collision, so a setting is not dropped merely because nobody was asked.
 
@@ -898,9 +921,10 @@ baseline and carried. Its rows were checked against the claude-code 2.1.358 rele
   never-offered, never-saved treatment) and
   `env.ANTHROPIC_CUSTOM_HEADERS` refuse the
   setting (`excluded-path`), whatever a consent or saved pattern says; the [import summary](#import-summary) leaves it out.
-  The `mcpServers` table refuses too (`value-outside-domain`), with the meaning
-  `claude-code does not read servers from settings.json`: the import never offers the table's servers and lists them as
-  not imported, and no program check or node proposal reaches them. The write-back still leaves a session's table to the
+  The `mcpServers` table of settings.json refuses too (`value-outside-domain`), with the meaning
+  `claude-code does not read servers from settings.json`: the import never offers that table's servers from settings.json
+  and lists them as not imported, and no program check or node proposal reaches them; the state file's servers are
+  imported by the [MCP server contract](#claude-code-mcp-servers) instead. The write-back still leaves a session's table to the
   user tier, so the table is not refused there for being unread; the pattern and baseline checks apply as for any unreviewed setting. `hooks`, `statusLine` and every other path, the `env` table's other entries
   included, are unreviewed: each is taken over or left out in the import summary. A permission rule that assigns a long token (`NAME=<20+ characters>`)
   and a model name that is one long hex or base64 run are refused as secrets in disguise.
@@ -1008,6 +1032,48 @@ baseline and carried. Its rows were checked against the claude-code 2.1.358 rele
 - Under the strict seed `managedConfigPresent` ignores env-secret files for claude-code too, as for opencode2.
 - The strict seed reaches `settings.json` through the unit even though the heuristic seed and the read-back withhold it
   (`readback.unclassifiedConfigFiles`); the withholding stands for every other path.
+
+### claude-code MCP servers
+
+The strict claude-code host seed imports the user- and local-scope MCP servers of `~/.claude.json`, the file a host
+`CLAUDE_CONFIG_DIR` moves. The file is read with a plain host read that follows the path and is bounded by
+`configread.MaxBytes`; a relative `CLAUDE_CONFIG_DIR` resolves against the directory agents-sandbox was launched in, as
+Claude Code does. A missing file reads as nothing; an unreadable, over-bound or non-JSON file imports no server and is
+reported without content. The decode is the standard library's strict JSON into the top-level `mcpServers` table and
+`projects[<root>].mcpServers`, where `<root>` is the checkout bound as `/workspace`; local wins per server name. Only
+those two tables leave the file: no other project's entry is read into the projection, and nothing else of the file is
+copied, logged, shown or hashed. `~/.claude.json` is never a read-back or write-back path and is not a `ConfigUnit`
+file; the projection is a synthetic document the policy accepts beside `settings.json` in the same strict walk and
+summary.
+
+The projection is `{"mcpServers": {...}}`, reviewed by the claude-code strict policy and installed at
+`<per-slug scope>/claude/mcp.json`; provisioning merges `mcp.json` from the launcher scopes into the VM's
+`~/.claude.json` user-scope servers. An existing managed `mcp.json` is never overwritten. The menu offers "Learn from my
+host setup" when the only host config is a server in either scope; the source hash covers the canonical projection
+only, so Claude Code's state writes to the rest of the file do not change it. No state file, or no servers, leaves the
+offer silent and the report empty.
+
+Each server is taken over or left out in the import summary, one line per server, with its scope and its command or
+URL. Admitted members are `type`, `command`, `args`, `env`, `url`, `headers`; a server with any other member
+(`headersHelper`, `oauth`, unknown ones) is left out and named. `type` is one of `stdio`, `http`, `streamable-http`,
+`sse`, `ws`, and a server needs a `command` or a `url`. A `command` runs a program and is never preselected; the
+`seed_programs.go` program and Node checks apply. A remote `url` follows the shared `remoteMCPHost` rule with codex:
+`https`, a literal DNS host, no userinfo, query, fragment or dollar expansion; claude-code leaves references in it out.
+A literal credential in `env`, `url` or `args` leaves the server out, with a message naming `env.secret.yaml` and
+`${NAME}`: no host scopes it. Whole `${NAME}` references in `env` stay and resolve from the sandbox environment and are
+no secret dependency; any `${VAR:-default}`, `{env:NAME}` or other reference in `env`, and any `${NAME}` or other
+reference in `url`, `command` or `args`, leaves the server out. A header travels only when its name is on the reviewed
+plain-header list (`readback.IsPlainPiHeaderName`) and its value holds no credential or reference; any other header — a
+credential or reference, or a name off the plain list such as `X-Honeycomb-Team` or `X-Pat` — needs a secret and leaves
+the server out with the reason naming `env.secret.yaml` and `${NAME}`. Literal credentials of the projection join the
+[screened values](#screened-values), also for a server left out, read from the projection only; a left-out server stays
+on the host and is named with its reason.
+
+Without a terminal (`ChooseSettings` nil) the projection's servers are left out and reported as `NotRead` while
+`settings.json` still imports; no empty `mcp.json` is installed. The strict write-back reads neither `~/.claude.json`
+nor `mcp.json`; the `mcpServers` table of `settings.json` stays refused as
+[above](#claude-code-settingsjson). Without `strict-config-transfer`, step 1's not-imported note stays and no server is
+imported.
 
 ### codex `config.toml`
 

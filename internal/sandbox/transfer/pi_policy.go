@@ -998,7 +998,7 @@ func piForeignSettingsTable(keyPath []string) bool {
 // carries unchanged keeps its rows below.
 func piRefusesForeignSettingsTable(ctx *PolicyContext, keyPath []string, node *configdecode.TransferValue) bool {
 	if ctx == nil || ctx.Direction != TransferWriteBack || !piForeignSettingsTable(keyPath) ||
-		ctx.File != piUnit().ManagedPath() {
+		ctx.Path != piUnit().ManagedPath() {
 		return false
 	}
 	comparison, _ := ctx.Baseline.Compare(keyPath, node)
