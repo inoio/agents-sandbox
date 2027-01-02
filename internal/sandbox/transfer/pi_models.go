@@ -332,8 +332,8 @@ func piModelsCompose(id string, node *configdecode.TransferValue, models *config
 	for _, model := range models.Elements {
 		for _, name := range []string{"contextWindow", "maxTokens"} {
 			if size := lookupChild(model, name); size != nil {
-				// A size too large to represent parses as +Inf, which is
-				// positive; anything else that does not parse reads as zero.
+				// A size too large to represent parses as ±Inf, judged by its
+				// sign; anything else that does not parse reads as zero.
 				if value, _ := json.Number(size.Scalar).Float64(); value <= 0 {
 					return piEntryUnsizedModel
 				}

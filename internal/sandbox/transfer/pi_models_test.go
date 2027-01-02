@@ -952,7 +952,7 @@ func TestPiModelsFileDecideKeepsTheProvidersTablePiSchemaRequires(t *testing.T) 
 	))
 }
 
-// TestPiModelRowsRefuseWrongKindsAndBounds pins the kinds and bounds pi's provider
+// TestPiRowsRefuseWrongKindsAndBounds pins the kinds and bounds pi's provider
 // rows refuse: every wrong kind, number, bound, and unknown field, and the
 // refusals two rows name beside one another.
 func TestPiRowsRefuseWrongKindsAndBounds(t *testing.T) {
