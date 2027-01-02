@@ -683,7 +683,7 @@ func TestAddNamedTargets(t *testing.T) {
 		path string
 		want bool
 	}{
-		{path: "ci/check-docs.sh", want: true},
+		{path: "internal/devtool/docscheck/check.go", want: true},
 		{path: "cmd/devtool/main.go", want: true},
 		{path: "cmd/devtool/brain_check.go", want: true},
 		{path: "cmd/devtool/brain_check_test.go", want: true},
