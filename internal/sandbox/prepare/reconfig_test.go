@@ -20,6 +20,7 @@ import (
 	"github.com/inoio/agents-sandbox/internal/sandbox/docker/dockertest"
 	"github.com/inoio/agents-sandbox/internal/sandbox/envsecret"
 	"github.com/inoio/agents-sandbox/internal/sandbox/image"
+	"github.com/inoio/agents-sandbox/internal/sandbox/learn"
 	"github.com/inoio/agents-sandbox/internal/sandbox/mounts"
 	"github.com/inoio/agents-sandbox/internal/sandbox/msb"
 	"github.com/inoio/agents-sandbox/internal/sandbox/msb/msbtest"
@@ -813,6 +814,73 @@ func TestResolveReconfigDecisionAnnouncesTheRecordingEnd(t *testing.T) {
 				if strings.Contains(line, tc.wantNotWarn) {
 					t.Errorf("warnings = %v, want none naming %q", f.ui.WarnCalls, tc.wantNotWarn)
 				}
+			}
+		})
+	}
+}
+
+func TestResolveReconfigDecisionDoesNotEndActiveLearningSessionForShell(t *testing.T) {
+	for _, tc := range []struct {
+		name             string
+		activeLearnOwner bool
+		wantPrompt       bool
+	}{
+		{name: "active learn owner keeps the recording", activeLearnOwner: true},
+		{name: "ended recording keeps the normal prompt", wantPrompt: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			configpathstest.WithMockConfigPaths(t)
+			key := state.Key{Slug: "testproj", Agent: "opencode2"}
+			if tc.activeLearnOwner {
+				releaseLearnOwner, err := learn.ClaimSession(key)
+				if err != nil {
+					t.Fatalf("ClaimSession: %v", err)
+				}
+				t.Cleanup(releaseLearnOwner)
+			}
+			releaseClient, err := state.AcquireClientLease(key)
+			if err != nil {
+				t.Fatalf("AcquireClientLease: %v", err)
+			}
+			t.Cleanup(releaseClient)
+
+			base := network.Policy{
+				Profiles:    []network.Profile{network.ProfileNone},
+				EgressAllow: []string{"old.example"},
+			}
+			overlay := network.Policy{
+				Profiles:     []network.Profile{network.ProfileNone},
+				EgressAllow:  []string{"old.example"},
+				InterceptTLS: network.InterceptOn,
+			}
+			overlay = overlay.WithUpstreamCACerts("/tmp/learn-ca.pem")
+			overlay.Proxy = network.Proxy{Protocol: network.ProxyHTTPConnect, Address: "127.0.0.1:49991"}
+			homeState := matchingHomeState(overlay)
+			homeState.LearnRecording = true
+			homeState.NetworkState = state.NetworkState{Hash: overlay.Fingerprint(), Entries: base.Describe()}
+
+			fixture := newReconfigFixture(t, launcherLiveMounts(0, 0, "vol"), nil)
+			fixture.ui.IsInteractiveResult = true
+			var prompts []string
+			fixture.ui.SelectFn = func(prompt string, _ []termio.Choice, _ string) (string, error) {
+				prompts = append(prompts, prompt)
+				return "k", nil
+			}
+			recreated, err := fixture.decide(t, options.RunOptions{Agent: "opencode2", Network: base}, homeState)
+			if err != nil {
+				t.Fatalf("resolveReconfigDecision: %v", err)
+			}
+			if recreated {
+				t.Error("shell preparation recreated the VM while a client was attached")
+			}
+			if diff := cmp.Diff(tc.wantPrompt, len(prompts) > 0); diff != "" {
+				t.Errorf("shell preparation proposed a rebuild (-want +got):\n%s", diff)
+			}
+			if tc.wantPrompt && len(prompts) > 0 && !strings.Contains(prompts[0], "learn mode recording ended") {
+				t.Errorf("rebuild prompt %q does not report the ended recording", prompts[0])
+			}
+			if diff := cmp.Diff([]string(nil), fixture.ui.WarnCalls); diff != "" {
+				t.Errorf("shell preparation emitted warnings (-want +got):\n%s", diff)
 			}
 		})
 	}
