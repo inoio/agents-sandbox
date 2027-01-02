@@ -244,7 +244,7 @@ func (run seedRun) reopenedSetupSnippets(policy transfer.TransferPolicy) ([]stri
 	if !run.reopenSetup {
 		return nil, nil
 	}
-	return setupSeedSnippets(run.profile, configpaths.ConfigScopes(run.paths, run.slug), policy)
+	return setupSeedSnippets(run.profile, configpaths.ConfigScopesWithGroups(run.paths, run.slug), policy)
 }
 
 // acceptEveryLaterOffer answers the plugin and settings offers the way a user

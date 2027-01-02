@@ -345,6 +345,11 @@ func parseLayerSettings(path string, data []byte, rejectCaseCollisions bool) (La
 	// MergeConfigMap never fails; merging normalizes the keys as a layer would.
 	_ = v.MergeConfigMap(values)
 	rawLeaves := collectRawLeaves(values)
+	if rejectCaseCollisions {
+		if err := validateRawLeafEncoding(path, rawLeaves); err != nil {
+			return LayerSettings{}, err
+		}
+	}
 	var nullPaths []string
 	for _, leaf := range rawLeaves {
 		if leaf.Value == nil {
@@ -429,8 +434,25 @@ func rejectCaseCollidingKeysIn(path, prefix string, value any) error {
 	return nil
 }
 
+// validateRawLeafEncoding refuses a group raw leaf the approval projection
+// cannot encode unambiguously, such as a non-finite number whose JSON encoding
+// fails and would otherwise render as an empty value.
+func validateRawLeafEncoding(path string, leaves []RawLeaf) error {
+	for _, leaf := range leaves {
+		if _, err := json.Marshal(leaf.Value); err != nil {
+			return fmt.Errorf(
+				"parse group launcher config %s: value at %s cannot be JSON-encoded for group approval: %w",
+				path, strings.Join(leaf.KeyPath, "."), err,
+			)
+		}
+	}
+	return nil
+}
+
 // collectRawLeaves returns every leaf of the decoded document sorted by its
-// lowercased key-segment path and value.
+// lowercased key-segment path and value. A non-root empty mapping is a leaf of
+// its own with a normalized empty-object value, because viper's settings view
+// drops it even though it can replace an inherited value.
 func collectRawLeaves(values map[string]any) []RawLeaf {
 	var leaves []RawLeaf
 	collectRawLeavesAt(nil, values, &leaves)
@@ -442,6 +464,12 @@ func collectRawLeavesAt(prefix []string, value any, leaves *[]RawLeaf) {
 	entries, isMapping := rawMappingEntries(value)
 	if !isMapping {
 		*leaves = append(*leaves, RawLeaf{KeyPath: prefix, Value: value})
+		return
+	}
+	if len(entries) == 0 {
+		if len(prefix) > 0 {
+			*leaves = append(*leaves, RawLeaf{KeyPath: prefix, Value: map[string]any{}})
+		}
 		return
 	}
 	for _, entry := range entries {

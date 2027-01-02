@@ -94,6 +94,7 @@ func seedFromHost(f Facts, paths configpaths.ConfigPaths, hostHome string, opts 
 	targetDir := targetScope.AgentConfigDir(dirNames[0])
 	candidates, unmergeable := seedCandidates(f, hostHome)
 	scopes := configpaths.ConfigScopes(paths, f.Slug)
+	checkScopes := configpaths.ConfigScopesWithGroups(paths, f.Slug)
 	run := seedRun{
 		agentName: f.Agent,
 		profile:   profile,
@@ -145,9 +146,9 @@ func seedFromHost(f Facts, paths configpaths.ConfigPaths, hostHome string, opts 
 		return SeedResult{}, err
 	}
 	if f.reopenSetup {
-		conflict := run.joinSetupSnippets(f, scopes, policy)
+		conflict := run.joinSetupSnippets(f, checkScopes, policy)
 		if conflict != nil || len(f.HostFiles) == 0 {
-			return run.seedInstructionsOnly(hostHome, scopes, conflict)
+			return run.seedInstructionsOnly(hostHome, checkScopes, conflict)
 		}
 	}
 	// The names the seed adds to the per-slug scope are new bindings. A file
@@ -165,7 +166,7 @@ func seedFromHost(f Facts, paths configpaths.ConfigPaths, hostHome string, opts 
 		result, skips, err = run.seedStrict(policy, hostHome, candidates, unmergeable, opts.Patterns, decl)
 		if err != nil {
 			// Only a reopened setup's conflict with an existing snippet ends it.
-			return run.seedInstructionsOnly(hostHome, scopes, err)
+			return run.seedInstructionsOnly(hostHome, checkScopes, err)
 		}
 	} else {
 		result, skips = run.seedHeuristic(hostHome, candidates, unmergeable)

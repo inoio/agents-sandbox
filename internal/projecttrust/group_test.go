@@ -175,6 +175,52 @@ func TestComputeGroupProjectsMalformedAgentConfigAsContent(t *testing.T) {
 	require.Equal(t, fmt.Sprintf("sha256:%x", sha256.Sum256([]byte(content))), input.Digest)
 }
 
+// TestComputeGroupResolvesARootAgentConfigSymlink pins that a symlinked agent
+// config dir at the group root is followed like the readers follow it, so its
+// files are projected under the group path.
+func TestComputeGroupResolvesARootAgentConfigSymlink(t *testing.T) {
+	groupDir := filepath.Join(t.TempDir(), configpaths.ProjectConfigDir)
+	agentDir := filepath.Join(groupDir, "opencode2")
+	shared := filepath.Join(t.TempDir(), "shared-opencode2")
+	writeGroupFile(t, shared, "opencode-model.json", `{"model":"x"}`+"\n")
+	require.NoError(t, os.MkdirAll(groupDir, 0o750))
+	require.NoError(t, os.Symlink(shared, agentDir))
+
+	projection, err := ComputeGroup(groupDir)
+	require.NoError(t, err)
+	linked := inputAt(t, projection, filepath.Join(agentDir, "opencode-model.json"), KindFile)
+	require.Equal(t, []string{`{"model":"x"}`}, linked.Entries)
+	require.False(t, hasInput(projection, filepath.Join(shared, "opencode-model.json")))
+}
+
+// TestComputeGroupRootSymlinkToNonDirectory pins the root-link fallback: a link
+// to a regular file stays as spelled and projects that file, while a link loop
+// fails to read like any other unreadable input.
+func TestComputeGroupRootSymlinkToNonDirectory(t *testing.T) {
+	t.Run("file", func(t *testing.T) {
+		groupDir := filepath.Join(t.TempDir(), configpaths.ProjectConfigDir)
+		agentDir := filepath.Join(groupDir, "opencode2")
+		target := filepath.Join(t.TempDir(), "not-a-dir")
+		writeGroupFile(t, filepath.Dir(target), filepath.Base(target), `{"model":"x"}`+"\n")
+		require.NoError(t, os.MkdirAll(groupDir, 0o750))
+		require.NoError(t, os.Symlink(target, agentDir))
+
+		projection, err := ComputeGroup(groupDir)
+		require.NoError(t, err)
+		input := inputAt(t, projection, agentDir, KindFile)
+		require.Equal(t, []string{`{"model":"x"}`}, input.Entries)
+	})
+
+	t.Run("loop", func(t *testing.T) {
+		groupDir := filepath.Join(t.TempDir(), configpaths.ProjectConfigDir)
+		require.NoError(t, os.MkdirAll(groupDir, 0o750))
+		require.NoError(t, os.Symlink("opencode2", filepath.Join(groupDir, "opencode2")))
+
+		_, err := ComputeGroup(groupDir)
+		require.Error(t, err)
+	})
+}
+
 // TestComputeGroupSkipsDirectorySymlinksInAgentConfigTree pins that a
 // directory symlink inside a group agent config tree is skipped like the
 // provisioning readers skip it, while a regular-file symlink stays approved by
@@ -302,6 +348,55 @@ func TestComputeGroupRejectsMalformedLauncherConfig(t *testing.T) {
 
 	_, err := ComputeGroup(groupDir, "")
 	require.Error(t, err)
+}
+
+// TestComputeGroupRejectsNonFiniteLauncherConfigValues pins that a group file
+// with a non-finite value in a list is refused rather than projected with an
+// empty raw value that lets a later list change reuse the approval digest.
+func TestComputeGroupRejectsNonFiniteLauncherConfigValues(t *testing.T) {
+	for name, content := range map[string]string{
+		"config.yaml":  "network:\n  egress-deny:\n    - .nan\n    - evil.example\n",
+		"config.json5": "{network: {'egress-deny': [NaN, 'evil.example']}}\n",
+	} {
+		t.Run(name, func(t *testing.T) {
+			groupDir := filepath.Join(t.TempDir(), configpaths.ProjectConfigDir)
+			writeGroupFile(t, groupDir, name, content)
+
+			_, err := ComputeGroup(groupDir)
+			require.Error(t, err)
+			require.Contains(t, err.Error(), name)
+		})
+	}
+}
+
+// TestGroupApprovalBindsEmptyMappingLauncherSetting pins that adding an empty
+// mapping to a group config changes the approval digest even though viper's
+// settings view omits it, binding the policy change that replaces an inherited
+// egress deny list.
+func TestGroupApprovalBindsEmptyMappingLauncherSetting(t *testing.T) {
+	groupDir, cp := realGroupLauncherConfigFixture(t, "network:\n  egress-deny:\n    - evil.example\n")
+	writeGroupFile(t, groupDir, "config.yaml", "cpus: 4\n")
+
+	initial, err := ComputeGroup(groupDir)
+	require.NoError(t, err)
+	approval := toApproval(initial)
+	require.True(t, Evaluate(initial, approval).Approved)
+	require.Equal(t, []string{"evil.example"}, resolverEgressDeny(t, cp))
+
+	writeGroupFile(t, groupDir, "config.yaml", "cpus: 4\nnetwork:\n  egress-deny: {}\n")
+	changed, err := ComputeGroup(groupDir)
+	require.NoError(t, err)
+	require.NotEqual(t, initial.Digest(), changed.Digest())
+	require.False(t, Evaluate(changed, approval).Approved)
+	require.Contains(t, launcherConfigEntries(changed), `raw-key ["network","egress-deny"]: {}`)
+	require.Empty(t, resolverEgressDeny(t, cp))
+}
+
+func resolverEgressDeny(t *testing.T, cp configpaths.ConfigPaths) []string {
+	t.Helper()
+	resolver, err := viperconfig.NewResolver(nil, cp, "")
+	require.NoError(t, err)
+	return resolver.Config().Network.EgressDeny
 }
 
 // TestComputeGroupRejectsCaseCollidingLauncherConfigKeys pins that a group

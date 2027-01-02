@@ -199,11 +199,13 @@ jobs:
       # microsandbox refuses such a storage root as vulnerable to path
       # substitution, and the runner image's /opt is group-writable (the
       # Makefile default /opt/asb-reuse failed with "catalog ancestor /opt
-      # permits path substitution"). $HOME's ancestors are not.
+      # permits path substitution"). $HOME's ancestors are not. Keep it short:
+      # the suite's /smoke root plus the 52-byte sandbox control-socket suffix
+      # must stay under the 104-byte sun_path limit.
       - name: Create the standing reuse root
         run: |
-          echo "MSB_REUSE_ROOT=$HOME/asb-reuse" >> "$GITHUB_ENV"
-          mkdir -p "$HOME/asb-reuse"
+          echo "MSB_REUSE_ROOT=$HOME/asb" >> "$GITHUB_ENV"
+          mkdir -p "$HOME/asb"
 
       # The prebuild runs with an isolated HOME (driver.IsolatedEnv), so Docker
       # would look for credentials in the isolated home and export the cache

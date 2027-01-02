@@ -79,6 +79,7 @@ var mcpLoginJourney = Journey{
 		And(StepAssertVMRestarted()),
 		When(StepCallMCPServer()),
 		And(StepAssertMCPCalledWithToken()),
+		And(OnlyOn(claudeCodeAgentName, StepAssertClaudeMCPListShowsServer())),
 		When(StepQuitToExit()),
 	},
 }

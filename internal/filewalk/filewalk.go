@@ -43,12 +43,13 @@ func WalkCapped(
 	filter func(rel string, isDir bool) bool,
 	visit func(Entry) error,
 ) error {
+	walkRoot := resolvedWalkRoot(root)
 	var reached []string
-	err := filepath.WalkDir(root, func(path string, d fs.DirEntry, err error) error {
+	err := filepath.WalkDir(walkRoot, func(path string, d fs.DirEntry, err error) error {
 		if err != nil {
 			return nil //nolint:nilerr // best-effort: skip entries the walk cannot read
 		}
-		rel, _ := filepath.Rel(root, path)
+		rel, _ := filepath.Rel(walkRoot, path)
 		if rel == "." {
 			return nil
 		}
@@ -61,19 +62,62 @@ func WalkCapped(
 		if d.IsDir() { // gomutants:disable BRANCH_IF reason="filter runs before the directory check and the directory branch above returns SkipDir, and WalkDir's root callback always yields isDir true, so the only directory reaching here is the pruned root"
 			return nil
 		}
-		data, mode, size, modTime, ok := readFile(path, maxReadBytes)
+		if isDirectorySymlink(path, d) {
+			return nil
+		}
+		entryPath := spelledWalkPath(root, walkRoot, path)
+		data, mode, size, modTime, ok := readFile(entryPath, maxReadBytes)
 		if !ok {
 			return nil
 		}
-		reached = append(reached, path)
-		return visit(Entry{Path: path, Rel: rel, Data: data, Mode: mode, Size: size, ModTime: modTime})
+		reached = append(reached, entryPath)
+		return visit(Entry{Path: entryPath, Rel: rel, Data: data, Mode: mode, Size: size, ModTime: modTime})
 	})
 	if err != nil {
 		return err
 	}
 	// An approved project file the walk would have taken but did not reach was
 	// deleted since the approval: that stops the run rather than going missing.
-	return projectguard.CheckListing(root, reached, func(rel string) bool { return selected(filter, rel) })
+	return projectguard.CheckListing(walkRoot, reached, func(rel string) bool { return selected(filter, rel) })
+}
+
+// resolvedWalkRoot resolves root when root itself is a symlink to a directory,
+// so the walk mirrors the tree the snippet readers list. A missing root or a
+// non-directory link stays as spelled.
+func resolvedWalkRoot(root string) string {
+	info, err := os.Lstat(root)
+	if err != nil || info.Mode()&fs.ModeSymlink == 0 {
+		return root
+	}
+	resolved, err := filepath.EvalSymlinks(root)
+	if err != nil {
+		return root
+	}
+	info, err = os.Stat(resolved)
+	if err != nil || !info.IsDir() {
+		return root
+	}
+	return resolved
+}
+
+// spelledWalkPath maps a path visited under walkRoot back under the spelled
+// root, so entries keep the path the readers name while following a root link.
+func spelledWalkPath(root, walkRoot, path string) string {
+	if root == walkRoot {
+		return path
+	}
+	rel, _ := filepath.Rel(walkRoot, path)
+	return filepath.Join(root, rel)
+}
+
+// isDirectorySymlink reports whether entry is a symlink to a directory. The
+// walk skips it before reading, matching the projection, which omits it.
+func isDirectorySymlink(path string, entry fs.DirEntry) bool {
+	if entry.Type()&fs.ModeSymlink == 0 {
+		return false
+	}
+	info, err := os.Stat(path)
+	return err == nil && info.IsDir()
 }
 
 // selected reports whether filter takes the file at rel: every directory

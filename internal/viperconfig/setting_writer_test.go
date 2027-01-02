@@ -979,10 +979,11 @@ func TestWriteSettingForTargetPicksLiteralOverrideShape(t *testing.T) {
 	}
 }
 
-// TestWriteSettingForTargetKeepsNestedWriteForLiteralPrefixInOwnerDir pins that
-// when the owner is the target directory, a literal dotted mapping prefix is
-// edited in place through its nested child instead of gaining a new literal key.
-func TestWriteSettingForTargetKeepsNestedWriteForLiteralPrefixInOwnerDir(t *testing.T) {
+// TestWriteSettingForTargetEditsLiteralPrefixInPlaceInOwnerDir pins that when
+// the owner is the target directory, a key under a literal dotted mapping prefix
+// is edited in place through that prefix rather than adding a shadowed nested
+// mapping.
+func TestWriteSettingForTargetEditsLiteralPrefixInPlaceInOwnerDir(t *testing.T) {
 	configpathstest.WithMockConfigPaths(t)
 	cp := configpaths.Get()
 	ownerDir := cp.UserConfigDir()
@@ -991,9 +992,54 @@ func TestWriteSettingForTargetKeepsNestedWriteForLiteralPrefixInOwnerDir(t *test
 	if err := WriteSettingForTarget(cp, settingSlug, ownerDir, "a.b.c", true); err != nil {
 		t.Fatalf("WriteSettingForTarget: %v", err)
 	}
-	want := "a.b:\n  c: false\na:\n  b:\n    c: true\n"
+	want := "a.b:\n  c: true\n"
 	if got := readTestFile(t, filepath.Join(ownerDir, "config.yaml")); got != want {
-		t.Errorf("config = %q, want nested write %q", got, want)
+		t.Errorf("config = %q, want in-place edit %q", got, want)
+	}
+	if value, ok := SettingValue(cp, settingSlug, "a.b.c"); !ok || value != true {
+		t.Errorf("SettingValue(a.b.c) = %v, %v; want true, true", value, ok)
+	}
+}
+
+// TestWriteSettingCreatesMissingChildUnderLiteralPrefix pins that a write whose
+// literal dotted mapping prefix exists but lacks the child creates the child
+// beneath that prefix instead of beside it.
+func TestWriteSettingCreatesMissingChildUnderLiteralPrefix(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	cp := configpaths.Get()
+	dir := cp.UserConfigDir()
+	testutil.WriteFile(t, dir, "config.yaml", "a.b:\n  d: false\n")
+
+	if err := WriteSetting(dir, "a.b.c", true); err != nil {
+		t.Fatalf("WriteSetting: %v", err)
+	}
+	want := "a.b:\n  d: false\n  c: true\n"
+	if got := readTestFile(t, filepath.Join(dir, "config.yaml")); got != want {
+		t.Errorf("config = %q, want child under literal prefix %q", got, want)
+	}
+	if value, ok := SettingValue(cp, settingSlug, "a.b.c"); !ok || value != true {
+		t.Errorf("SettingValue(a.b.c) = %v, %v; want true, true", value, ok)
+	}
+}
+
+// TestWriteSettingFallsBackToShorterLiteralPrefix pins that when a longer
+// literal prefix cannot resolve the remaining path, the edit follows the
+// shorter literal prefix viper resolves instead.
+func TestWriteSettingFallsBackToShorterLiteralPrefix(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	cp := configpaths.Get()
+	dir := cp.UserConfigDir()
+	testutil.WriteFile(t, dir, "config.yaml", "a.b:\n  d: false\na:\n  b.c: false\n")
+
+	if err := WriteSetting(dir, "a.b.c", true); err != nil {
+		t.Fatalf("WriteSetting: %v", err)
+	}
+	want := "a.b:\n  d: false\na:\n  b.c: true\n"
+	if got := readTestFile(t, filepath.Join(dir, "config.yaml")); got != want {
+		t.Errorf("config = %q, want shorter literal prefix edit %q", got, want)
+	}
+	if value, ok := SettingValue(cp, settingSlug, "a.b.c"); !ok || value != true {
+		t.Errorf("SettingValue(a.b.c) = %v, %v; want true, true", value, ok)
 	}
 }
 
