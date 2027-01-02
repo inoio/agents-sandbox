@@ -8,7 +8,7 @@ import (
 	"github.com/inoio/agents-sandbox/internal/devtool/classify"
 )
 
-const classifyChangesHelp = `devtool classify-changes - classify a changed-file list into code, exec, and harness flags.
+const classifyChangesHelp = `devtool classify-changes - classify a changed-file list into code, exec, harness, and image flags.
 
 Usage:
   devtool classify-changes <changed-files-list>
@@ -18,10 +18,13 @@ Reads newline-separated paths from the named file and prints exactly:
   code=<true|false>
   exec=<true|false>
   harness=<true|false>
+  image=<true|false>
 
 ` + "`code`" + ` is false iff every path is inert. ` + "`exec`" + ` is true when code is true or a
 path is under docs/. ` + "`harness`" + ` is true when a path can affect a real harness
-start or the msb suite wiring.
+start or the msb suite wiring. ` + "`image`" + ` is true when a path can change the rendered
+runner image bytes. ` + "`go.mod`" + `, ` + "`Makefile`" + `, host notify assets, and non-rendering
+sandbox state or docker helpers are excluded.
 
 Options:
   -h, --help   Show this help.
@@ -51,10 +54,11 @@ func runClassifyChanges(args []string, stdout, stderr io.Writer) int {
 	result := classify.Paths(classify.Lines(string(content)))
 	_, writeErr := fmt.Fprintf(
 		stdout,
-		"code=%t\nexec=%t\nharness=%t\n",
+		"code=%t\nexec=%t\nharness=%t\nimage=%t\n",
 		result.Code,
 		result.Exec,
 		result.Harness,
+		result.Image,
 	)
 	if writeErr != nil {
 		fmt.Fprintf(stderr, "classify-changes: cannot write output: %v\n", writeErr)
