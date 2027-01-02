@@ -41,10 +41,10 @@ type lineTexts struct {
 }
 
 func (u *importUnit) lineTexts(walk UnitWalk) *lineTexts {
-	return newLineTexts(u.settings, u.request.Files, walk)
+	return newLineTexts(u.settings, u.request.Files, walk, u.request.Policy)
 }
 
-func newLineTexts(settings []unitSetting, files []UnitFile, walk UnitWalk) *lineTexts {
+func newLineTexts(settings []unitSetting, files []UnitFile, walk UnitWalk, policy TransferPolicy) *lineTexts {
 	texts := &lineTexts{
 		files:        map[string][]byte{},
 		secrets:      nil,
@@ -62,17 +62,41 @@ func newLineTexts(settings []unitSetting, files []UnitFile, walk UnitWalk) *line
 		documents[setting.file] = setting.document
 	}
 	for file, document := range documents {
-		texts.addLocated(locatedCredentialsAt(document, paths[file]))
+		texts.addLocated(withoutProviderNameCredentials(locatedCredentialsAt(document, paths[file]), policy))
 	}
-	texts.addLocated(walk.checkedOnlyLocatedCredentials())
+	texts.addLocated(withoutProviderNameCredentials(walk.checkedOnlyLocatedCredentials(), policy))
 	for _, member := range walk.Copied() {
 		texts.stored[member.File.Path] = member.Result.stored
 		// An empty value would hide every text.
 		texts.secrets = append(texts.secrets, slices.DeleteFunc(
 			slices.Clone(member.Result.storedValues), func(value string) bool { return value == "" })...)
-		texts.addLocated(member.Result.removedCredentials)
+		texts.addLocated(withoutProviderNameCredentials(member.Result.removedCredentials, policy))
 	}
 	return texts
+}
+
+// withoutProviderNameCredentials drops the possible credentials that are a
+// provider's own name: pi's Ollama dummy beside its entry, and every literal a
+// provider's credential field spells that equals the provider's id, stay in
+// the copy in plain text outside the credential field (providerNameValues), so
+// the entry's paths, its display name, and the selectors naming it print it.
+// A value that became a secret stays in the stored list, which this drops
+// nothing of, and keeps hiding it.
+func withoutProviderNameCredentials(credentials []locatedCredential, policy TransferPolicy) []locatedCredential {
+	return slices.DeleteFunc(slices.Clone(credentials), func(credential locatedCredential) bool {
+		return isProviderNameCredential(policy, credential)
+	})
+}
+
+// isProviderNameCredential reports whether a possible credential is the
+// provider's own name: its value equals the id of the provider entry its
+// location lies in.
+func isProviderNameCredential(policy TransferPolicy, credential locatedCredential) bool {
+	provider := credential.provider
+	if provider == "" {
+		provider = providerOfPath(policy, credential.path)
+	}
+	return provider != "" && credential.value == provider
 }
 
 func (t *lineTexts) addLocated(found []locatedCredential) {
@@ -98,7 +122,7 @@ func writeBackSettingLines(
 		unitSettings = append(unitSettings,
 			unitSetting{file: policy.ManagedFile(), document: document, part: part})
 	}
-	texts := newLineTexts(unitSettings, files, walk)
+	texts := newLineTexts(unitSettings, files, walk, policy)
 	var settings []ImportSetting
 	for _, setting := range unitSettings {
 		if !slices.ContainsFunc(changes, setting.part.containsChange) {

@@ -651,7 +651,10 @@ against pi 1.12.0 (pi 1.12.0's own published schema and sources), file by file f
   headers), with the endpoint rules the [provider endpoints](#provider-endpoints) section describes for localhost and
   host-gateway routes, and the fields pi composes or routes around (`compat`, `oauth`, image model overrides, sampling
   tables, per-model `baseUrl`, `cost.tiers`) left out with their reason. An `apiKey` or credential header travels as a
-  secret like any other provider key.
+  secret like any other provider key. A provider pi builds in keeps pi's own endpoint: a `baseUrl` that repeats pi
+  1.12.0's own default URL for that id (`https://openrouter.ai/api/v1` for `openrouter`, a trailing slash apart)
+  moves nothing, so the entry imports and its key decides like any other, while any other `baseUrl` on a built-in id
+  refuses with the reason that the endpoint moved off the one pi reaches.
 - The MCP file reviews remote HTTP servers with a plain `url` (`type` `http` or `streamable-http`), their `enabled`,
   `exposure`, `toolExposure`, `description`, `timeout` and `protocol` fields, and their headers; stdio servers are left
   out with the reason `runs a program`, and so are `oauth.clientSecret`, `auth.provider`, and pi's own auth metadata. A
