@@ -279,29 +279,31 @@ func codexModelProviderConsent(
 		lookupMember(ctx.Document, codexConfigUnit().ProviderKey, provider) == nil {
 		return Consent{}, false
 	}
+	// targeted names the provider the change sets or targets, resolved from
+	// the document alone: a dependency check reads it whether or not a consent
+	// can be asked, so every refusal below keeps it.
+	targeted := Consent{Kind: ConsentProvider, Provider: provider, Host: "", EnvVar: "", Integration: ""}
 	if !slices.Contains(codexBuiltInProviders, provider) && !codexProviderInCurrent(ctx, provider) {
-		if codexProviderIsNew(ctx.Baseline, ctx.Current, provider) {
-			return Consent{
-				Kind: ConsentProvider, Provider: provider, Host: "", EnvVar: "", Integration: "",
-			}, true
+		if !codexProviderIsNew(ctx.Baseline, ctx.Current, provider) {
+			// A target whose entry the launch config dropped since the session
+			// started cannot be named: the saved config loses the entry, so the
+			// change refuses as any other one does.
+			return targeted, false
 		}
-		// A target whose entry the launch config dropped since the session
-		// started cannot be named: the saved config loses the entry, so the
-		// change refuses as any other one does.
-		return Consent{}, false
+		return targeted, true
 	}
 	if len(keyPath) != 1 || keyPath[0] != keyCodexModelProvider {
-		return Consent{}, false
+		return targeted, false
 	}
 	if !slices.Contains(codexBuiltInProviders, provider) {
 		entry := append([]string{codexConfigUnit().ProviderKey}, provider)
 		if comparison, _ := ctx.Baseline.Compare(entry, lookupMember(ctx.Document, entry...)); comparison != NodeEqual {
-			return Consent{}, false
+			return targeted, false
 		}
 	}
 	previous, ok := codexPreviousTarget(ctx, []string{keyCodexModelProvider}, "openai")
 	if !ok || previous == provider {
-		return Consent{}, false
+		return targeted, false
 	}
 	return Consent{
 		Kind: ConsentModelMove, Provider: provider, Host: "", EnvVar: "", Integration: previous,

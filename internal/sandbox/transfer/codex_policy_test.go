@@ -202,7 +202,9 @@ func codexConsentContext(t *testing.T, baseline, candidate, current string) *Pol
 // is the launch config's value while the baseline records it and `openai` when
 // neither holds one, that a target the launch config dropped, whose old target
 // the launch config lost, or whose entry moved on asks nothing, and that the
-// model row asks only about a new provider.
+// model row asks only about a new provider. A refusal still names the provider
+// the document resolves, so a dependency check sees the target whether or not
+// a consent can be asked.
 func TestCodexModelProviderConsentAsksAboutASwitch(t *testing.T) {
 	t.Parallel()
 	for name, test := range map[string]struct {
@@ -233,6 +235,7 @@ func TestCodexModelProviderConsentAsksAboutASwitch(t *testing.T) {
 				`base_url = "https://dove.example/v1"`,
 				`base_url = "https://moved.example/v1"`, 1),
 			current: codexProviderSwitchBaseline,
+			want:    Consent{Kind: ConsentProvider, Provider: "dove"},
 		},
 		"switch to a new provider": {
 			candidate: codexProviderSwitchCandidate("fresh") +
@@ -254,20 +257,24 @@ func TestCodexModelProviderConsentAsksAboutASwitch(t *testing.T) {
 		},
 		"no switch": {
 			candidate: codexProviderSwitchBaseline, current: codexProviderSwitchBaseline,
+			want: Consent{Kind: ConsentProvider, Provider: "corp"},
 		},
 		"switch whose launch provider moved on": {
 			candidate: codexProviderSwitchCandidate("dove"),
 			current: strings.Replace(
 				codexProviderSwitchBaseline, `model_provider = "corp"`, `model_provider = "openai"`, 1),
+			want: Consent{Kind: ConsentProvider, Provider: "dove"},
 		},
 		"switch whose target the launch config dropped": {
 			candidate: codexProviderSwitchCandidate("dove"),
 			current:   "model = \"gpt-5\"\nmodel_provider = \"corp\"\n" + corpProvider(),
+			want:      Consent{Kind: ConsentProvider, Provider: "dove"},
 		},
 		"switch whose launch config dropped the setting": {
 			candidate: codexProviderSwitchCandidate("dove"),
 			current: strings.Replace(
 				codexProviderSwitchBaseline, "model_provider = \"corp\"\n", "", 1),
+			want: Consent{Kind: ConsentProvider, Provider: "dove"},
 		},
 		"switch whose launch provider is unshowable": {
 			candidate: codexProviderSwitchCandidate("dove"),
@@ -275,6 +282,7 @@ func TestCodexModelProviderConsentAsksAboutASwitch(t *testing.T) {
 				unshowable := codexProviderSwitchCandidate("corp-abcdef0123456789")
 				return codexConsentContext(t, unshowable, candidate, unshowable)
 			},
+			want: Consent{Kind: ConsentProvider, Provider: "dove"},
 		},
 		"switch without a baseline or launch config": {
 			candidate: codexProviderSwitchCandidate("ollama"),
@@ -285,11 +293,13 @@ func TestCodexModelProviderConsentAsksAboutASwitch(t *testing.T) {
 					Direction: TransferWriteBack, Document: codexConsentDocument(t, codexProviderSwitchCandidate("ollama")),
 				}
 			},
+			want: Consent{Kind: ConsentProvider, Provider: "ollama"},
 		},
 		"model row asks only about a new provider": {
 			candidate: codexProviderSwitchCandidate("dove"),
 			current:   codexProviderSwitchBaseline,
 			path:      []string{"model"},
+			want:      Consent{Kind: ConsentProvider, Provider: "dove"},
 		},
 		"model row asks about a new provider": {
 			candidate: codexProviderSwitchCandidate("fresh") +
