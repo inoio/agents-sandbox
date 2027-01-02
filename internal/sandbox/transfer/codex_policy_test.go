@@ -48,7 +48,30 @@ func codexWriteBackSelecting(
 	return WriteBack(WriteBackRequest{
 		Policy: policy, Baseline: fingerprint,
 		Files:         []UnitFile{{Path: codexConfigPath, Content: []byte(candidate)}},
-		SelectedParts: selectedParts,
+		SelectedParts: selectedParts, Current: baselineEffect,
+	})
+}
+
+// codexWriteBackWithCurrent writes the save beside a launch config that no
+// longer holds the baseline value at keyPath.
+func codexWriteBackWithCurrent(t *testing.T, baseline, candidate, current string) WriteBackResult {
+	t.Helper()
+	policy, ok := WriteBackPolicyFor(codexPolicyName)
+	require.True(t, ok)
+	baselineEffect, refusal := UnitEffect(policy, []UnitFile{{
+		Path: codexConfigPath, Content: []byte(baseline),
+	}})
+	require.Nil(t, refusal)
+	fingerprint, err := FingerprintEffect(policy, baselineEffect)
+	require.NoError(t, err)
+	currentEffect, refusal := UnitEffect(policy, []UnitFile{{
+		Path: codexConfigPath, Content: []byte(current),
+	}})
+	require.Nil(t, refusal)
+	return WriteBack(WriteBackRequest{
+		Policy: policy, Baseline: fingerprint,
+		Files:   []UnitFile{{Path: codexConfigPath, Content: []byte(candidate)}},
+		Current: currentEffect,
 	})
 }
 
@@ -116,61 +139,334 @@ func TestCodexProviderEntryOnlyNamesUserConfiguredProviders(t *testing.T) {
 	require.Equal(t, []string{"model_providers", "corp"}, policy.ProviderEntry("corp"))
 }
 
-func TestCodexModelProviderConsentUsesOnlyAvailableProviders(t *testing.T) {
-	for _, test := range []struct {
-		name     string
-		document string
-		provider string
+// codexConsentDocument parses a TOML config the consent tests read.
+func codexConsentDocument(t *testing.T, document string) *configdecode.TransferDocument {
+	t.Helper()
+	parsed, err := configdecode.ParseTransfer(configdecode.FormatTOML, []byte(document), readback.MaxHashedBytes)
+	require.NoError(t, err)
+	return parsed
+}
+
+// codexConsentBaseline fingerprints a TOML config the consent tests read.
+func codexConsentBaseline(t *testing.T, baseline string) EffectFingerprint {
+	t.Helper()
+	policy, ok := WriteBackPolicyFor(codexPolicyName)
+	require.True(t, ok)
+	fingerprint, err := FingerprintEffect(policy, codexConsentDocument(t, baseline))
+	require.NoError(t, err)
+	return fingerprint
+}
+
+const codexProviderSwitchBaseline = `model = "gpt-5"
+model_provider = "corp"
+
+[model_providers.corp]
+base_url = "https://llm.corp.example/v1"
+
+[model_providers.dove]
+base_url = "https://dove.example/v1"
+`
+
+// codexProviderSwitchCandidate is the provider-switch baseline with the target
+// switched and every other row, the entry of both targets included, unchanged.
+func codexProviderSwitchCandidate(target string) string {
+	return `model = "gpt-5"
+model_provider = "` + target + `"
+
+[model_providers.corp]
+base_url = "https://llm.corp.example/v1"
+
+[model_providers.dove]
+base_url = "https://dove.example/v1"
+`
+}
+
+// codexConsentContext is the context a save gives a consent row: the candidate
+// document, the baseline fingerprint of baseline, and the launcher config's
+// document at current, or none when current is empty.
+func codexConsentContext(t *testing.T, baseline, candidate, current string) *PolicyContext {
+	t.Helper()
+	var currentDocument *configdecode.TransferDocument
+	if current != "" {
+		currentDocument = codexConsentDocument(t, current)
+	}
+	//exhaustruct:ignore // a consent context reads these fields only
+	return &PolicyContext{
+		Direction: TransferWriteBack, Document: codexConsentDocument(t, candidate),
+		Baseline: codexConsentBaseline(t, baseline), Current: currentDocument,
+	}
+}
+
+// TestCodexModelProviderConsentAsksAboutASwitch pins that the model_provider
+// row asks about a switch the launch config still serves, that the old target
+// is the launch config's value while the baseline records it, that a target
+// the launch config dropped or whose old target the launch config lost asks
+// nothing, and that the model row asks only about a new provider.
+func TestCodexModelProviderConsentAsksAboutASwitch(t *testing.T) {
+	t.Parallel()
+	for name, test := range map[string]struct {
+		candidate, current string
+		extra              []string
+		// context builds the context when the default one does not have the
+		// shape the call under test needs.
+		context func(t *testing.T, candidate string) *PolicyContext
+		path    []string
+		want    Consent
+		wantOK  bool
 	}{
-		{name: "default provider", document: `model = "gpt-5"`, provider: "openai"},
-		{name: "built-in provider", document: `model_provider = "gcp"`, provider: "gcp"},
-		{
-			name:     "configured provider",
-			document: "model_provider = \"corp\"\n" + corpProvider(`name = "Corp"`),
-			provider: "corp",
+		"switch to a built-in provider": {
+			candidate: codexProviderSwitchCandidate("ollama"),
+			current:   codexProviderSwitchBaseline,
+			want:      Consent{Kind: ConsentModelMove, Provider: "ollama", Integration: "corp"},
+			wantOK:    true,
+		},
+		"switch to an unchanged entry": {
+			candidate: codexProviderSwitchCandidate("dove"),
+			current:   codexProviderSwitchBaseline,
+			want:      Consent{Kind: ConsentModelMove, Provider: "dove", Integration: "corp"},
+			wantOK:    true,
+		},
+		"switch to a new provider": {
+			candidate: codexProviderSwitchCandidate("fresh") +
+				"[model_providers.fresh]\nbase_url = \"https://fresh.example/v1\"\n",
+			current: codexProviderSwitchBaseline,
+			want:    Consent{Kind: ConsentProvider, Provider: "fresh"},
+			wantOK:  true,
+		},
+		"no switch": {
+			candidate: codexProviderSwitchBaseline, current: codexProviderSwitchBaseline,
+		},
+		"switch whose launch provider moved on": {
+			candidate: codexProviderSwitchCandidate("dove"),
+			current: strings.Replace(
+				codexProviderSwitchBaseline, `model_provider = "corp"`, `model_provider = "openai"`, 1),
+		},
+		"switch whose target the launch config dropped": {
+			candidate: codexProviderSwitchCandidate("dove"),
+			current:   "model = \"gpt-5\"\nmodel_provider = \"corp\"\n" + corpProvider(),
+		},
+		"switch without a baseline or launch config": {
+			candidate: codexProviderSwitchCandidate("ollama"),
+			current:   codexProviderSwitchBaseline,
+			context: func(t *testing.T, _ string) *PolicyContext {
+				//exhaustruct:ignore // the walk and the saved check call it so
+				return &PolicyContext{
+					Direction: TransferWriteBack, Document: codexConsentDocument(t, codexProviderSwitchCandidate("ollama")),
+				}
+			},
+		},
+		"model row asks only about a new provider": {
+			candidate: codexProviderSwitchCandidate("dove"),
+			current:   codexProviderSwitchBaseline,
+			path:      []string{"model"},
+		},
+		"model row asks about a new provider": {
+			candidate: codexProviderSwitchCandidate("fresh") +
+				"[model_providers.fresh]\nbase_url = \"https://fresh.example/v1\"\n",
+			current: codexProviderSwitchBaseline,
+			path:    []string{"model"},
+			want:    Consent{Kind: ConsentProvider, Provider: "fresh"},
+			wantOK:  true,
 		},
 	} {
-		t.Run(test.name, func(t *testing.T) {
-			document, err := configdecode.ParseTransfer(
-				configdecode.FormatTOML, []byte(test.document), readback.MaxHashedBytes,
-			)
-			require.NoError(t, err)
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			path := test.path
+			if path == nil {
+				path = []string{"model_provider"}
+			}
+			ctx := codexConsentContext(t, codexProviderSwitchBaseline, test.candidate, test.current)
+			if test.context != nil {
+				ctx = test.context(t, test.candidate)
+			}
 
-			consent, ok := codexModelProviderConsent(
-				opencode2Policy{}, nil, nil, &PolicyContext{Document: document},
-			)
+			consent, ok := codexModelProviderConsent(opencode2Policy{}, path, nil, ctx)
 
-			require.True(t, ok)
-			require.Equal(t, Consent{
-				Kind: ConsentProvider, Provider: test.provider, Host: "", Integration: "", EnvVar: "",
-			}, consent)
+			require.Equal(t, test.wantOK, ok, "consent: %+v", consent)
+			require.Equal(t, test.want, consent)
 		})
 	}
 }
 
-func TestCodexModelProviderConsentRejectsMissingOrInvalidProviderContext(t *testing.T) {
-	_, ok := codexModelProviderConsent(opencode2Policy{}, nil, nil, nil)
-	require.False(t, ok)
-
-	_, ok = codexModelProviderConsent(opencode2Policy{}, nil, nil, &PolicyContext{})
-	require.False(t, ok)
-
-	for name, source := range map[string]string{
-		"unknown provider":    `model_provider = "corp"`,
-		"non-string provider": `model_provider = true`,
+// TestCodexProfileSwitchConsentNamesBothProfiles pins the profile switch
+// consent: it names the old and the new profile, that none was active before,
+// and that a launch config that moved, an unshowable profile, and a path with
+// segments ask nothing.
+func TestCodexProfileSwitchConsentNamesBothProfiles(t *testing.T) {
+	t.Parallel()
+	const baseline = "model = \"gpt-5\"\nprofile = \"work\"\n[profiles.work]\nmodel = \"gpt-5\"\n"
+	const profileless = "model = \"gpt-5\"\n[profiles.work]\nmodel = \"gpt-5\"\n"
+	candidateOf := func(source, profile string) string {
+		return strings.Replace(source, `profile = "work"`, "profile = \""+profile+"\"", 1)
+	}
+	for name, test := range map[string]struct {
+		baseline, candidate, current string
+		node                         *configdecode.TransferValue
+		path                         []string
+		want                         Consent
+		wantOK                       bool
+	}{
+		"switch": {
+			baseline:  baseline,
+			candidate: candidateOf(baseline, "home"),
+			current:   baseline,
+			want:      Consent{Kind: ConsentProfileMove, Provider: "home", Integration: "work"},
+			wantOK:    true,
+		},
+		"first profile": {
+			baseline: profileless,
+			candidate: strings.Replace(profileless,
+				`model = "gpt-5"`, "model = \"gpt-5\"\nprofile = \"home\"", 1),
+			current: profileless,
+			want:    Consent{Kind: ConsentProfileMove, Provider: "home", Integration: "", EnvVar: ""},
+			wantOK:  true,
+		},
+		"no switch": {
+			baseline:  baseline,
+			candidate: baseline, current: baseline,
+		},
+		"launch profile moved on": {
+			baseline:  baseline,
+			candidate: candidateOf(baseline, "home"),
+			current:   strings.Replace(baseline, `profile = "work"`, `profile = "other"`, 1),
+		},
+		"the launch config dropped the profile": {
+			baseline:  baseline,
+			candidate: candidateOf(baseline, "home"),
+			current:   profileless,
+		},
+		"unshowable target": {
+			baseline:  baseline,
+			candidate: candidateOf(baseline, "corp-abcdef0123456789"),
+			current:   baseline,
+		},
+		"non-string target": {
+			baseline:  baseline,
+			candidate: strings.Replace(baseline, `profile = "work"`, "[profile]\nname = \"home\"", 1),
+			current:   baseline,
+			node:      objectNode(t),
+		},
+		"nested path": {
+			baseline:  baseline,
+			candidate: baseline,
+			current:   baseline,
+			path:      []string{"profile", "x"},
+		},
 	} {
 		t.Run(name, func(t *testing.T) {
-			document, err := configdecode.ParseTransfer(
-				configdecode.FormatTOML, []byte(source), readback.MaxHashedBytes,
-			)
-			require.NoError(t, err)
-			if name == "non-string provider" {
-				lookupMember(document, "model_provider").Scalar = "openai"
+			t.Parallel()
+			path := test.path
+			if path == nil {
+				path = []string{keyCodexProfile}
+			}
+			node := test.node
+			if node == nil {
+				node = lookupMember(codexConsentDocument(t, test.candidate), path...)
+			}
+			ctx := codexConsentContext(t, test.baseline, test.candidate, test.current)
+
+			consent, ok := codexProfileSwitchConsent(opencode2Policy{}, path, node, ctx)
+
+			require.Equal(t, test.wantOK, ok, "consent: %+v", consent)
+			require.Equal(t, test.want, consent)
+		})
+	}
+}
+
+// objectNode is a table value for a consent row that is no scalar.
+func objectNode(t *testing.T) *configdecode.TransferValue {
+	t.Helper()
+	node := lookupMember(codexConsentDocument(t, "[profile]\nname = \"home\"\n"), keyCodexProfile)
+	require.NotNil(t, node)
+	return node
+}
+
+// consent: it names the old and the new profile, that none was active before,
+// and that a launch config that moved, an unshowable profile, and a path with
+// segments ask nothing.
+// TestCodexProfilesTableConsentRefusesItsLimits pins that the profiles-table
+// consent asks for a changed or added table, without an endpoint or key of a
+// provider the baseline holds, without a program, and without an endpoint the
+// policy would refuse.
+func TestCodexProfilesTableConsentRefusesItsLimits(t *testing.T) {
+	t.Parallel()
+	const baseline = `profile = "work"
+[model_providers.corp]
+base_url = "https://llm.corp.example/v1"
+[profiles.work]
+model = "gpt-5"
+model_provider = "corp"
+[profiles.work.model_providers.work-corp]
+base_url = "https://profile.good.example/v1"
+env_key = "CORP_PROFILE_KEY"
+`
+	const freshEntry = "[profiles.home.model_providers.fresh]\nbase_url = \"%s\"\n"
+	for name, test := range map[string]struct {
+		candidate string
+		wantOK    bool
+	}{
+		"changed value in a profile": {
+			candidate: strings.Replace(baseline, `model = "gpt-5"`, `model = "gpt-5.6"`, 1),
+			wantOK:    true,
+		},
+		"added provider entry in a new profile": {
+			candidate: baseline + "[profiles.home.model_providers.fresh]\n" +
+				"base_url = \"https://fresh.example/v1\"\nenv_key = \"FRESH_KEY\"\n",
+			wantOK: true,
+		},
+		"unchanged endpoint of a held profile provider still asks beside a change": {
+			candidate: baseline + "[profiles.credit]\nmodel_reasoning_effort = \"high\"\n",
+			wantOK:    true,
+		},
+		"changed endpoint of a held profile provider": {
+			candidate: strings.Replace(
+				baseline, "https://profile.good.example/v1", "https://profile.changed.example/v1", 1),
+		},
+		"changed key of a held profile provider": {
+			candidate: strings.Replace(baseline, `env_key = "CORP_PROFILE_KEY"`, `env_key = "CORP_OTHER_KEY"`, 1),
+		},
+		"added endpoint to a held profile": {
+			candidate: strings.Replace(baseline, `model_provider = "corp"`,
+				"model_provider = \"corp\"\nbase_url = \"https://profile.changed.example/v1\"", 1),
+		},
+		"literal key value in a new entry": {
+			candidate: baseline + fmt.Sprintf(freshEntry, "https://fresh.example/v1") +
+				"env_key = \"sk-abc123def4567890\"\n",
+		},
+		"http endpoint in a new entry": {
+			candidate: baseline + fmt.Sprintf(freshEntry, "http://plain.example/v1"),
+		},
+		"token-returning endpoint path in a new entry": {
+			candidate: baseline + fmt.Sprintf(freshEntry, "https://fresh.example/tokens/preview"),
+		},
+		"command added to a profile": {
+			candidate: baseline + "[profiles.home.mcp_servers.dev]\ncommand = \"/bin/run-tool\"\n",
+		},
+		"notify added to a profile": {
+			candidate: baseline + "[profiles.home]\nnotify = [\"/bin/notify\"]\n",
+		},
+		"without a baseline": {
+			candidate: strings.Replace(baseline, `model = "gpt-5"`, `model = "gpt-5.6"`, 1),
+			// context below replaces the baseline.
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			ctx := codexConsentContext(t, baseline, test.candidate, "")
+			ctx.Current = nil
+			if name == "without a baseline" {
+				//exhaustruct:ignore // the lack of a baseline is the case here
+				ctx = &PolicyContext{Direction: TransferWriteBack, Document: codexConsentDocument(t, test.candidate)}
 			}
 
-			_, ok := codexModelProviderConsent(opencode2Policy{}, nil, nil, &PolicyContext{Document: document})
+			consent, ok := codexProfilesTableConsent(
+				opencode2Policy{}, []string{"profiles"}, nil, ctx,
+			)
 
-			require.False(t, ok)
+			require.Equal(t, test.wantOK, ok, "consent: %+v", consent)
+			if ok {
+				require.Equal(t, Consent{Kind: ConsentProfiles}, consent)
+			}
 		})
 	}
 }
@@ -327,10 +623,6 @@ base_url = "https://llm.corp.example/v1"
 func TestCodexWriteBackRefusesAChangedFixedSetting(t *testing.T) {
 	t.Parallel()
 	for name, test := range map[string]struct{ baseline, candidate string }{
-		"model provider": {
-			baseline:  `model = "gpt-5"` + "\n" + `model_provider = "openai"`,
-			candidate: `model = "gpt-5"` + "\n" + `model_provider = "ollama"`,
-		},
 		"provider entry": {
 			baseline: "model = \"gpt-5\"\nmodel_provider = \"corp\"\n" + corpProvider(`name = "Corp"`),
 			candidate: "model = \"gpt-5\"\nmodel_provider = \"corp\"\n" +
@@ -667,21 +959,11 @@ func TestCodexWriteBackRefusesSecuritySettingsChangedToTables(t *testing.T) {
 			baseline:  `profile = "work"`,
 			candidate: "[profile]\nname = \"other\"",
 		},
-		"profile model provider": {
-			baseline:  "profile = \"work\"\n[profiles.work]\nmodel_provider = \"corp\"",
-			candidate: "profile = \"work\"\n[profiles.work.model_provider]\nname = \"openai\"",
-		},
 		"profile provider endpoint": {
 			baseline: "profile = \"work\"\n[profiles.work.model_providers.corp]\n" +
 				"base_url = \"https://good.example/v1\"",
 			candidate: "profile = \"work\"\n[profiles.work.model_providers.corp]\n" +
 				"base_url = { url = \"https://other.example/v1\" }",
-		},
-		"profile model providers table": {
-			baseline: "profile = \"work\"\n[profiles.work.model_providers.corp]\n" +
-				"base_url = \"https://good.example/v1\"",
-			candidate: "profile = \"work\"\n[profiles.work]\n" +
-				"model_providers = { corp = \"not-a-provider-table\" }",
 		},
 		"profile OpenAI endpoint": {
 			baseline: "profile = \"work\"\n[profiles.work]\nopenai_base_url = \"https://good.example/v1\"",
@@ -710,14 +992,6 @@ func TestCodexWriteBackRefusesSecuritySettingsChangedToTables(t *testing.T) {
 func TestCodexWriteBackRefusesChangedProfileSecuritySettings(t *testing.T) {
 	t.Parallel()
 	for name, test := range map[string]struct{ baseline, candidate string }{
-		"active profile": {
-			baseline:  `profile = "work"`,
-			candidate: `profile = "personal"`,
-		},
-		"profile model provider": {
-			baseline:  "profile = \"work\"\n[profiles.work]\nmodel_provider = \"corp\"",
-			candidate: "profile = \"work\"\n[profiles.work]\nmodel_provider = \"openai\"",
-		},
 		"profile provider entry": {
 			baseline: "profile = \"work\"\n[profiles.work.model_providers.corp]\n" +
 				"base_url = \"https://good.example/v1\"",
@@ -792,6 +1066,299 @@ func TestCodexCheckSavedRefusesProfileSecuritySettings(t *testing.T) {
 			managed := []byte("model = \"gpt-5.6\"\nprofile = \"work\"\n" + setting)
 
 			require.NotEmpty(t, result.CheckSaved(managed, result.Changes))
+		})
+	}
+}
+
+// TestCodexWriteBackAsksAboutAModelProviderSwitch pins the ask of a
+// model_provider switch: one line, naming old and new target, that the consent
+// machinery writes only when chosen.
+func TestCodexWriteBackAsksAboutAModelProviderSwitch(t *testing.T) {
+	t.Parallel()
+	const baseline = codexProviderSwitchBaseline
+	for name, test := range map[string]struct {
+		candidate string
+		consents  []Consent
+		changes   [][]string
+	}{
+		"switch to a built-in provider": {
+			candidate: codexProviderSwitchCandidate("ollama"),
+			consents:  []Consent{{Kind: ConsentModelMove, Provider: "ollama", Integration: "corp"}},
+			changes:   [][]string{{"model_provider"}},
+		},
+		"switch to an unchanged entry": {
+			candidate: codexProviderSwitchCandidate("dove"),
+			consents:  []Consent{{Kind: ConsentModelMove, Provider: "dove", Integration: "corp"}},
+			changes:   [][]string{{"model_provider"}},
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			result := codexWriteBack(t, baseline, test.candidate)
+
+			require.Empty(t, result.Refusals)
+			require.ElementsMatch(t, test.consents, result.Consents)
+			require.ElementsMatch(t, test.changes, result.Changes)
+		})
+	}
+}
+
+// TestCodexModelSwitchSharesOnePartWithTheModel pins that a switched
+// model_provider and a changed model are one save part: the selection covers
+// both or neither, so neither saves alone.
+func TestCodexModelSwitchSharesOnePartWithTheModel(t *testing.T) {
+	t.Parallel()
+	candidate := strings.Replace(codexProviderSwitchCandidate("ollama"), `model = "gpt-5"`, `model = "gpt-5.6"`, 1)
+	result := codexWriteBack(t, codexProviderSwitchBaseline, candidate)
+
+	require.Empty(t, result.Refusals)
+	settings := result.SettingsFor(result.Changes)
+	require.Len(t, settings, 1)
+	require.ElementsMatch(t, [][]string{{"model"}, {"model_provider"}}, settings[0].Paths)
+
+	// The joined part is selected whole: a selection naming only the model
+	// keeps neither.
+	whole := codexWriteBackSelecting(t, codexProviderSwitchBaseline, candidate,
+		&WriteBackSelection{Parts: []PartSelection{{Paths: settings[0].Paths}}})
+	require.ElementsMatch(t, result.Changes, whole.Changes)
+	model := codexWriteBackSelecting(t, codexProviderSwitchBaseline, candidate,
+		&WriteBackSelection{Parts: []PartSelection{{Paths: [][]string{{"model"}}}}})
+	require.Empty(t, model.Changes)
+}
+
+// TestCodexWriteBackRefusesAModelProviderSwitchWithoutItsTargets pins that a
+// switch the launch config cannot name refuses the save: the launch config
+// moved since the session started, or dropped the target's entry.
+func TestCodexWriteBackRefusesAModelProviderSwitchWithoutItsTargets(t *testing.T) {
+	t.Parallel()
+	for name, test := range map[string]struct {
+		current, target string
+	}{
+		"launch provider moved on": {strings.Replace(
+			codexProviderSwitchBaseline, `model_provider = "corp"`, `model_provider = "openai"`, 1), "dove"},
+		"target entry lost": {"model = \"gpt-5\"\nmodel_provider = \"corp\"\n" + corpProvider(), "dove"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			result := codexWriteBackWithCurrent(t, codexProviderSwitchBaseline,
+				codexProviderSwitchCandidate(test.target), test.current)
+
+			require.Equal(t, []TransferReason{ReasonWriteBackChanged}, refusalReasons(result))
+			require.Equal(t, []string{"model_provider"}, result.Refusals[0].Refusal.Location)
+			require.Empty(t, result.Changes)
+		})
+	}
+}
+
+// TestCodexWriteBackAsksAboutAnActiveProfileSwitch pins the ask of a changed
+// active profile: one line naming the old and the new profile, an added profile
+// naming that none was active before.
+func TestCodexWriteBackAsksAboutAnActiveProfileSwitch(t *testing.T) {
+	t.Parallel()
+	const baseline = "model = \"gpt-5\"\nprofile = \"work\"\n[profiles.work]\nmodel = \"gpt-5\"\n"
+	const profileless = "model = \"gpt-5\"\n[profiles.work]\nmodel = \"gpt-5\"\n"
+	for name, test := range map[string]struct {
+		baseline, candidate string
+		want                []Consent
+	}{
+		"switch": {
+			baseline:  baseline,
+			candidate: strings.Replace(baseline, `profile = "work"`, `profile = "home"`, 1),
+			want:      []Consent{{Kind: ConsentProfileMove, Provider: "home", Integration: "work"}},
+		},
+		"first profile": {
+			baseline:  profileless,
+			candidate: "model = \"gpt-5\"\nprofile = \"home\"\n[profiles.work]\nmodel = \"gpt-5\"\n",
+			want:      []Consent{{Kind: ConsentProfileMove, Provider: "home", Integration: "", EnvVar: ""}},
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			result := codexWriteBack(t, test.baseline, test.candidate)
+
+			require.Empty(t, result.Refusals)
+			require.ElementsMatch(t, test.want, result.Consents)
+			require.Equal(t, [][]string{{"profile"}}, result.Changes)
+		})
+	}
+}
+
+// TestCodexWriteBackRefusesAnActiveProfileSwitchWithoutItsBaseline pins that a
+// switch whose old profile the launch config no longer holds as the baseline
+// recorded, or whose new profile a line cannot name, refuses the save.
+func TestCodexWriteBackRefusesAnActiveProfileSwitchWithoutItsBaseline(t *testing.T) {
+	t.Parallel()
+	const baseline = `model = "gpt-5"
+profile = "work"
+[profiles.work]
+model = "gpt-5"
+`
+	for name, test := range map[string]struct {
+		current, target string
+	}{
+		"launch profile moved on": {strings.Replace(baseline, `profile = "work"`, `profile = "other"`, 1), "home"},
+		"unshowable target":       {baseline, "corp-abcdef0123456789"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			result := codexWriteBackWithCurrent(t, baseline,
+				strings.Replace(baseline, `profile = "work"`, `profile = "`+test.target+`"`, 1), test.current)
+
+			require.Equal(t, []TransferReason{ReasonWriteBackChanged}, refusalReasons(result))
+			require.Equal(t, []string{"profile"}, result.Refusals[0].Refusal.Location)
+			require.Empty(t, result.Changes)
+		})
+	}
+}
+
+// TestCodexWriteBackAsksAboutAChangedProfilesTable pins the ask of a changed or
+// added profiles table: one consent, whose new provider entries and reachable
+// values inside it ride the question.
+func TestCodexWriteBackAsksAboutAChangedProfilesTable(t *testing.T) {
+	t.Parallel()
+	const baseline = `model = "gpt-5"
+profile = "work"
+[model_providers.corp]
+base_url = "https://llm.corp.example/v1"
+[profiles.work]
+model = "gpt-5"
+model_provider = "corp"
+[profiles.work.model_providers.work-corp]
+base_url = "https://profile.good.example/v1"
+env_key = "CORP_PROFILE_KEY"
+`
+	for name, test := range map[string]struct {
+		candidate string
+		changes   [][]string
+	}{
+		"changed value in a profile": {
+			candidate: strings.Replace(baseline,
+				"[profiles.work]\nmodel = \"gpt-5\"", "[profiles.work]\nmodel = \"gpt-5.6\"", 1),
+			changes: [][]string{{"profiles", "work", "model"}},
+		},
+		"added profile": {
+			candidate: baseline + "\n[profiles.home]\nmodel = \"gpt-5\"\n",
+			changes:   [][]string{{"profiles", "home", "model"}},
+		},
+		"added provider entry in a new profile": {
+			candidate: baseline + "\n[profiles.home.model_providers.fresh]\n" +
+				"base_url = \"https://fresh.example/v1\"\nenv_key = \"FRESH_KEY\"\n",
+			changes: [][]string{
+				{"profiles", "home", "model_providers", "fresh", "base_url"},
+				{"profiles", "home", "model_providers", "fresh", "env_key"},
+			},
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			result := codexWriteBack(t, baseline, test.candidate)
+
+			require.Empty(t, result.Refusals)
+			require.ElementsMatch(t, []Consent{{Kind: ConsentProfiles}}, result.Consents)
+			require.ElementsMatch(t, test.changes, result.Changes)
+		})
+	}
+}
+
+// TestCodexWriteBackRefusesTheLimitsInsideAProfilesTable pins that a changed or
+// added profiles table still refuses the save when it holds what one line
+// cannot judge: a program, a literal credential, the endpoint or key of a
+// provider the baseline holds, and an endpoint the policy would refuse.
+func TestCodexWriteBackRefusesTheLimitsInsideAProfilesTable(t *testing.T) {
+	t.Parallel()
+	const baseline = `model = "gpt-5"
+profile = "work"
+[profiles.work]
+model = "gpt-5"
+model_provider = "work-corp"
+[profiles.work.model_providers.work-corp]
+base_url = "https://profile.good.example/v1"
+env_key = "CORP_PROFILE_KEY"
+`
+	for name, test := range map[string]struct {
+		candidate string
+		reason    TransferReason
+		location  []string
+	}{
+		"changed endpoint of a held profile provider": {
+			candidate: strings.Replace(
+				baseline, "https://profile.good.example/v1", "https://profile.changed.example/v1", 1),
+			reason: ReasonWriteBackChanged, location: []string{"profiles"},
+		},
+		"added endpoint to a held profile": {
+			candidate: strings.Replace(baseline, `model_provider = "work-corp"`,
+				"model_provider = \"work-corp\"\nbase_url = \"https://profile.changed.example/v1\"", 1),
+			reason: ReasonWriteBackChanged, location: []string{"profiles"},
+		},
+		"changed key of a held profile provider": {
+			candidate: strings.Replace(baseline, `env_key = "CORP_PROFILE_KEY"`, `env_key = "CORP_OTHER_KEY"`, 1),
+			reason:    ReasonWriteBackChanged, location: []string{"profiles"},
+		},
+		"http endpoint on a new profile provider": {
+			candidate: baseline + "\n[profiles.home.model_providers.fresh]\n" +
+				"base_url = \"http://plain.example/v1\"\n",
+			reason: ReasonWriteBackChanged, location: []string{"profiles"},
+		},
+		"command added to a profile": {
+			candidate: baseline + "\n[profiles.home.mcp_servers.dev]\ncommand = \"/bin/run-tool\"\n",
+			reason:    ReasonWriteBackChanged, location: []string{"profiles"},
+		},
+		"notify added to a profile": {
+			candidate: strings.Replace(baseline,
+				"[profiles.work]\nmodel = \"gpt-5\"", "[profiles.work]\nmodel = \"gpt-5\"\nnotify = [\"/bin/notify\"]", 1),
+			reason: ReasonWriteBackChanged, location: []string{"profiles"},
+		},
+		"literal token in a profile": {
+			candidate: strings.Replace(baseline, `env_key = "CORP_PROFILE_KEY"`,
+				"env_key = \"CORP_PROFILE_KEY\"\nexperimental_bearer_token = \"sk-abc123def4567890\"", 1),
+			reason: ReasonExcludedPath,
+			location: []string{
+				"profiles", "work", "model_providers", "work-corp", "experimental_bearer_token",
+			},
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			result := codexWriteBack(t, baseline, test.candidate)
+
+			require.Equal(t, []TransferReason{test.reason}, refusalReasons(result))
+			require.Equal(t, test.location, result.Refusals[0].Refusal.Location)
+			require.Empty(t, result.Changes)
+		})
+	}
+}
+
+// TestCodexWriteBackRefusesRemovingARouterSetting pins that removing the
+// model_provider, the active profile, a profile entry, or the whole profiles
+// table refuses the whole save: the later removal work is not this PR's.
+func TestCodexWriteBackRefusesRemovingARouterSetting(t *testing.T) {
+	t.Parallel()
+	for name, test := range map[string]struct {
+		baseline, candidate string
+	}{
+		"model_provider": {
+			baseline:  codexProviderSwitchBaseline,
+			candidate: strings.ReplaceAll(codexProviderSwitchBaseline, "model_provider = \"corp\"\n", ""),
+		},
+		"profile": {
+			baseline:  "model = \"gpt-5\"\nprofile = \"work\"\n[profiles.work]\nmodel = \"gpt-5\"\n",
+			candidate: "model = \"gpt-5\"\n[profiles.work]\nmodel = \"gpt-5\"\n",
+		},
+		"a profile entry": {
+			baseline:  "model = \"gpt-5\"\nprofile = \"work\"\n[profiles.work]\nmodel = \"gpt-5\"\n[profiles.home]\nmodel = \"gpt-5\"\n",
+			candidate: "model = \"gpt-5\"\nprofile = \"work\"\n[profiles.work]\nmodel = \"gpt-5\"\n",
+		},
+		"the profiles table": {
+			baseline:  "model = \"gpt-5\"\nprofile = \"work\"\n[profiles.work]\nmodel = \"gpt-5\"\n",
+			candidate: "model = \"gpt-5\"\nprofile = \"work\"\n",
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			result := codexWriteBack(t, test.baseline, test.candidate)
+
+			require.Equal(t, []TransferReason{ReasonWriteBackChanged}, refusalReasons(result))
+			require.Empty(t, result.Changes)
 		})
 	}
 }

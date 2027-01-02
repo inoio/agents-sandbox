@@ -26,6 +26,9 @@ const (
 	keyCodexTUI            = "tui"
 	keyCodexMCP            = "mcp_servers"
 	keyCodexBaseURL        = "base_url"
+	keyCodexModelProvider  = "model_provider"
+	keyCodexProfile        = "profile"
+	keyCodexProfiles       = "profiles"
 	keyCodexEnvKey         = "env_key"
 	keyCodexBearerEnvVar   = "bearer_token_env_var" //nolint:gosec // a config key, not a credential
 	keyCodexEnvHTTPHeaders = "env_http_headers"
@@ -210,6 +213,30 @@ func (codexPolicy) OmittableEntries(document *configdecode.TransferDocument) [][
 	return entries
 }
 
+// codexPreviousTarget is the value of keyPath the launch config holds while it
+// matches the baseline, or absenceTarget when both hold none, so a switch can
+// name its old target. ok is false when the launch config no longer holds what
+// the baseline records, so the old target cannot be named.
+func codexPreviousTarget(ctx *PolicyContext, keyPath []string, absenceTarget string) (string, bool) {
+	if ctx == nil || ctx.Baseline == nil || ctx.Current == nil {
+		return "", false
+	}
+	held := lookupMember(ctx.Current, keyPath...)
+	if held != nil {
+		if held.Kind != configdecode.TransferString {
+			return "", false
+		}
+		if comparison, _ := ctx.Baseline.Compare(keyPath, held); comparison != NodeEqual {
+			return "", false
+		}
+		return held.Scalar, true
+	}
+	if ctx.Baseline.Holds(keyPath) {
+		return "", false
+	}
+	return absenceTarget, true
+}
+
 // codexSecurityConsent is the consent a changed reviewed security setting needs,
 // and one for approval_policy never, which runs commands without asking. An
 // unreviewed value other than never is not asked: it is left out instead.
@@ -234,13 +261,13 @@ func codexSecurityConsent(
 }
 
 func codexModelProviderConsent(
-	_ opencode2Policy, _ []string, _ *configdecode.TransferValue, ctx *PolicyContext,
+	_ opencode2Policy, keyPath []string, _ *configdecode.TransferValue, ctx *PolicyContext,
 ) (Consent, bool) {
 	if ctx == nil || ctx.Document == nil {
 		return Consent{}, false
 	}
 	provider := "openai"
-	if configured := lookupMember(ctx.Document, "model_provider"); configured != nil {
+	if configured := lookupMember(ctx.Document, keyCodexModelProvider); configured != nil {
 		if configured.Kind != configdecode.TransferString {
 			return Consent{}, false
 		}
@@ -250,12 +277,147 @@ func codexModelProviderConsent(
 		lookupMember(ctx.Document, codexConfigUnit().ProviderKey, provider) == nil {
 		return Consent{}, false
 	}
-	if codexProviderInCurrent(ctx, provider) {
+	if !slices.Contains(codexBuiltInProviders, provider) && !codexProviderInCurrent(ctx, provider) {
+		if codexProviderIsNew(ctx.Baseline, ctx.Current, provider) {
+			return Consent{
+				Kind: ConsentProvider, Provider: provider, Host: "", EnvVar: "", Integration: "",
+			}, true
+		}
+		// A target whose entry the launch config dropped since the session
+		// started cannot be named: the saved config loses the entry, so the
+		// change refuses as any other one does.
+		return Consent{}, false
+	}
+	if len(keyPath) != 1 || keyPath[0] != keyCodexModelProvider {
+		return Consent{}, false
+	}
+	if !slices.Contains(codexBuiltInProviders, provider) {
+		entry := append([]string{codexConfigUnit().ProviderKey}, provider)
+		if comparison, _ := ctx.Baseline.Compare(entry, lookupMember(ctx.Document, entry...)); comparison != NodeEqual {
+			return Consent{}, false
+		}
+	}
+	previous, ok := codexPreviousTarget(ctx, []string{keyCodexModelProvider}, "openai")
+	if !ok || previous == provider {
 		return Consent{}, false
 	}
 	return Consent{
-		Kind: ConsentProvider, Provider: provider, Host: "", EnvVar: "", Integration: "",
+		Kind: ConsentModelMove, Provider: provider, Host: "", EnvVar: "", Integration: previous,
 	}, true
+}
+
+// codexProfileSwitchConsent is the consent a changed active profile needs: it
+// names the old and the new profile. No profile was active when the launch
+// config and the baseline hold none. ok is false when the new profile should
+// not print or the old one cannot be named, in which case the change refuses as
+// any other one does.
+func codexProfileSwitchConsent(
+	_ opencode2Policy, keyPath []string, node *configdecode.TransferValue, ctx *PolicyContext,
+) (Consent, bool) {
+	if len(keyPath) != 1 || keyPath[0] != keyCodexProfile || node == nil ||
+		node.Kind != configdecode.TransferString || !PrintableName(node.Scalar) {
+		return Consent{}, false
+	}
+	previous, ok := codexPreviousTarget(ctx, []string{keyCodexProfile}, "")
+	if !ok || previous == node.Scalar {
+		return Consent{}, false
+	}
+	return Consent{
+		Kind: ConsentProfileMove, Provider: node.Scalar, Host: "", EnvVar: "", Integration: previous,
+	}, true
+}
+
+// codexProfilesTableConsent is the consent a changed or added profiles table
+// needs, asked as one part. A change that a line cannot judge asks nothing and
+// refuses as before: a program, a credential-shaped key or value, the endpoint
+// or key of a provider entry the baseline holds, and an endpoint the policy
+// would refuse.
+func codexProfilesTableConsent(
+	_ opencode2Policy, keyPath []string, _ *configdecode.TransferValue, ctx *PolicyContext,
+) (Consent, bool) {
+	if ctx == nil || ctx.Document == nil || ctx.Baseline == nil ||
+		len(keyPath) != 1 || keyPath[0] != keyCodexProfiles {
+		return Consent{}, false
+	}
+	table := lookupMember(ctx.Document, keyCodexProfiles)
+	if table == nil || codexProfilesChangeRefusesToSave(ctx, table) {
+		return Consent{}, false
+	}
+	return Consent{
+		Kind: ConsentProfiles, Provider: "", Host: "", EnvVar: "", Integration: "",
+	}, true
+}
+
+// codexProfileProgramKeys are the members of a profile whose value runs or
+// loads something a single consent line cannot judge.
+var codexProfileProgramKeys = []string{hookCommand, "notify"}
+
+// codexProfilesChangeRefusesToSave reports whether the session's profiles
+// change holds a member that one consent line cannot judge: a changed program
+// member, or a changed endpoint or key where the baseline holds the provider
+// it configures. Subtrees the baseline still holds change nothing about the
+// ask, so a table that only added entries asks.
+func codexProfilesChangeRefusesToSave(ctx *PolicyContext, table *configdecode.TransferValue) bool {
+	return codexProfilesChangeRefusesAt(ctx, []string{keyCodexProfiles}, table)
+}
+
+func codexProfilesChangeRefusesAt(ctx *PolicyContext, path []string, node *configdecode.TransferValue) bool {
+	for _, member := range node.Members {
+		if !codexProfilesMemberChanges(ctx, path, member) {
+			continue
+		}
+		if codexProfilesMemberRefuses(ctx, path, member) {
+			return true
+		}
+		if member.Value.Kind == configdecode.TransferObject &&
+			codexProfilesChangeRefusesAt(ctx, append(slices.Clone(path), member.Key), member.Value) {
+			return true
+		}
+	}
+	return false
+}
+
+// codexProfilesMemberChanges reports whether member differs from what the
+// baseline records at its path below path.
+func codexProfilesMemberChanges(
+	ctx *PolicyContext, path []string, member configdecode.TransferMember,
+) bool {
+	comparison, _ := ctx.Baseline.Compare(append(slices.Clone(path), member.Key), member.Value)
+	return comparison != NodeEqual
+}
+
+// codexProfilesMemberRefuses judges one changed member of a table below entry
+// path: a program, or a changed endpoint or key.
+func codexProfilesMemberRefuses(
+	ctx *PolicyContext, entryPath []string, member configdecode.TransferMember,
+) bool {
+	if slices.Contains(codexProfileProgramKeys, member.Key) {
+		return true
+	}
+	if member.Key != keyCodexBaseURL && member.Key != keyCodexEnvKey {
+		return false
+	}
+	return codexProfilesEndpointOrKeyRefuses(ctx, entryPath, member.Key, member.Value)
+}
+
+// codexProfilesEndpointOrKeyRefuses judges a changed base_url or env_key under
+// entryPath: the baseline holding the entry makes it an existing provider's
+// endpoint or key, which refuses; a new one must be an endpoint the policy
+// admits, or the name of a variable that is no credential.
+func codexProfilesEndpointOrKeyRefuses(
+	ctx *PolicyContext, entryPath []string, name string, value *configdecode.TransferValue,
+) bool {
+	if ctx.Baseline.Holds(entryPath) {
+		return true
+	}
+	switch name {
+	case keyCodexBaseURL:
+		return codexBaseURLDecision(value).Disposition != Allow
+	case keyCodexEnvKey:
+		return value.Kind != configdecode.TransferString || !isEnvVarName(value.Scalar) ||
+			secretshape.LooksLikeSecretValue(value.Scalar)
+	}
+	return false
 }
 
 // codexProviderIsNew reports whether provider is absent from both the baseline
@@ -320,11 +482,11 @@ var codexRows = func() []policyRow {
 		),
 		row(valueRow(modelNameDecision), named(keyModel, "review_model")).saved().
 			dependingOn(
-				[]string{"profile"}, []string{"profiles"},
-				[]string{"model_provider"}, []string{codexConfigUnit().ProviderKey},
+				[]string{keyCodexProfile}, []string{keyCodexProfiles},
+				[]string{keyCodexModelProvider}, []string{codexConfigUnit().ProviderKey},
 			).
 			consenting(codexModelProviderConsent).having(harmless),
-		row(pathRow(codexModelProviderDecision), named("model_provider")).
+		row(pathRow(codexModelProviderDecision), named(keyCodexModelProvider)).
 			consenting(codexModelProviderConsent).havingWordKnown(
 			func(word string, document *configdecode.TransferDocument) bool {
 				return slices.Contains(codexBuiltInProviders, word) ||
@@ -332,7 +494,8 @@ var codexRows = func() []policyRow {
 			},
 			harmless,
 		),
-		row(valueRow(codexProfileSelectionDecision), named("profile")).comparingExactly(),
+		row(valueRow(codexProfileSelectionDecision), named(keyCodexProfile)).comparingExactly().
+			consenting(codexProfileSwitchConsent),
 		row(matchingRow(codexEffort), named("model_reasoning_effort", "plan_mode_reasoning_effort")).saved().
 			having(harmless),
 		row(
@@ -412,7 +575,12 @@ var codexRows = func() []policyRow {
 		)),
 		// They redirect the user's OpenAI login.
 		row(pathRow(unsupportedSetting), named("openai_base_url", "chatgpt_base_url")),
-		rowAndBelow(pathRow(unsupportedSetting), named("profiles"), id, named("openai_base_url", "chatgpt_base_url")),
+		rowAndBelow(
+			pathRow(unsupportedSetting),
+			named(keyCodexProfiles),
+			id,
+			named("openai_base_url", "chatgpt_base_url"),
+		),
 
 		// A helper that prints headers or a token yields a credential.
 		rowAndBelow(credentialHelper, named(keyCodexMCP), id, headersHelpers),
@@ -427,9 +595,9 @@ var codexRows = func() []policyRow {
 		),
 		// Profile-scoped helpers can redirect credentials, so they refuse even in
 		// write-back rather than being left out while another setting is saved.
-		rowAndBelow(excluded, named("profiles"), id, named(keyCodexMCP), id, headersHelpers),
-		rowAndBelow(excluded, named("profiles"), id, named("otel"), headersHelpers),
-		rowAndBelow(excluded, named("profiles"), id, providers, id, named("auth")),
+		rowAndBelow(excluded, named(keyCodexProfiles), id, named(keyCodexMCP), id, headersHelpers),
+		rowAndBelow(excluded, named(keyCodexProfiles), id, named("otel"), headersHelpers),
+		rowAndBelow(excluded, named(keyCodexProfiles), id, providers, id, named("auth")),
 		row(objectRow, named(keyCodexMCP)).having(harmless),
 		row(valueRow(codexMCPServerDecision), named(keyCodexMCP), id).
 			asMCPServer(codexMCPServerEffect).
@@ -450,9 +618,10 @@ var codexRows = func() []policyRow {
 		unreviewedRowAndBelow(providers, id, id),
 		unreviewedRowAndBelow(named(keyCodexTUI), id),
 		unreviewedRowAndBelow(named("features"), id),
-		// Profiles select models and configure their providers, so a save holds
-		// the entire profile tree at its recorded value.
-		unreviewedRowAndBelow(named("profiles")).comparingBelow(CompareExact),
+		// A profile switches what codex selects per its name, so a changed or
+		// added table asks as one part; its limits stay refused.
+		unreviewedRowAndBelow(named(keyCodexProfiles)).comparingBelow(CompareExact).
+			consenting(codexProfilesTableConsent),
 		unreviewedRowAndBelow(id),
 	}
 }()

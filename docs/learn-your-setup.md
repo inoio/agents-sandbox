@@ -547,18 +547,26 @@ removed setting is not removed from your managed config.
 A new provider — a `model_providers` entry whose id is absent from the start config and the current config snippets —
 is asked as one choice with its `model_provider` and model; a literal token becomes the secret its `env_key` names,
 limited to `authorization`, and requires port 443 as on import.
-Every other reviewed setting is fixed. If the session changes or removes an existing `model_provider`, `model_providers`
-entry, or another fixed setting, agents-sandbox saves nothing from that session. Removing `sandbox_mode`, `approval_policy` or
+Every other reviewed setting is fixed. A `model_provider` switch and an active-`profile` switch ask instead of
+refusing: the question names the old and the new target, the old one being what the launcher config holds while
+agents-sandbox still recognizes it as the value the session started with, and `openai` when it holds none, because
+codex uses the OpenAI provider without `model_provider`. A switch to a provider id the launcher config no longer
+serves, or to a provider whose entry the session changed, refuses the save; a profile name a line cannot show
+refuses too. The full `profiles` table also asks when the session changed or added it, with the same limits inside it
+as elsewhere: programs, literal credentials, and a changed endpoint or key of a provider the launcher config held
+when the session started still refuse the whole save. Removing `profile`, the table or one of its entries refuses as
+well. If the session changes or removes an existing `model_providers` entry, or another fixed setting, agents-sandbox
+saves nothing from that session. Removing `sandbox_mode`, `approval_policy` or
 `web_search` refuses the whole save too, and so does `approval_policy = "untrusted"` or a non-string `approval_policy`,
-such as a `granular` table. Other unrecognized `approval_policy` values are named and left out. The `profile` selector and the full
-`profiles` table are fixed too, so any session change under them refuses the whole save. Profile `openai_base_url` and
+such as a `granular` table. Other unrecognized `approval_policy` values are named and left out. Profile `openai_base_url` and
 `chatgpt_base_url`, provider `auth`, and MCP or telemetry header helpers also refuse the save. Settings agents-sandbox
 has not reviewed are offered as asked lines in the save selection, like opencode2 and Claude Code; a setting that
 cannot be chosen is named in a warning.
 
 A saved model also needs the profile selector, the full profile table, the top-level provider setting, and the complete
 provider table unchanged in the launcher config when you accept the save. If any of those changed since the session
-started, the model stays out.
+started, the model stays out. A model changed in the same session as a `model_provider` switch is part of the switch's
+choice: accept the switch and the model saves with it; leave the switch out and the model stays out.
 
 Codex's own `[projects]`, `[notice]`, `tui.model_availability_nux`,
 `tui.screen_reader_detection_done`, and `[hooks]` records are not saved and do not block

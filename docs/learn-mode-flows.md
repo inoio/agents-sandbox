@@ -144,8 +144,9 @@ agents-sandbox config holds. An OAuth sign-in you make in the sandbox stays ther
 For Claude Code and Codex, a new provider is saved with its key, endpoint and model; for pi, a new provider is asked about
 and saved as a selector over the provider file it already carried, so the settings the save writes name it while its
 endpoint and key stay in `models.json`. For opencode2, a model moved to another provider is asked about before it is
-saved. For Codex, secrets, network rules, plain settings such as the model, and the reviewed sandbox, approval and
-web search settings are saved today. For pi, the same rules cover its own settings file, and a change in its provider
+saved. For Codex, secrets, network rules, plain settings such as the model, the reviewed sandbox, approval and
+web search settings, and a switched `model_provider` or `profile` are saved today, and a changed or added
+`profiles` table is asked about with its limits inside. For pi, the same rules cover its own settings file, and a change in its provider
 or MCP file is named and left out.
 
 ### What a session saves
@@ -156,7 +157,7 @@ This is for opencode2, Claude Code, Codex and pi. You choose in a numbered list.
 flowchart TD
     A["A change from the session"] --> B{"What kind?"}
     B -- "model, display and<br/>other harmless settings" --> S["Preselected"]
-    B -- "widens what the agent may do,<br/>a new provider with its key,<br/>or a model moved to another provider" --> Q["You are asked"]
+    B -- "widens what the agent may do,<br/>a new provider with its key,<br/>or a model, provider or profile moved<br/>to another one" --> Q["You are asked"]
     B -- "not reviewed" --> U["Offered one by one,<br/>off by default, value on request"]
     B -- "runs a program" --> P["Add it by hand"]
     B -- "removes a restriction, or changes<br/>an existing endpoint or key" --> R["Nothing is saved"]
