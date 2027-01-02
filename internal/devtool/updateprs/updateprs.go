@@ -312,10 +312,6 @@ func planUpdates(pulls []pullRequest) updatePlan {
 	return updatePlan{ordered: ordered, dependents: dependentsByNumber}
 }
 
-func orderPullRequests(pulls []pullRequest) []pullRequest {
-	return planUpdates(pulls).ordered
-}
-
 func writeGHStderr(stderr io.Writer, err error) {
 	text := proc.Stderr(err)
 	if text == "" {

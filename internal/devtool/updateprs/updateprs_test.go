@@ -405,12 +405,12 @@ func TestRunCancelledContextMakesNoCalls(t *testing.T) {
 }
 
 func TestOrderPullRequestsFallsBackToNumberOrderOnCycle(t *testing.T) {
-	ordered := orderPullRequests([]pullRequest{
+	ordered := planUpdates([]pullRequest{
 		{Number: 30, HeadRefName: "feat/c", BaseRefName: "feat/b"},
 		{Number: 10, HeadRefName: "feat/a", BaseRefName: "feat/c"},
 		{Number: 20, HeadRefName: "feat/b", BaseRefName: "feat/a"},
 		{Number: 5, HeadRefName: "feat/r", BaseRefName: "main"},
-	})
+	}).ordered
 	got := make([]int, len(ordered))
 	for index, pull := range ordered {
 		got[index] = pull.Number
@@ -538,7 +538,7 @@ func TestOrderPullRequestsFollowsDependenciesBeforeNumberOrder(t *testing.T) {
 	}
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
-			ordered := orderPullRequests(test.pulls)
+			ordered := planUpdates(test.pulls).ordered
 			got := make([]int, len(ordered))
 			for index, pull := range ordered {
 				got[index] = pull.Number
