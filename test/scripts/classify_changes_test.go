@@ -46,10 +46,10 @@ func runClassifyChanges(tb testing.TB, listPath string) ScriptResult {
 }
 
 // assertClassifyChanges asserts the classifier exited 0 and printed exactly the
-// wanted `code=`/`exec=`/`harness=` triple.
-func assertClassifyChanges(t *testing.T, result ScriptResult, wantCode, wantExec, wantHarness bool) {
+// wanted `code=`/`exec=`/`harness=`/`image=` quadruple.
+func assertClassifyChanges(t *testing.T, result ScriptResult, wantCode, wantExec, wantHarness, wantImage bool) {
 	t.Helper()
-	want := fmt.Sprintf("code=%t\nexec=%t\nharness=%t\n", wantCode, wantExec, wantHarness)
+	want := fmt.Sprintf("code=%t\nexec=%t\nharness=%t\nimage=%t\n", wantCode, wantExec, wantHarness, wantImage)
 	assertStatus(t, result, 0)
 	if result.Stdout != want {
 		t.Errorf("stdout = %q, want %q\nstderr:\n%s", result.Stdout, want, result.Stderr)
@@ -76,7 +76,7 @@ func TestClassifyChanges(t *testing.T) {
 		}
 		list := classifyChangesFixture(t, "code-large.txt", content)
 
-		assertClassifyChanges(t, runClassifyChanges(t, list), true, true, false)
+		assertClassifyChanges(t, runClassifyChanges(t, list), true, true, false, false)
 	})
 
 	t.Run("large docs-only list", func(t *testing.T) {
@@ -84,7 +84,7 @@ func TestClassifyChanges(t *testing.T) {
 		content := classifyChangesNumbered("docs/page_", ".md")
 		list := classifyChangesFixture(t, "docs-large.txt", content)
 
-		assertClassifyChanges(t, runClassifyChanges(t, list), false, true, false)
+		assertClassifyChanges(t, runClassifyChanges(t, list), false, true, false, false)
 	})
 
 	t.Run("large inert-only list", func(t *testing.T) {
@@ -92,56 +92,70 @@ func TestClassifyChanges(t *testing.T) {
 		content := classifyChangesNumbered("notes_", ".md")
 		list := classifyChangesFixture(t, "inert-large.txt", content)
 
-		assertClassifyChanges(t, runClassifyChanges(t, list), false, false, false)
+		assertClassifyChanges(t, runClassifyChanges(t, list), false, false, false, false)
 	})
 
 	t.Run("mixed code+docs list", func(t *testing.T) {
 		t.Parallel()
 		list := classifyChangesFixture(t, "mixed.txt", "src/main.go\ndocs/guide.md\n")
 
-		assertClassifyChanges(t, runClassifyChanges(t, list), true, true, false)
+		assertClassifyChanges(t, runClassifyChanges(t, list), true, true, false, false)
 	})
 
-	t.Run("harness-sensitive agent path", func(t *testing.T) {
+	t.Run("image-sensitive agent path", func(t *testing.T) {
 		t.Parallel()
 		list := classifyChangesFixture(t, "harness-agent.txt", "internal/agent/opencode2.go\n")
 
-		assertClassifyChanges(t, runClassifyChanges(t, list), true, true, true)
+		assertClassifyChanges(t, runClassifyChanges(t, list), true, true, true, true)
 	})
 
-	t.Run("harness-sensitive sdk pin", func(t *testing.T) {
+	t.Run("image-inert sdk pin", func(t *testing.T) {
 		t.Parallel()
 		list := classifyChangesFixture(t, "harness-gomod.txt", "go.mod\ngo.sum\n")
 
-		assertClassifyChanges(t, runClassifyChanges(t, list), true, true, true)
+		assertClassifyChanges(t, runClassifyChanges(t, list), true, true, true, false)
+	})
+
+	t.Run("image-inert Makefile", func(t *testing.T) {
+		t.Parallel()
+		list := classifyChangesFixture(t, "image-inert-makefile.txt", "Makefile\n")
+
+		assertClassifyChanges(t, runClassifyChanges(t, list), true, true, true, false)
+	})
+
+	t.Run("image-sensitive guest path", func(t *testing.T) {
+		t.Parallel()
+		list := classifyChangesFixture(t, "image-guest.txt", "internal/sandbox/guest/main.go\n")
+
+		assertClassifyChanges(t, runClassifyChanges(t, list), true, true, false, true)
 	})
 
 	t.Run("harness-sensitive suite workflow", func(t *testing.T) {
 		t.Parallel()
 		list := classifyChangesFixture(t, "harness-workflow.txt", ".github/workflows/msb-suite.yml\n")
 
-		assertClassifyChanges(t, runClassifyChanges(t, list), true, true, true)
+		assertClassifyChanges(t, runClassifyChanges(t, list), true, true, true, false)
 	})
 
 	t.Run("harness-sensitive provisioning path", func(t *testing.T) {
 		t.Parallel()
 		list := classifyChangesFixture(t, "harness-reprovision.txt", "internal/sandbox/reprovision/config_files.go\n")
 
-		assertClassifyChanges(t, runClassifyChanges(t, list), true, true, true)
+		assertClassifyChanges(t, runClassifyChanges(t, list), true, true, true, false)
 	})
 
 	t.Run("harness-sensitive learn path", func(t *testing.T) {
 		t.Parallel()
 		list := classifyChangesFixture(t, "harness-learn.txt", "internal/sandbox/analyser/observation.go\n")
 
-		assertClassifyChanges(t, runClassifyChanges(t, list), true, true, true)
+		assertClassifyChanges(t, runClassifyChanges(t, list), true, true, true, false)
 	})
 
-	t.Run("harness-inert sandbox package", func(t *testing.T) {
+	t.Run("image-inert state path", func(t *testing.T) {
 		t.Parallel()
 		list := classifyChangesFixture(t, "harness-inert.txt", "internal/sandbox/state/state.go\n")
 
-		assertClassifyChanges(t, runClassifyChanges(t, list), true, true, false)
+		assertClassifyChanges(t, runClassifyChanges(t, list), true, true, false, false)
 	})
 
 	t.Run("all-.operator-shared list", func(t *testing.T) {
@@ -149,49 +163,49 @@ func TestClassifyChanges(t *testing.T) {
 		content := classifyChangesNumbered(".operator-shared/note_", "")
 		list := classifyChangesFixture(t, "shared.txt", content)
 
-		assertClassifyChanges(t, runClassifyChanges(t, list), false, false, false)
+		assertClassifyChanges(t, runClassifyChanges(t, list), false, false, false, false)
 	})
 
 	t.Run("coderabbit config only", func(t *testing.T) {
 		t.Parallel()
 		list := classifyChangesFixture(t, "coderabbit.txt", ".coderabbit.yaml\n")
 
-		assertClassifyChanges(t, runClassifyChanges(t, list), false, false, false)
+		assertClassifyChanges(t, runClassifyChanges(t, list), false, false, false, false)
 	})
 
 	t.Run("agents tooling only", func(t *testing.T) {
 		t.Parallel()
 		list := classifyChangesFixture(t, "agents.txt", ".agents/skills/maintain/agents/openai.yaml\n")
 
-		assertClassifyChanges(t, runClassifyChanges(t, list), false, false, false)
+		assertClassifyChanges(t, runClassifyChanges(t, list), false, false, false, false)
 	})
 
 	t.Run("opencode config only", func(t *testing.T) {
 		t.Parallel()
 		list := classifyChangesFixture(t, "opencode.txt", "opencode.jsonc\n")
 
-		assertClassifyChanges(t, runClassifyChanges(t, list), false, false, false)
+		assertClassifyChanges(t, runClassifyChanges(t, list), false, false, false, false)
 	})
 
 	t.Run("testutil is code", func(t *testing.T) {
 		t.Parallel()
 		list := classifyChangesFixture(t, "testutil.txt", "internal/testutil/testgit.go\n")
 
-		assertClassifyChanges(t, runClassifyChanges(t, list), true, true, false)
+		assertClassifyChanges(t, runClassifyChanges(t, list), true, true, false, false)
 	})
 
 	t.Run("empty list", func(t *testing.T) {
 		t.Parallel()
 		list := classifyChangesFixture(t, "empty.txt", "")
 
-		assertClassifyChanges(t, runClassifyChanges(t, list), false, false, false)
+		assertClassifyChanges(t, runClassifyChanges(t, list), false, false, false, false)
 	})
 
 	t.Run("interior blank line is code", func(t *testing.T) {
 		t.Parallel()
 		list := classifyChangesFixture(t, "interior-blank.txt", "README.md\n\nREADME.md\n")
 
-		assertClassifyChanges(t, runClassifyChanges(t, list), true, true, false)
+		assertClassifyChanges(t, runClassifyChanges(t, list), true, true, false, false)
 	})
 
 	t.Run("missing file", func(t *testing.T) {
@@ -268,7 +282,8 @@ func TestClassifyChangesHarnessProcessInputs(t *testing.T) {
 			t.Parallel()
 			list := classifyChangesFixture(t, "harness-process-input.txt", name+"\n")
 
-			assertClassifyChanges(t, runClassifyChanges(t, list), true, true, true)
+			wantImage := strings.HasPrefix(name, "internal/sandbox/image/data/")
+			assertClassifyChanges(t, runClassifyChanges(t, list), true, true, true, wantImage)
 		})
 	}
 }
@@ -325,7 +340,7 @@ func TestClassifyChangesHarnessSuitePackages(t *testing.T) {
 			t.Parallel()
 			list := classifyChangesFixture(t, "harness-suite-package.txt", name+"\n")
 
-			assertClassifyChanges(t, runClassifyChanges(t, list), true, true, true)
+			assertClassifyChanges(t, runClassifyChanges(t, list), true, true, true, false)
 		})
 	}
 }
@@ -402,7 +417,7 @@ func TestClassifyChangesHarnessExclusions(t *testing.T) {
 			t.Parallel()
 			list := classifyChangesFixture(t, "harness-exclusion.txt", testCase.path+"\n")
 
-			assertClassifyChanges(t, runClassifyChanges(t, list), testCase.wantCode, testCase.wantExec, false)
+			assertClassifyChanges(t, runClassifyChanges(t, list), testCase.wantCode, testCase.wantExec, false, false)
 		})
 	}
 }
