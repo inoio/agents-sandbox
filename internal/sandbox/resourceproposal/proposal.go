@@ -174,8 +174,12 @@ func formatMiB(mib uint32) string {
 	return fmt.Sprintf("%dM", mib)
 }
 
-// PersistSetting writes key=value to the config directory that owns key,
-// resolving the owner and taking the config write lock before reading anything
+// PersistSetting writes key=value to the config directory that owns key, or to
+// the per-slug user config directory when no file layer sets it or a group
+// config layer owns it. A group config is shared and read-only to automation, so
+// a group owner is treated as non-writable and the write goes to the per-slug
+// override, which outranks the group, not to the directory that owns the key.
+// It resolves the owner and takes the config write lock before reading anything
 // it compares, so two launcher processes cannot both act on the same stale
 // copy. The lock names the document the write replaces or creates: the resolved
 // config file target when one exists, else the canonical config.yaml the write
@@ -201,18 +205,24 @@ func PersistSetting(
 		return "", err
 	}
 	defer release()
-	return persistSettingInDir(dir, paths, checkoutSlug, key, value, setByFlag)
+	return persistSettingInDir(dir, paths, slug, checkoutSlug, key, value, setByFlag)
 }
 
-// resolveSettingOwnerDir returns the config directory that owns key, or the
-// per-slug user config directory when no file layer sets it, and rejects a
-// directory that is not a usable write target. A caller that must compare and
-// write under one lock resolves once, locks the result, and passes it to
-// persistSettingInDir so the write cannot land in a layer that another process
-// selected after the lock was taken.
+// resolveSettingOwnerDir returns the config directory an automatic write for
+// key targets: the file layer that owns key, or the per-slug user config
+// directory when no file layer sets it or a group config layer owns it. A group
+// owner is treated as non-writable, so the write targets the per-slug override
+// rather than the group directory that owns the key. It rejects a directory that
+// is not a usable write target. A caller that must compare and write under one
+// lock resolves once, locks the result, and passes it to persistSettingInDir so
+// the write cannot land in a layer that another process selected after the lock
+// was taken.
 func resolveSettingOwnerDir(paths configpaths.ConfigPaths, slug, key string) (string, error) {
-	dir, ok := viperconfig.LayerSettingOwner(paths, slug, key)
-	if !ok {
+	owner, ok := viperconfig.LayerSettingOwner(paths, slug, key)
+	// A group config is shared and read-only to automation, so an automatic
+	// write lands in the per-slug override, which outranks the group layer.
+	dir := owner
+	if !ok || isGroupLayerOwner(paths, slug, owner) {
 		dir = paths.UserSlugConfigDir(slug)
 	}
 	if err := requireWritableConfigDir(paths, dir); err != nil {
@@ -221,13 +231,24 @@ func resolveSettingOwnerDir(paths configpaths.ConfigPaths, slug, key string) (st
 	return dir, nil
 }
 
+// isGroupLayerOwner reports whether dir is a group config layer in the layer
+// chain for slug.
+func isGroupLayerOwner(paths configpaths.ConfigPaths, slug, dir string) bool {
+	for _, layer := range viperconfig.ConfigLayers(paths, slug) {
+		if layer.Name == viperconfig.LayerNameGroupConfig && layer.Path == dir {
+			return true
+		}
+	}
+	return false
+}
+
 // persistSettingInDir writes value for key to the already-resolved config
 // directory dir, honouring PersistSetting's shadow and project-approval
 // contract.
 func persistSettingInDir(
 	dir string,
 	paths configpaths.ConfigPaths,
-	checkoutSlug, key string,
+	slug, checkoutSlug, key string,
 	value any,
 	setByFlag bool,
 ) (string, error) {
@@ -235,9 +256,9 @@ func persistSettingInDir(
 		return "", fmt.Errorf("%s is set by %s; not writing a config value it would override", key, source)
 	}
 	if dir == paths.ProjectConfigDir() {
-		return dir, writeApprovedProjectSetting(dir, checkoutSlug, key, value)
+		return dir, writeApprovedProjectSetting(paths, slug, dir, checkoutSlug, key, value)
 	}
-	if err := viperconfig.WriteSetting(dir, key, value); err != nil {
+	if err := viperconfig.WriteSettingForTarget(paths, slug, dir, key, value); err != nil {
 		return "", err
 	}
 	return dir, nil
@@ -245,13 +266,23 @@ func persistSettingInDir(
 
 // writeApprovedProjectSetting extends the checkout's project config approval by
 // key and then writes it to the project config in dir, restoring the previous
-// approval when the write fails.
-func writeApprovedProjectSetting(dir, checkoutSlug, key string, value any) error {
-	restoreApproval, err := projecttrust.ApproveSettingWrite(checkoutSlug, key, value)
+// approval when the write fails. The approval keeps a retained literal null
+// exactly as the pending write leaves it, and a write whose resolved target
+// aliases a shared group config file is refused with the approval restored.
+func writeApprovedProjectSetting(
+	paths configpaths.ConfigPaths,
+	slug, dir, checkoutSlug, key string,
+	value any,
+) error {
+	leavesNull, err := viperconfig.SettingWriteLeavesNull(paths, slug, dir, key, value)
 	if err != nil {
 		return err
 	}
-	if err := viperconfig.WriteSetting(dir, key, value); err != nil {
+	restoreApproval, err := projecttrust.ApproveSettingWrite(checkoutSlug, key, value, leavesNull)
+	if err != nil {
+		return err
+	}
+	if err := viperconfig.WriteSettingForTarget(paths, slug, dir, key, value); err != nil {
 		restoreApproval()
 		return err
 	}

@@ -10,6 +10,7 @@ import (
 
 	"github.com/inoio/agents-sandbox/internal/configpaths"
 	"github.com/inoio/agents-sandbox/internal/configpaths/configpathstest"
+	"github.com/inoio/agents-sandbox/internal/sandbox/network"
 	"github.com/inoio/agents-sandbox/internal/sandbox/secretbinding"
 	"github.com/inoio/agents-sandbox/internal/termio/termiotest"
 	"github.com/inoio/agents-sandbox/internal/testutil"
@@ -42,6 +43,45 @@ func TestWriteLauncherKeyWritesThePerSlugSetting(t *testing.T) {
 	)
 	value, _ = viperconfig.SettingValue(paths, testSlug, "provision-host-config")
 	require.Equal(t, true, value, "the second write replaces the value")
+}
+
+// TestWriteLauncherKeyWritesLiteralOverrideForLiteralGroupKey pins that a
+// single-key launcher write over a group's literal dotted key uses a literal
+// dotted override, while a nested group key keeps a nested write.
+func TestWriteLauncherKeyWritesLiteralOverrideForLiteralGroupKey(t *testing.T) {
+	for _, tc := range []struct {
+		name, groupConfig, wantPerSlug string
+	}{
+		{
+			name:        "literal group key",
+			groupConfig: "network.profile: public\n",
+			wantPerSlug: "network.profile: none\n",
+		},
+		{
+			name:        "nested group key",
+			groupConfig: "network:\n  profile: public\n",
+			wantPerSlug: "network:\n  profile: none\n",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			groupDir, paths := withGroupLauncherConfig(t)
+			unsetKeyEnvironment(t, "network.profile")
+			testutil.WriteFile(t, groupDir, "config.yaml", tc.groupConfig)
+
+			require.NoError(t, WriteLauncherKey("network.profile", "none", LauncherKeyOptions{
+				Paths: paths, Slug: testSlug,
+			}))
+
+			content := readFile(t, filepath.Join(paths.UserSlugConfigDir(testSlug), "config.yaml"))
+			require.Equal(t, tc.wantPerSlug, content)
+			value, owned := viperconfig.SettingValue(paths, testSlug, "network.profile")
+			require.True(t, owned)
+			require.Equal(t, "none", value)
+			resolver, err := viperconfig.NewResolver(nil, paths, testSlug)
+			require.NoError(t, err)
+			require.Equal(t, []network.Profile{network.ProfileNone}, resolver.Config().Network.Effective().Profiles)
+		})
+	}
 }
 
 // TestWriteLauncherKeyKeepsTheOtherKeys pins that the single-key write leaves

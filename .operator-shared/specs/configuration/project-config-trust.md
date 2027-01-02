@@ -9,7 +9,8 @@ read_if: 'Working on project config trust (#229), the approve-on-change gate, co
 
 The project-config directory — `<checkout>/.agents-sandbox`, or `<bare-root>/.agents-sandbox` in a bare
 layout (`configpaths.ProjectConfigDir`) — is merged **above** the user config (`viperconfig.ConfigLayers`:
-generic user dir, per-slug user dir, project dir, env, flags) and treated as fully trusted, while the
+generic user dir, project-group dirs outer to inner, per-slug user dir, project dir, env, flags) and treated as
+fully trusted, while the
 sandbox can write into that same tree through the writable `/workspace` bind. An agent that edits a file
 there, or plants one in a repo, has the next host run act on it.
 
@@ -43,9 +44,12 @@ host-side gate on the project layer.
   it does **not** decide whether the VM must be recreated or restarted (`specs/vm/reconfig-decision.md`). The two
   are separate decisions and separate prompts.
 - Project-group scopes have a separate per-group content approval using the same projection/evaluation engine,
-  recorded in `RootState.group_trust` keyed by canonical group config dir. Approved group reads verify only the three
-  consumed group files (not their shared directory) through `projectguard`. They are never part of the project
-  layer's projection; see `specs/configuration/config-scopes.md`.
+  recorded in `RootState.group_trust` keyed by canonical group config dir. The projection binds the group's first
+  existing launcher config file (`config.{yaml,yml,json,jsonc,json5}`), while the guard covers every launcher config
+  candidate as exact file roots so a file added, changed, or removed after approval is refused; together with the
+  three consumed group env/secret files, approved group reads verify only those consumed files (not their shared
+  directory) through `projectguard`, so an unrelated file sharing a group directory stays readable. They are never
+  part of the project layer's projection; see `specs/configuration/config-scopes.md`.
 
 ## What is gated
 
@@ -282,6 +286,20 @@ still reaches the host run:
 - An input is identified by its path **and** kind: a file read two ways (an `env` file that `home:` also
   copies) is two inputs, so a change to its raw content is gated even when its parsed form is unchanged. A
   project secret file copied by `home:` is gated by digest only, so no secret value reaches the projection.
+- A structured launcher config input projects the resolved values the resolver sees, plus one explicit
+  `null` entry per explicit null path rendered beside them: both the resolved nested value and the null's
+  clearing effect on lower layers stay in the approval digest, so changing the resolved value or removing
+  the null requires re-approval.
+- A project group launcher config input additionally records one `raw-key <JSON key-segment array>: <JSON value>`
+  entry per raw leaf of the decoded document, keyed by its lowercased mapping-key path from the root
+  (`raw-key ["network","profile"]: "none"`): shadowed values and nulls stay in the digest, and a
+  literal dotted key (`["network.profile"]`) stays distinct from the nested path (`["network","profile"]`),
+  so neither an edit to a shadowed leaf nor a nested-to-literal rewrite can keep the group approval.
+  Project config inputs do not add these entries, so existing project approvals stay valid.
+- A group launcher config whose sibling keys collide after viper's lowercasing — including
+  stringified non-string keys and mappings inside sequences — is refused when its projection is
+  computed, naming the file and conflicting keys, instead of letting approval and resolution select
+  different values from the same bytes.
 - An input's path is **canonical** (symlink-resolved), and the guard verifies every read under the same
   resolution, so one physical layer reached through a different spelling — a symlinked checkout, or a `$PWD`
   that keeps the symlink — projects and is verified alike. The approval is keyed by the checkout slug

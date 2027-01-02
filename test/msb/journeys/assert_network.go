@@ -137,11 +137,13 @@ func scopeNetworkBlocks(dir, agentName string) (networkPosture, networkPosture, 
 	if err != nil {
 		return networkPosture{}, networkPosture{}, fmt.Errorf("parse %s: %w", path, err)
 	}
-	shared, err := postureOf(mapSetting(settings, "network"))
+	shared, err := postureOf(mapSetting(settings.Values, "network"))
 	if err != nil {
 		return networkPosture{}, networkPosture{}, err
 	}
-	own, err := postureOf(mapSetting(mapSetting(mapSetting(settings, viperconfig.KeyAgents), agentName), "network"))
+	own, err := postureOf(
+		mapSetting(mapSetting(mapSetting(settings.Values, viperconfig.KeyAgents), agentName), "network"),
+	)
 	if err != nil {
 		return networkPosture{}, networkPosture{}, err
 	}

@@ -61,7 +61,7 @@ func WriteLauncherKey(key string, value any, opts LauncherKeyOptions) error {
 	}, dir, plan); refusal != nil {
 		return refusalError(refusal)
 	}
-	return viperconfig.WriteSetting(dir, key, value)
+	return viperconfig.WriteSettingForTarget(opts.Paths, opts.Slug, dir, key, value)
 }
 
 // refusalError turns a write plan's refusal into the error the caller reports:

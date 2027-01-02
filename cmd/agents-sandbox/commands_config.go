@@ -104,17 +104,13 @@ func buildConfigPathsCmd(ui terminalOutputLoggerUI) *cobra.Command {
 			if err != nil {
 				return err
 			}
+			layers := viperconfig.ConfigLayers(configpaths.Get(), effectiveConfigSlug(identity))
 			// The layer block goes through Outf, which the quiet printer
 			// suppresses; the hint goes through Infof so it survives --quiet.
 			if !ui.Quiet() {
-				printConfigLayers(ui, effectiveConfigSlug(identity), identity.RepoSlug)
+				printConfigLayers(ui, layers, identity.RepoSlug)
 			}
-			ui.Infof(
-				"Repo-wide settings belong in the committed project config (%s) so every clone shares them; "+
-					"machine-specific settings belong in the generic user config (%s).",
-				projectConfigDisplayPath,
-				configpaths.Get().UserConfigDir(),
-			)
+			ui.Infof("%s", configPathsHint(layers))
 			return nil
 		},
 	}
@@ -123,14 +119,32 @@ func buildConfigPathsCmd(ui terminalOutputLoggerUI) *cobra.Command {
 // projectConfigDisplayPath is the committed project config the hint names.
 const projectConfigDisplayPath = ".agents-sandbox/config.yaml"
 
-// printConfigLayers writes the launcher-config layers lowest precedence first,
-// naming the resolved dir of each file layer and flagging the missing ones. It
-// reads the per-slug layer from slug (the effective config slug) but labels the
-// repo slug separately, so a bare root's pre-migration layer dir is not misread
-// as the repo slug.
-func printConfigLayers(ui termio.Output, slug, repoSlug string) {
+// configPathsHint returns the launcher-config guidance sentence: where repo-wide
+// and machine-specific settings belong, plus the group sentence when any
+// supplied layer is a project-group config layer.
+func configPathsHint(layers []viperconfig.ConfigLayer) string {
+	hint := fmt.Sprintf(
+		"Repo-wide settings belong in the committed project config (%s) so every clone shares them; "+
+			"machine-specific settings belong in the generic user config (%s).",
+		projectConfigDisplayPath,
+		configpaths.Get().UserConfigDir(),
+	)
+	hasGroups := slices.ContainsFunc(layers, func(layer viperconfig.ConfigLayer) bool {
+		return layer.Name == viperconfig.LayerNameGroupConfig
+	})
+	if hasGroups {
+		hint += " Directory-group settings belong in that group's .agents-sandbox/config.yaml."
+	}
+	return hint
+}
+
+// printConfigLayers writes the supplied launcher-config layers lowest precedence
+// first, naming the resolved dir of each file layer and flagging the missing
+// ones. It labels repoSlug separately from the per-slug layer dir, so a bare
+// root's pre-migration layer dir is not misread as the repo slug.
+func printConfigLayers(ui termio.Output, layers []viperconfig.ConfigLayer, repoSlug string) {
 	ui.Outf("config layers (lowest to highest precedence):")
-	for _, layer := range viperconfig.ConfigLayers(configpaths.Get(), slug) {
+	for _, layer := range layers {
 		if layer.Path == "" {
 			ui.Outf("  %s%s", layer.Name, envLayerGlob(layer.Name))
 			continue

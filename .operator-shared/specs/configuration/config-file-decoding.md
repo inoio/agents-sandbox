@@ -88,7 +88,8 @@ and `Infinity`; see *Behavior changes*.
 
 `mergeDir` discovers through `configdecode.FindFile` and decodes through `DecodeFile`.
 `viperconfig.ParseLayerSettings(path, data)` applies the same decode-and-merge to bytes the caller
-already read and returns `v.AllSettings()`; the project-config trust projection
+already read and returns `v.AllSettings()` with explicit null leaves restored (viper drops them, but a
+higher layer's null clears a lower layer's value, so the projection must bind them); the project-config trust projection
 (`internal/projecttrust/projection.go`) uses it so the launcher config file is read once and the settings
 and the `home:` manifest come from the same bytes. Its output is part of the compatibility guarantee
 below.

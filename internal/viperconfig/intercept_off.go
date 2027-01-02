@@ -28,7 +28,7 @@ func FindInterceptOff(paths configpaths.ConfigPaths, slug, agentName string) (In
 	layer, value, found := agentInterceptLayer(paths, slug, key)
 	if !found {
 		key = keyNetworkInterceptTLS
-		layer, value, _ = mergedLayerSetting(paths, slug, key)
+		layer, value, _, _ = mergedLayerSetting(paths, slug, key)
 	}
 	return InterceptOffSource{EnvVar: "", Key: key, File: layer.file}, isInterceptOff(value)
 }

@@ -579,6 +579,342 @@ func TestPersistSettingWritesToProjectLayer(t *testing.T) {
 	}
 }
 
+// TestPersistSettingWritesPerSlugOverrideWhenGroupOwnsKey pins that a setting
+// owned by a shared group layer is written to a per-slug override instead: the
+// group file stays untouched and the override outranks it.
+func TestPersistSettingWritesPerSlugOverrideWhenGroupOwnsKey(t *testing.T) {
+	groupConfigDir := withGroupConfigOwner(t)
+	testutil.UnsetEnv(t, "AGENTS_SANDBOX_MEMORY")
+	cp := configpaths.Get()
+	const groupConfig = "memory: 4G\n"
+	testutil.WriteFile(t, groupConfigDir, "config.yaml", groupConfig)
+
+	dir, err := PersistSetting(cp, testSlug, testCheckoutSlug, memoryKey, "6144M", false)
+	if err != nil {
+		t.Fatalf("PersistSetting: %v", err)
+	}
+	if dir != cp.UserSlugConfigDir(testSlug) {
+		t.Errorf("dir = %q; want the per-slug override dir %q", dir, cp.UserSlugConfigDir(testSlug))
+	}
+	got, err := os.ReadFile(filepath.Join(groupConfigDir, "config.yaml"))
+	if err != nil {
+		t.Fatalf("read group config: %v", err)
+	}
+	if string(got) != groupConfig {
+		t.Errorf("group config.yaml = %q; want it unchanged %q", got, groupConfig)
+	}
+	if got := resolveMemory(t, testSlug); got != "6144M" {
+		t.Errorf("resolved memory = %q; want 6144M", got)
+	}
+}
+
+// TestPersistSettingOverridesGroupLiteralDottedKey pins that a per-slug
+// override of a group-owned literal dotted key is written as a literal dotted
+// entry, so viper resolves it ahead of the group's literal key instead of
+// shadowing a nested per-slug mapping.
+func TestPersistSettingOverridesGroupLiteralDottedKey(t *testing.T) {
+	groupConfigDir := withGroupConfigOwner(t)
+	testutil.UnsetEnv(t, "AGENTS_SANDBOX_MEMORY_AUTOGROW_ENABLED")
+	cp := configpaths.Get()
+	const groupConfig = "memory-autogrow.enabled: false\n"
+	testutil.WriteFile(t, groupConfigDir, "config.yaml", groupConfig)
+
+	dir, err := PersistSetting(cp, testSlug, testCheckoutSlug, autogrowEnabledKey, true, false)
+	if err != nil {
+		t.Fatalf("PersistSetting: %v", err)
+	}
+	if dir != cp.UserSlugConfigDir(testSlug) {
+		t.Errorf("dir = %q; want the per-slug override dir %q", dir, cp.UserSlugConfigDir(testSlug))
+	}
+	got, err := os.ReadFile(filepath.Join(groupConfigDir, "config.yaml"))
+	if err != nil {
+		t.Fatalf("read group config: %v", err)
+	}
+	if string(got) != groupConfig {
+		t.Errorf("group config.yaml = %q; want it unchanged %q", got, groupConfig)
+	}
+	slugRaw, err := os.ReadFile(filepath.Join(cp.UserSlugConfigDir(testSlug), "config.yaml"))
+	if err != nil {
+		t.Fatalf("read per-slug config: %v", err)
+	}
+	if !strings.Contains(string(slugRaw), "memory-autogrow.enabled: true") ||
+		strings.Contains(string(slugRaw), "memory-autogrow:") {
+		t.Errorf("per-slug override is not a literal dotted entry:\n%s", slugRaw)
+	}
+	value, ok := viperconfig.SettingValue(cp, testSlug, autogrowEnabledKey)
+	if !ok || value != true {
+		t.Errorf("%s = %v, %v; want true", autogrowEnabledKey, value, ok)
+	}
+	resolver, err := viperconfig.NewResolver(nil, cp, testSlug)
+	if err != nil {
+		t.Fatalf("NewResolver: %v", err)
+	}
+	if !resolver.Config().MemoryAutogrow.Enabled {
+		t.Error("resolved memory-autogrow.enabled = false; want the persisted true")
+	}
+}
+
+// TestPersistSettingWritesNestedOverrideForNestedGroupKey pins that a nested
+// group-owned key is overridden by a nested per-slug write, so a
+// higher-precedence project nested mapping still wins.
+func TestPersistSettingWritesNestedOverrideForNestedGroupKey(t *testing.T) {
+	const nestedConfig = "memory-autogrow:\n  enabled: false\n"
+
+	t.Run("project nested override added after write wins", func(t *testing.T) {
+		groupConfigDir := withGroupConfigOwner(t)
+		testutil.UnsetEnv(t, "AGENTS_SANDBOX_MEMORY_AUTOGROW_ENABLED")
+		cp := configpaths.Get()
+		testutil.WriteFile(t, groupConfigDir, "config.yaml", nestedConfig)
+
+		dir, err := PersistSetting(cp, testSlug, testCheckoutSlug, autogrowEnabledKey, true, false)
+		if err != nil {
+			t.Fatalf("PersistSetting: %v", err)
+		}
+		if dir != cp.UserSlugConfigDir(testSlug) {
+			t.Errorf("dir = %q; want the per-slug override dir %q", dir, cp.UserSlugConfigDir(testSlug))
+		}
+		got, err := os.ReadFile(filepath.Join(groupConfigDir, "config.yaml"))
+		if err != nil {
+			t.Fatalf("read group config: %v", err)
+		}
+		if string(got) != nestedConfig {
+			t.Errorf("group config.yaml = %q; want it unchanged %q", got, nestedConfig)
+		}
+		slugRaw, err := os.ReadFile(filepath.Join(cp.UserSlugConfigDir(testSlug), "config.yaml"))
+		if err != nil {
+			t.Fatalf("read per-slug config: %v", err)
+		}
+		if want := "memory-autogrow:\n  enabled: true\n"; string(slugRaw) != want {
+			t.Errorf("per-slug config = %q, want nested %q", slugRaw, want)
+		}
+		if !resolvedAutogrowEnabled(t, cp) {
+			t.Error("resolved memory-autogrow.enabled = false; want the persisted true")
+		}
+
+		testutil.WriteFile(t, cp.ProjectConfigDir(), "config.yaml", nestedConfig)
+		if resolvedAutogrowEnabled(t, cp) {
+			t.Error("project nested override did not win over the per-slug override")
+		}
+	})
+
+	t.Run("project nested override set before per-slug write wins", func(t *testing.T) {
+		withGroupConfigOwner(t)
+		testutil.UnsetEnv(t, "AGENTS_SANDBOX_MEMORY_AUTOGROW_ENABLED")
+		cp := configpaths.Get()
+		testutil.WriteFile(t, cp.ProjectConfigDir(), "config.yaml", nestedConfig)
+		if err := viperconfig.WriteSetting(
+			cp.UserSlugConfigDir(testSlug), autogrowEnabledKey, true,
+		); err != nil {
+			t.Fatalf("WriteSetting: %v", err)
+		}
+		if resolvedAutogrowEnabled(t, cp) {
+			t.Error("project nested override set before the write did not win")
+		}
+	})
+
+	t.Run("nested project owner before PersistSetting is written", func(t *testing.T) {
+		groupConfigDir := withGroupConfigOwner(t)
+		testutil.UnsetEnv(t, "AGENTS_SANDBOX_MEMORY_AUTOGROW_ENABLED")
+		cp := configpaths.Get()
+		testutil.WriteFile(t, groupConfigDir, "config.yaml", nestedConfig)
+		testutil.WriteFile(t, cp.ProjectConfigDir(), "config.yaml", nestedConfig)
+
+		dir, err := PersistSetting(cp, testSlug, testCheckoutSlug, autogrowEnabledKey, true, false)
+		if err != nil {
+			t.Fatalf("PersistSetting: %v", err)
+		}
+		if dir != cp.ProjectConfigDir() {
+			t.Errorf("dir = %q; want the project config dir %q", dir, cp.ProjectConfigDir())
+		}
+		got, err := os.ReadFile(filepath.Join(groupConfigDir, "config.yaml"))
+		if err != nil {
+			t.Fatalf("read group config: %v", err)
+		}
+		if string(got) != nestedConfig {
+			t.Errorf("group config.yaml = %q; want it unchanged %q", got, nestedConfig)
+		}
+		if !resolvedAutogrowEnabled(t, cp) {
+			t.Error("resolved memory-autogrow.enabled = false; want the project write true")
+		}
+	})
+}
+
+// TestPersistSettingRejectsGroupConfigSymlinkTarget pins that a per-slug
+// config.yaml symlink pointing at a group config file cannot make an automatic
+// setting raise rewrite the shared group file.
+func TestPersistSettingRejectsGroupConfigSymlinkTarget(t *testing.T) {
+	groupConfigDir := withGroupConfigOwner(t)
+	testutil.UnsetEnv(t, "AGENTS_SANDBOX_MEMORY")
+	cp := configpaths.Get()
+	const groupConfig = "memory: 4G\n"
+	testutil.WriteFile(t, groupConfigDir, "config.yaml", groupConfig)
+	perSlugDir := cp.UserSlugConfigDir(testSlug)
+	if err := os.MkdirAll(perSlugDir, 0o750); err != nil {
+		t.Fatalf("MkdirAll(%q): %v", perSlugDir, err)
+	}
+	if err := os.Symlink(
+		filepath.Join(groupConfigDir, "config.yaml"),
+		filepath.Join(perSlugDir, "config.yaml"),
+	); err != nil {
+		t.Fatalf("Symlink: %v", err)
+	}
+
+	if _, err := PersistSetting(cp, testSlug, testCheckoutSlug, memoryKey, "6144M", false); err == nil {
+		t.Fatal("PersistSetting succeeded through a symlink to a group config file")
+	}
+	got, err := os.ReadFile(filepath.Join(groupConfigDir, "config.yaml"))
+	if err != nil {
+		t.Fatalf("read group config: %v", err)
+	}
+	if string(got) != groupConfig {
+		t.Errorf("group config.yaml = %q; want it unchanged %q", got, groupConfig)
+	}
+}
+
+// resolvedAutogrowEnabled reports the resolver's memory-autogrow.enabled value.
+func resolvedAutogrowEnabled(t *testing.T, cp configpaths.ConfigPaths) bool {
+	t.Helper()
+	resolver, err := viperconfig.NewResolver(nil, cp, testSlug)
+	if err != nil {
+		t.Fatalf("NewResolver: %v", err)
+	}
+	return resolver.Config().MemoryAutogrow.Enabled
+}
+
+// TestPersistSettingProjectWriteRejectsGroupConfigSymlinkAndRestoresApproval
+// pins that a project-owned automatic raise whose project config symlinks to a
+// shared group config file is refused before writing, and the project approval
+// staged for the write is restored rather than left ahead of the file.
+func TestPersistSettingProjectWriteRejectsGroupConfigSymlinkAndRestoresApproval(t *testing.T) {
+	groupConfigDir := withGroupConfigOwner(t)
+	testutil.UnsetEnv(t, "AGENTS_SANDBOX_MEMORY")
+	cp := configpaths.Get()
+	const groupConfig = "memory: 4G\n"
+	testutil.WriteFile(t, groupConfigDir, "config.yaml", groupConfig)
+	projectDir := cp.ProjectConfigDir()
+	requireProjectDir(t, projectDir)
+	if err := os.Symlink(
+		filepath.Join(groupConfigDir, "config.yaml"),
+		filepath.Join(projectDir, "config.yaml"),
+	); err != nil {
+		t.Fatalf("Symlink: %v", err)
+	}
+	approveProjectLayer(t, cp)
+
+	if _, err := PersistSetting(cp, testSlug, testCheckoutSlug, memoryKey, "6144M", false); err == nil {
+		t.Fatal("PersistSetting succeeded through a project config symlink to a group config file")
+	} else if !strings.Contains(err.Error(), "group config") {
+		t.Errorf("err = %v; want an actionable group-config refusal", err)
+	}
+	got, err := os.ReadFile(filepath.Join(groupConfigDir, "config.yaml"))
+	if err != nil {
+		t.Fatalf("read group config: %v", err)
+	}
+	if string(got) != groupConfig {
+		t.Errorf("group config.yaml = %q; want it unchanged %q", got, groupConfig)
+	}
+	if !projectLayerApproved(t, cp) {
+		t.Error("a refused project write left the staged approval in place")
+	}
+}
+
+// TestPersistSettingRejectsPerSlugDirSymlinkToEmptyGroupConfigDir pins that a
+// per-slug config dir symlink into a group dir with no config file is refused
+// through the resolved parent, and no config file is created in the group dir.
+func TestPersistSettingRejectsPerSlugDirSymlinkToEmptyGroupConfigDir(t *testing.T) {
+	groupConfigDir := withGroupConfigOwner(t)
+	testutil.UnsetEnv(t, "AGENTS_SANDBOX_MEMORY")
+	cp := configpaths.Get()
+	perSlugDir := cp.UserSlugConfigDir(testSlug)
+	if err := os.MkdirAll(filepath.Dir(perSlugDir), 0o750); err != nil {
+		t.Fatalf("MkdirAll: %v", err)
+	}
+	if err := os.Symlink(groupConfigDir, perSlugDir); err != nil {
+		t.Fatalf("Symlink: %v", err)
+	}
+
+	if _, err := PersistSetting(cp, testSlug, testCheckoutSlug, memoryKey, "6144M", false); err == nil {
+		t.Fatal("PersistSetting succeeded through a per-slug dir symlink to an empty group config dir")
+	} else if !strings.Contains(err.Error(), "group config") {
+		t.Errorf("err = %v; want an actionable group-config refusal", err)
+	}
+	if _, err := os.Stat(filepath.Join(groupConfigDir, "config.yaml")); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("group dir config file exists or failed to stat: %v", err)
+	}
+}
+
+// requireProjectDir creates the project config dir and fails on error.
+func requireProjectDir(t *testing.T, dir string) {
+	t.Helper()
+	if err := os.MkdirAll(dir, 0o750); err != nil {
+		t.Fatalf("MkdirAll(%q): %v", dir, err)
+	}
+}
+
+// TestPersistSettingStillWritesProjectWhenProjectOverridesGroup pins that a
+// project layer setting the key still owns the write even when a group sets it
+// too: the project file is edited and the group file is left alone.
+func TestPersistSettingStillWritesProjectWhenProjectOverridesGroup(t *testing.T) {
+	groupConfigDir := withGroupConfigOwner(t)
+	testutil.UnsetEnv(t, "AGENTS_SANDBOX_MEMORY")
+	cp := configpaths.Get()
+	const groupConfig = "memory: 4G\n"
+	testutil.WriteFile(t, groupConfigDir, "config.yaml", groupConfig)
+	testutil.WriteFile(t, cp.ProjectConfigDir(), "config.yaml", "memory: 5G\n")
+
+	dir, err := PersistSetting(cp, testSlug, testCheckoutSlug, memoryKey, "6144M", false)
+	if err != nil {
+		t.Fatalf("PersistSetting: %v", err)
+	}
+	if dir != cp.ProjectConfigDir() {
+		t.Errorf("dir = %q; want the project config dir %q", dir, cp.ProjectConfigDir())
+	}
+	got, err := os.ReadFile(filepath.Join(groupConfigDir, "config.yaml"))
+	if err != nil {
+		t.Fatalf("read group config: %v", err)
+	}
+	if string(got) != groupConfig {
+		t.Errorf("group config.yaml = %q; want it unchanged %q", got, groupConfig)
+	}
+	if got := resolveMemory(t, testSlug); got != "6144M" {
+		t.Errorf("resolved memory = %q; want 6144M", got)
+	}
+}
+
+// withGroupConfigOwner builds a real-path layout with one project group
+// enclosing a project whose workspace-root locator reports the project root.
+// Host home and XDG dirs are pinned to temp directories. It returns the group
+// config directory.
+func withGroupConfigOwner(t *testing.T) (groupConfigDir string) {
+	t.Helper()
+	t.Setenv("HOME", t.TempDir())
+	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+	t.Setenv("XDG_CACHE_HOME", t.TempDir())
+	t.Setenv("XDG_STATE_HOME", t.TempDir())
+	t.Setenv("XDG_DATA_HOME", t.TempDir())
+	configpathstest.WithRealConfigPaths(t)
+	homePath, err := configpaths.Get().UserHomeDir()
+	if err != nil {
+		t.Fatalf("UserHomeDir: %v", err)
+	}
+	home, err := filepath.EvalSymlinks(homePath)
+	if err != nil {
+		t.Fatalf("EvalSymlinks(%q): %v", homePath, err)
+	}
+	groupConfigDir = filepath.Join(home, "group", configpaths.ProjectConfigDir)
+	projectRoot := filepath.Join(home, "group", "project")
+	for _, dir := range []string{groupConfigDir, filepath.Join(projectRoot, configpaths.ProjectConfigDir)} {
+		if err := os.MkdirAll(dir, 0o750); err != nil {
+			t.Fatalf("MkdirAll(%q): %v", dir, err)
+		}
+	}
+	t.Chdir(projectRoot)
+	configpathstest.WithWorkspaceRootLocator(t, func(string) (string, bool) {
+		return projectRoot, true
+	})
+	return groupConfigDir
+}
+
 // approveProjectLayer records the project config layer as the user approved it.
 func approveProjectLayer(t *testing.T, cp configpaths.ConfigPaths) {
 	t.Helper()
@@ -665,6 +1001,28 @@ func TestPersistSettingRestoresTheApprovalWhenTheWriteFails(t *testing.T) {
 	}
 	if !projectLayerApproved(t, cp) {
 		t.Error("a failed write left the approval extended by a value the file does not hold")
+	}
+}
+
+// TestWriteApprovedProjectSettingReturnsTheProbeErrorBeforeApproval pins that a
+// pending-write probe failure is returned before the approval is extended: the
+// probe must fail before the corrupt approval state is ever read.
+func TestWriteApprovedProjectSettingReturnsTheProbeErrorBeforeApproval(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	testutil.UnsetEnv(t, "AGENTS_SANDBOX_MEMORY")
+	cp := configpaths.Get()
+	testutil.WriteFile(t, cp.ProjectConfigDir(), "config.json5", "{}\n")
+	stateDir := cp.UserStateDir()
+	if err := os.MkdirAll(stateDir, 0o700); err != nil {
+		t.Fatalf("mkdir state root: %v", err)
+	}
+	testutil.WriteFile(t, stateDir, "state.yaml", "{ corrupt: [\n")
+
+	err := writeApprovedProjectSetting(
+		cp, testSlug, cp.ProjectConfigDir(), testCheckoutSlug, memoryKey, "6144M",
+	)
+	if !errors.Is(err, viperconfig.ErrUnsupportedConfigFormat) {
+		t.Fatalf("writeApprovedProjectSetting error = %v, want ErrUnsupportedConfigFormat", err)
 	}
 }
 

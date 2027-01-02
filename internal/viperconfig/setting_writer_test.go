@@ -4,6 +4,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -38,6 +39,7 @@ func TestWriteSettingAtPreservesCaseDistinctPaths(t *testing.T) {
 }
 
 func TestValidateSettingAtDoesNotWrite(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
 	for _, initial := range []string{"", "# keep this comment\nhome: {}\n"} {
 		t.Run(initial, func(t *testing.T) {
 			dir := t.TempDir()
@@ -45,7 +47,13 @@ func TestValidateSettingAtDoesNotWrite(t *testing.T) {
 			if initial != "" {
 				testutil.WritePath(t, path, initial)
 			}
-			if err := ValidateSettingAt(dir, []string{"home", ".codex/auth.json"}, "auth.json"); err != nil {
+			if err := ValidateSettingAtForTarget(
+				configpaths.Get(),
+				"",
+				dir,
+				[]string{"home", ".codex/auth.json"},
+				"auth.json",
+			); err != nil {
 				t.Fatal(err)
 			}
 			got, err := os.ReadFile(path)
@@ -61,8 +69,9 @@ func TestValidateSettingAtDoesNotWrite(t *testing.T) {
 }
 
 func TestValidateSettingAtRefusesAnEmptyDirectory(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
 	t.Chdir(t.TempDir())
-	err := ValidateSettingAt("", []string{"home", ".codex/auth.json"}, "auth.json")
+	err := ValidateSettingAtForTarget(configpaths.Get(), "", "", []string{"home", ".codex/auth.json"}, "auth.json")
 	if err == nil || !strings.Contains(err.Error(), "config dir is empty") {
 		t.Fatalf("unresolved config directory: got %v, want an explicit refusal", err)
 	}
@@ -72,6 +81,7 @@ func TestValidateSettingAtRefusesAnEmptyDirectory(t *testing.T) {
 }
 
 func TestValidateSettingAtReportsDocumentEditErrors(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
 	for _, entry := range []struct {
 		name, content, message string
 	}{
@@ -83,7 +93,13 @@ func TestValidateSettingAtReportsDocumentEditErrors(t *testing.T) {
 			dir := t.TempDir()
 			path := filepath.Join(dir, entry.name)
 			testutil.WritePath(t, path, entry.content)
-			err := ValidateSettingAt(dir, []string{"home", ".codex/auth.json"}, "auth.json")
+			err := ValidateSettingAtForTarget(
+				configpaths.Get(),
+				"",
+				dir,
+				[]string{"home", ".codex/auth.json"},
+				"auth.json",
+			)
 			if err == nil || !strings.Contains(err.Error(), entry.message) {
 				t.Fatalf("ValidateSettingAt: got %v, want %q", err, entry.message)
 			}
@@ -92,6 +108,17 @@ func TestValidateSettingAtReportsDocumentEditErrors(t *testing.T) {
 				t.Fatalf("validation changed the config: %q, %v", got, readErr)
 			}
 		})
+	}
+}
+
+// TestWriteSettingAtReportsPrepareError pins that a segment-keyed write
+// returns the document-edit prepare error before touching the file.
+func TestWriteSettingAtReportsPrepareError(t *testing.T) {
+	dir := t.TempDir()
+	testutil.WritePath(t, filepath.Join(dir, "config.json5"), "{home: {}}")
+	err := WriteSettingAt(dir, []string{"home", ".codex/auth.json"}, "auth.json")
+	if !errors.Is(err, ErrUnsupportedConfigFormat) {
+		t.Fatalf("WriteSettingAt error = %v, want ErrUnsupportedConfigFormat", err)
 	}
 }
 
@@ -168,6 +195,166 @@ func TestLayerSettingOwnerPrefersProjectLayer(t *testing.T) {
 	if dir != cp.ProjectConfigDir() {
 		t.Errorf("dir = %q, want the project config dir %q", dir, cp.ProjectConfigDir())
 	}
+}
+
+// TestLayerSettingOwnerPicksGroupLayer pins that a key only a project group
+// layer sets is owned by that group directory, and SettingValue reads its value.
+func TestLayerSettingOwnerPicksGroupLayer(t *testing.T) {
+	groupDir, _ := withGroupLauncherConfig(t)
+	cp := configpaths.Get()
+	for _, dir := range []string{cp.UserConfigDir(), groupDir} {
+		if err := os.MkdirAll(dir, 0o750); err != nil {
+			t.Fatal(err)
+		}
+	}
+	testutil.WriteYAML(t, cp.UserConfigDir(), "config.yaml", map[string]any{"memory": "2G"})
+	testutil.WriteYAML(t, groupDir, "config.yaml", map[string]any{"memory": "4G"})
+
+	dir, ok := LayerSettingOwner(cp, settingSlug, "memory")
+	if !ok {
+		t.Fatal("LayerSettingOwner reported no owner, want the group layer")
+	}
+	if dir != groupDir {
+		t.Errorf("dir = %q, want the group config dir %q", dir, groupDir)
+	}
+	value, ok := SettingValue(cp, settingSlug, "memory")
+	if !ok || value != "4G" {
+		t.Errorf("SettingValue = %v, %v; want 4G from the group layer", value, ok)
+	}
+}
+
+// TestLayerSettingOwnerInfoReportsLiteralOrNestedOwner pins that owner info
+// distinguishes a literal dotted winning key from a nested mapping for both
+// non-group and group owners, and reports a missing key as unowned.
+func TestLayerSettingOwnerInfoReportsLiteralOrNestedOwner(t *testing.T) {
+	t.Run("non-group owner", func(t *testing.T) {
+		configpathstest.WithMockConfigPaths(t)
+		cp := configpaths.Get()
+		testutil.WriteFile(t, cp.UserConfigDir(), "config.yaml",
+			"memory: 4G\nmemory-autogrow:\n  max: 8G\nmemory-autogrow.enabled: false\n")
+
+		for _, tc := range []struct {
+			key, wantDir      string
+			wantLiteral, want bool
+		}{
+			{"memory", cp.UserConfigDir(), false, true},
+			{"memory-autogrow.max", cp.UserConfigDir(), false, true},
+			{"memory-autogrow.enabled", cp.UserConfigDir(), true, true},
+			{"missing", "", false, false},
+		} {
+			dir, literal, ok := LayerSettingOwnerInfo(cp, settingSlug, tc.key)
+			if dir != tc.wantDir || literal != tc.wantLiteral || ok != tc.want {
+				t.Errorf(
+					"LayerSettingOwnerInfo(%q) = (%q, %v, %v), want (%q, %v, %v)",
+					tc.key, dir, literal, ok, tc.wantDir, tc.wantLiteral, tc.want,
+				)
+			}
+		}
+	})
+
+	t.Run("group owner", func(t *testing.T) {
+		groupDir, _ := withGroupLauncherConfig(t)
+		cp := configpaths.Get()
+		testutil.WriteFile(t, groupDir, "config.yaml",
+			"memory-autogrow:\n  enabled: false\nmemory-autogrow.max: 8G\n")
+
+		for _, tc := range []struct {
+			key         string
+			wantLiteral bool
+		}{
+			{"memory-autogrow.enabled", false},
+			{"memory-autogrow.max", true},
+		} {
+			dir, literal, ok := LayerSettingOwnerInfo(cp, settingSlug, tc.key)
+			if dir != groupDir || literal != tc.wantLiteral || !ok {
+				t.Errorf(
+					"LayerSettingOwnerInfo(%q) = (%q, %v, %v), want (%q, %v, true)",
+					tc.key, dir, literal, ok, groupDir, tc.wantLiteral,
+				)
+			}
+		}
+	})
+}
+
+// TestLayerSettingOwnerInfoReportsLiteralDottedPrefix pins that a literal
+// dotted key at a prefix or nested inside a mapping marks the resolution
+// literal, and reports the resolved value.
+func TestLayerSettingOwnerInfoReportsLiteralDottedPrefix(t *testing.T) {
+	for _, tc := range []struct {
+		name, config, key string
+	}{
+		{"literal mapping prefix", "a.b:\n  c: x\n", "a.b.c"},
+		{"nested literal key", "a:\n  b.c: x\n", "a.b.c"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			configpathstest.WithMockConfigPaths(t)
+			cp := configpaths.Get()
+			testutil.WriteFile(t, cp.UserConfigDir(), "config.yaml", tc.config)
+
+			dir, literal, ok := LayerSettingOwnerInfo(cp, settingSlug, tc.key)
+			if dir != cp.UserConfigDir() || !literal || !ok {
+				t.Errorf(
+					"LayerSettingOwnerInfo(%q) = (%q, %v, %v), want (%q, true, true)",
+					tc.key, dir, literal, ok, cp.UserConfigDir(),
+				)
+			}
+			value, ok := SettingValue(cp, settingSlug, tc.key)
+			if !ok || value != "x" {
+				t.Errorf("SettingValue(%q) = %v, %v; want x, true", tc.key, value, ok)
+			}
+		})
+	}
+}
+
+// TestResolveSourcedSettingMissingKeyReportsNoLiteral pins the not-found return:
+// a missing key is neither literal nor found.
+func TestResolveSourcedSettingMissingKeyReportsNoLiteral(t *testing.T) {
+	if _, literal, ok := resolveSourcedSetting(
+		map[string]sourcedSetting{},
+		[]string{"memory"},
+		false,
+	); ok || literal {
+		t.Errorf("resolveSourcedSetting missing = (ok %v, literal %v), want both false", ok, literal)
+	}
+}
+
+// TestLayerSettingOwnerRanksGroupsBetweenGenericAndPerSlug pins the layer
+// precedence with a group present: project > per-slug > group > generic.
+func TestLayerSettingOwnerRanksGroupsBetweenGenericAndPerSlug(t *testing.T) {
+	groupDir, projectRoot := withGroupLauncherConfig(t)
+	cp := configpaths.Get()
+	dirs := []string{cp.UserConfigDir(), groupDir, cp.UserSlugConfigDir(settingSlug)}
+	for _, dir := range dirs {
+		if err := os.MkdirAll(dir, 0o750); err != nil {
+			t.Fatal(err)
+		}
+	}
+	projectDir := filepath.Join(projectRoot, configpaths.ProjectConfigDir)
+	testutil.WriteYAML(t, cp.UserConfigDir(), "config.yaml", map[string]any{"memory": "2G"})
+	testutil.WriteYAML(t, groupDir, "config.yaml", map[string]any{"memory": "4G"})
+	testutil.WriteYAML(t, cp.UserSlugConfigDir(settingSlug), "config.yaml", map[string]any{"memory": "6G"})
+	testutil.WriteYAML(t, projectDir, "config.yaml", map[string]any{"memory": "8G"})
+
+	assertOwner := func(want string) {
+		t.Helper()
+		dir, ok := LayerSettingOwner(cp, settingSlug, "memory")
+		if !ok {
+			t.Fatalf("LayerSettingOwner reported no owner, want %q", want)
+		}
+		if dir != want {
+			t.Errorf("dir = %q, want %q", dir, want)
+		}
+	}
+
+	assertOwner(cp.ProjectConfigDir())
+	if err := os.Remove(filepath.Join(projectDir, "config.yaml")); err != nil {
+		t.Fatal(err)
+	}
+	assertOwner(cp.UserSlugConfigDir(settingSlug))
+	if err := os.Remove(filepath.Join(cp.UserSlugConfigDir(settingSlug), "config.yaml")); err != nil {
+		t.Fatal(err)
+	}
+	assertOwner(groupDir)
 }
 
 // TestLayerSettingOwnerPicksUserSlugLayer pins that a key only the per-slug user
@@ -683,6 +870,977 @@ func TestWriteSettingReplacesLiteralDottedKey(t *testing.T) {
 	value, ok := SettingValue(configpaths.Get(), "", "memory-autogrow.max")
 	if !ok || value != "6G" {
 		t.Errorf("SettingValue(memory-autogrow.max) = %v, %v; want 6G", value, ok)
+	}
+}
+
+// TestWriteSettingForTargetWritesLiteralOverride pins the literal override
+// shape: a literal winner in another directory makes the target create a
+// top-level literal dotted entry, replace an existing literal spelling
+// case-insensitively, and add the literal entry beside an existing nested
+// mapping.
+func TestWriteSettingForTargetWritesLiteralOverride(t *testing.T) {
+	for _, tc := range []struct {
+		name, ownerConfig, targetConfig, want string
+	}{
+		{
+			name:        "empty target creates literal key",
+			ownerConfig: "memory-autogrow.enabled: false\n",
+			want:        "memory-autogrow.enabled: true\n",
+		},
+		{
+			name:         "replaces literal key case-insensitively",
+			targetConfig: "Memory-Autogrow.Enabled: false\n",
+			want:         "Memory-Autogrow.Enabled: true\n",
+		},
+		{
+			name:         "adds literal key beside nested mapping",
+			ownerConfig:  "memory-autogrow.enabled: false\n",
+			targetConfig: "memory-autogrow:\n  enabled: false\n",
+			want:         "memory-autogrow:\n  enabled: false\nmemory-autogrow.enabled: true\n",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			configpathstest.WithMockConfigPaths(t)
+			cp := configpaths.Get()
+			ownerDir := cp.UserConfigDir()
+			targetDir := cp.UserSlugConfigDir(settingSlug)
+			if tc.ownerConfig != "" {
+				testutil.WriteFile(t, ownerDir, "config.yaml", tc.ownerConfig)
+			}
+			if tc.targetConfig != "" {
+				testutil.WriteFile(t, targetDir, "config.yaml", tc.targetConfig)
+			}
+
+			if err := WriteSettingForTarget(cp, settingSlug, targetDir, "memory-autogrow.enabled", true); err != nil {
+				t.Fatalf("WriteSettingForTarget: %v", err)
+			}
+
+			if got := readTestFile(t, filepath.Join(targetDir, "config.yaml")); got != tc.want {
+				t.Errorf("config = %q, want %q", got, tc.want)
+			}
+			value, ok := SettingValue(cp, settingSlug, "memory-autogrow.enabled")
+			if !ok || value != true {
+				t.Errorf("SettingValue(memory-autogrow.enabled) = %v, %v; want true", value, ok)
+			}
+		})
+	}
+}
+
+// TestWriteSettingForTargetPicksLiteralOverrideShape pins the shared override
+// writer: a literal owner in another directory gets a literal dotted override,
+// while a nested owner, the owner writing its own file, and an unowned key keep
+// nested writes.
+func TestWriteSettingForTargetPicksLiteralOverrideShape(t *testing.T) {
+	for _, tc := range []struct {
+		name, ownerConfig, want string
+		targetOwnerDir          bool
+	}{
+		{
+			name:        "literal owner in another dir",
+			ownerConfig: "memory-autogrow.enabled: false\n",
+			want:        "memory-autogrow.enabled: true\n",
+		},
+		{
+			name:        "nested owner",
+			ownerConfig: "memory-autogrow:\n  enabled: false\n",
+			want:        "memory-autogrow:\n  enabled: true\n",
+		},
+		{
+			name:           "owner equals target dir",
+			ownerConfig:    "memory-autogrow.enabled: false\n",
+			want:           "memory-autogrow.enabled: true\n",
+			targetOwnerDir: true,
+		},
+		{
+			name: "no owner",
+			want: "memory-autogrow:\n  enabled: true\n",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			configpathstest.WithMockConfigPaths(t)
+			cp := configpaths.Get()
+			ownerDir := cp.UserConfigDir()
+			targetDir := cp.UserSlugConfigDir(settingSlug)
+			if tc.targetOwnerDir {
+				targetDir = ownerDir
+			}
+			if tc.ownerConfig != "" {
+				testutil.WriteFile(t, ownerDir, "config.yaml", tc.ownerConfig)
+			}
+
+			if err := WriteSettingForTarget(cp, settingSlug, targetDir, "memory-autogrow.enabled", true); err != nil {
+				t.Fatalf("WriteSettingForTarget: %v", err)
+			}
+
+			if got := readTestFile(t, filepath.Join(targetDir, "config.yaml")); got != tc.want {
+				t.Errorf("target config = %q, want %q", got, tc.want)
+			}
+		})
+	}
+}
+
+// TestWriteSettingForTargetEditsLiteralPrefixInPlaceInOwnerDir pins that when
+// the owner is the target directory, a key under a literal dotted mapping prefix
+// is edited in place through that prefix rather than adding a shadowed nested
+// mapping.
+func TestWriteSettingForTargetEditsLiteralPrefixInPlaceInOwnerDir(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	cp := configpaths.Get()
+	ownerDir := cp.UserConfigDir()
+	testutil.WriteFile(t, ownerDir, "config.yaml", "a.b:\n  c: false\n")
+
+	if err := WriteSettingForTarget(cp, settingSlug, ownerDir, "a.b.c", true); err != nil {
+		t.Fatalf("WriteSettingForTarget: %v", err)
+	}
+	want := "a.b:\n  c: true\n"
+	if got := readTestFile(t, filepath.Join(ownerDir, "config.yaml")); got != want {
+		t.Errorf("config = %q, want in-place edit %q", got, want)
+	}
+	if value, ok := SettingValue(cp, settingSlug, "a.b.c"); !ok || value != true {
+		t.Errorf("SettingValue(a.b.c) = %v, %v; want true, true", value, ok)
+	}
+}
+
+// TestWriteSettingCreatesMissingChildUnderLiteralPrefix pins that a write whose
+// literal dotted mapping prefix exists but lacks the child creates the child
+// beneath that prefix instead of beside it.
+func TestWriteSettingCreatesMissingChildUnderLiteralPrefix(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	cp := configpaths.Get()
+	dir := cp.UserConfigDir()
+	testutil.WriteFile(t, dir, "config.yaml", "a.b:\n  d: false\n")
+
+	if err := WriteSetting(dir, "a.b.c", true); err != nil {
+		t.Fatalf("WriteSetting: %v", err)
+	}
+	want := "a.b:\n  d: false\n  c: true\n"
+	if got := readTestFile(t, filepath.Join(dir, "config.yaml")); got != want {
+		t.Errorf("config = %q, want child under literal prefix %q", got, want)
+	}
+	if value, ok := SettingValue(cp, settingSlug, "a.b.c"); !ok || value != true {
+		t.Errorf("SettingValue(a.b.c) = %v, %v; want true, true", value, ok)
+	}
+}
+
+// TestWriteSettingIgnoresScalarLiteralPrefix pins that a multi-segment literal
+// key holding a scalar is not used as the insertion parent: the write creates
+// or uses the nested mapping instead of failing beneath the scalar.
+func TestWriteSettingIgnoresScalarLiteralPrefix(t *testing.T) {
+	for _, tc := range []struct {
+		name, original, want string
+	}{
+		{
+			name:     "without nested mapping",
+			original: "agents.pi.network: false\n",
+			want: "agents.pi.network: false\nagents:\n  pi:\n    network:\n" +
+				"      egress-allow: example.com\n",
+		},
+		{
+			name:     "with nested mapping",
+			original: "agents.pi.network: false\nagents:\n  pi:\n    network:\n      profile: public\n",
+			want: "agents.pi.network: false\nagents:\n  pi:\n    network:\n      profile: public\n" +
+				"      egress-allow: example.com\n",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			configpathstest.WithMockConfigPaths(t)
+			cp := configpaths.Get()
+			dir := cp.UserConfigDir()
+			testutil.WriteFile(t, dir, "config.yaml", tc.original)
+
+			if err := WriteSetting(dir, "agents.pi.network.egress-allow", "example.com"); err != nil {
+				t.Fatalf("WriteSetting: %v", err)
+			}
+			if got := readTestFile(t, filepath.Join(dir, "config.yaml")); got != tc.want {
+				t.Errorf("config = %q, want %q", got, tc.want)
+			}
+			if value, ok := SettingValue(cp, settingSlug, "agents.pi.network.egress-allow"); !ok ||
+				value != "example.com" {
+				t.Errorf("SettingValue(agents.pi.network.egress-allow) = %v, %v; want example.com, true",
+					value, ok)
+			}
+		})
+	}
+}
+
+// TestWriteSettingRefusesScalarReachedSegmentBySegment pins that a scalar
+// reached segment by segment keeps the descent error rather than being
+// replaced; only a literal multi-segment scalar is ignored as a parent.
+func TestWriteSettingRefusesScalarReachedSegmentBySegment(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	dir := configpaths.Get().UserConfigDir()
+	const original = "agents:\n  pi:\n    network: 5\n"
+	testutil.WriteFile(t, dir, "config.yaml", original)
+
+	if err := WriteSetting(dir, "agents.pi.network.egress-allow", "example.com"); err == nil {
+		t.Fatal("expected an error descending through a scalar reached segment by segment")
+	} else {
+		requireWrapped(t, err)
+	}
+	if got := readTestFile(t, filepath.Join(dir, "config.yaml")); got != original {
+		t.Errorf("file changed: %q", got)
+	}
+}
+
+// TestWriteSettingPrefersLongestLiteralPrefixAtSameDepth pins that when two
+// literal prefixes reach the same path depth, the longer literal prefix wins as
+// the insertion parent, matching viper's longest-literal-prefix resolution.
+func TestWriteSettingPrefersLongestLiteralPrefixAtSameDepth(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	cp := configpaths.Get()
+	dir := cp.UserConfigDir()
+	testutil.WriteFile(t, dir, "config.yaml", "a.b:\n  x: 1\na:\n  b:\n    y: 2\n")
+
+	if err := WriteSetting(dir, "a.b.z", true); err != nil {
+		t.Fatalf("WriteSetting: %v", err)
+	}
+	want := "a.b:\n  x: 1\n  z: true\na:\n  b:\n    y: 2\n"
+	if got := readTestFile(t, filepath.Join(dir, "config.yaml")); got != want {
+		t.Errorf("config = %q, want longer literal prefix edit %q", got, want)
+	}
+	if value, ok := SettingValue(cp, settingSlug, "a.b.z"); !ok || value != true {
+		t.Errorf("SettingValue(a.b.z) = %v, %v; want true, true", value, ok)
+	}
+}
+
+// TestWriteSettingFallsBackToShorterLiteralPrefix pins that when a longer
+// literal prefix cannot resolve the remaining path, the edit follows the
+// shorter literal prefix viper resolves instead.
+func TestWriteSettingFallsBackToShorterLiteralPrefix(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	cp := configpaths.Get()
+	dir := cp.UserConfigDir()
+	testutil.WriteFile(t, dir, "config.yaml", "a.b:\n  d: false\na:\n  b.c: false\n")
+
+	if err := WriteSetting(dir, "a.b.c", true); err != nil {
+		t.Fatalf("WriteSetting: %v", err)
+	}
+	want := "a.b:\n  d: false\na:\n  b.c: true\n"
+	if got := readTestFile(t, filepath.Join(dir, "config.yaml")); got != want {
+		t.Errorf("config = %q, want shorter literal prefix edit %q", got, want)
+	}
+	if value, ok := SettingValue(cp, settingSlug, "a.b.c"); !ok || value != true {
+		t.Errorf("SettingValue(a.b.c) = %v, %v; want true, true", value, ok)
+	}
+}
+
+// TestWriteSettingForTargetReplacesLiteralKeyWhenKeyUnowned pins that with no
+// owner the target's existing literal dotted key is replaced in place rather
+// than left inert beside a new nested mapping.
+func TestWriteSettingForTargetReplacesLiteralKeyWhenKeyUnowned(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	cp := configpaths.Get()
+	targetDir := t.TempDir()
+	testutil.WriteFile(t, targetDir, "config.yaml", "a.b: false\n")
+
+	if err := WriteSettingForTarget(cp, settingSlug, targetDir, "a.b", true); err != nil {
+		t.Fatalf("WriteSettingForTarget: %v", err)
+	}
+	if got, want := readTestFile(t, filepath.Join(targetDir, "config.yaml")), "a.b: true\n"; got != want {
+		t.Errorf("config = %q, want literal %q", got, want)
+	}
+}
+
+// TestWriteSettingForTargetKeepsNestedWriteBesideLiteralNull pins that a
+// nested group winner writes the nested mapping path even when the per-slug
+// target holds an inert literal dotted null: the null stays untouched, and a
+// higher project nested value still resolves instead of being shadowed by a
+// literal per-slug value.
+func TestWriteSettingForTargetKeepsNestedWriteBesideLiteralNull(t *testing.T) {
+	groupDir, projectRoot := withGroupLauncherConfig(t)
+	testutil.UnsetEnv(t, "AGENTS_SANDBOX_NETWORK_PROFILE")
+	cp := configpaths.Get()
+	testutil.WriteFile(t, groupDir, "config.yaml",
+		"network:\n  profile: public\n  egress-allow:\n    - example.com\n")
+	perSlugDir := cp.UserSlugConfigDir(settingSlug)
+	if err := os.MkdirAll(perSlugDir, 0o750); err != nil {
+		t.Fatalf("MkdirAll(%q): %v", perSlugDir, err)
+	}
+	testutil.WriteFile(t, perSlugDir, "config.yaml", "network.profile: null\n")
+
+	if err := WriteSettingForTarget(cp, settingSlug, perSlugDir, "network.profile", "none"); err != nil {
+		t.Fatalf("WriteSettingForTarget: %v", err)
+	}
+	got := readTestFile(t, filepath.Join(perSlugDir, "config.yaml"))
+	parsed := parseYAMLMap(t, got)
+	if value, ok := parsed["network.profile"]; !ok || value != nil {
+		t.Errorf("literal null entry = %v, present=%v; want it left inert as null:\n%s", value, ok, got)
+	}
+	network, ok := parsed["network"].(map[string]any)
+	if !ok || network["profile"] != "none" {
+		t.Errorf("nested network.profile = %v; want nested none:\n%s", parsed["network"], got)
+	}
+	if value, ok := SettingValue(cp, settingSlug, "network.profile"); !ok || value != "none" {
+		t.Errorf("SettingValue before project layer = %v, %v; want none", value, ok)
+	}
+
+	projectDir := filepath.Join(projectRoot, configpaths.ProjectConfigDir)
+	testutil.WriteFile(t, projectDir, "config.yaml", "network:\n  profile: private\n")
+	if value, ok := SettingValue(cp, settingSlug, "network.profile"); !ok || value != "private" {
+		t.Errorf("SettingValue after project nested value = %v, %v; want private", value, ok)
+	}
+}
+
+// TestWriteSettingForTargetReplacesLiteralPlaceholderForLiteralWinner pins
+// that a literal owner keeps its existing shape: the literal entry is replaced
+// in place rather than adding a nested mapping.
+func TestWriteSettingForTargetReplacesLiteralPlaceholderForLiteralWinner(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	cp := configpaths.Get()
+	testutil.WriteFile(t, cp.UserConfigDir(), "config.yaml", "memory-autogrow.enabled: false\n")
+	targetDir := cp.UserSlugConfigDir(settingSlug)
+	testutil.WriteFile(t, targetDir, "config.yaml", "memory-autogrow.enabled: null\n")
+
+	if err := WriteSettingForTarget(cp, settingSlug, targetDir, "memory-autogrow.enabled", true); err != nil {
+		t.Fatalf("WriteSettingForTarget: %v", err)
+	}
+	if got, want := readTestFile(
+		t,
+		filepath.Join(targetDir, "config.yaml"),
+	), "memory-autogrow.enabled: true\n"; got != want {
+		t.Errorf("target config = %q, want literal %q", got, want)
+	}
+}
+
+// TestSettingWriteLeavesNull pins that the pending-write probe reports a
+// retained explicit null only when the edit leaves one in the resulting file.
+func TestSettingWriteLeavesNull(t *testing.T) {
+	for _, tc := range []struct {
+		name, groupConfig, targetConfig string
+		want                            bool
+	}{
+		{
+			name:         "nested write leaves literal dotted null",
+			groupConfig:  "network:\n  profile: public\n",
+			targetConfig: "network.profile: null\n",
+			want:         true,
+		},
+		{
+			name:         "nested write replaces nested null",
+			groupConfig:  "network:\n  profile: public\n",
+			targetConfig: "network:\n  profile: null\n",
+			want:         false,
+		},
+		{
+			name:         "plain nested write has no null",
+			groupConfig:  "network:\n  profile: public\n",
+			targetConfig: "memory: 4G\n",
+			want:         false,
+		},
+		{
+			name:         "literal write leaves nested null",
+			groupConfig:  "network.profile: public\n",
+			targetConfig: "network:\n  profile: null\n",
+			want:         true,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			groupDir, _ := withGroupLauncherConfig(t)
+			testutil.UnsetEnv(t, "AGENTS_SANDBOX_NETWORK_PROFILE")
+			cp := configpaths.Get()
+			testutil.WriteFile(t, groupDir, "config.yaml", tc.groupConfig)
+			targetDir := cp.UserSlugConfigDir(settingSlug)
+			if err := os.MkdirAll(targetDir, 0o750); err != nil {
+				t.Fatalf("MkdirAll(%q): %v", targetDir, err)
+			}
+			testutil.WriteFile(t, targetDir, "config.yaml", tc.targetConfig)
+
+			got, err := SettingWriteLeavesNull(cp, settingSlug, targetDir, "network.profile", "none")
+			if err != nil {
+				t.Fatalf("SettingWriteLeavesNull: %v", err)
+			}
+			if got != tc.want {
+				t.Errorf("SettingWriteLeavesNull = %v, want %v", got, tc.want)
+			}
+		})
+	}
+}
+
+// TestSettingWriteLeavesNullReportsPrepareError pins that an uneditable target
+// config format returns the prepare error.
+func TestSettingWriteLeavesNullReportsPrepareError(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	cp := configpaths.Get()
+	targetDir := cp.UserSlugConfigDir(settingSlug)
+	testutil.WriteFile(t, targetDir, "config.json5", "{memory: '4G'}\n")
+	got, err := SettingWriteLeavesNull(cp, settingSlug, targetDir, "network.profile", "none")
+	if !errors.Is(err, ErrUnsupportedConfigFormat) {
+		t.Fatalf("SettingWriteLeavesNull error = %v, want ErrUnsupportedConfigFormat", err)
+	}
+	if got {
+		t.Error("SettingWriteLeavesNull = true on a prepare error, want false")
+	}
+}
+
+// TestWriteSettingForTargetReportsPrepareError pins that a target edit that
+// cannot be prepared is returned before any write.
+func TestWriteSettingForTargetReportsPrepareError(t *testing.T) {
+	_, _ = withGroupLauncherConfig(t)
+	err := WriteSettingForTarget(configpaths.Get(), settingSlug, "", "memory", "8G")
+	if err == nil || !strings.Contains(err.Error(), "config dir is empty") {
+		t.Fatalf("WriteSettingForTarget error = %v, want the empty-dir refusal", err)
+	}
+}
+
+// TestWriteSettingForTargetRejectsGroupConfigSymlinkTarget pins that a symlink
+// in a writable layer pointing at a project group config file is refused before
+// any write, while a symlink to a user file outside group config still writes
+// through and a normal per-slug write still works.
+func TestWriteSettingForTargetRejectsGroupConfigSymlinkTarget(t *testing.T) {
+	t.Run("symlink to group config is refused", func(t *testing.T) {
+		groupDir, _ := withGroupLauncherConfig(t)
+		cp := configpaths.Get()
+		groupConfig := filepath.Join(groupDir, "config.yaml")
+		const original = "memory: 4G\n"
+		testutil.WriteFile(t, groupDir, "config.yaml", original)
+		perSlugDir := cp.UserSlugConfigDir(settingSlug)
+		if err := os.MkdirAll(perSlugDir, 0o750); err != nil {
+			t.Fatalf("MkdirAll(%q): %v", perSlugDir, err)
+		}
+		if err := os.Symlink(groupConfig, filepath.Join(perSlugDir, "config.yaml")); err != nil {
+			t.Fatalf("Symlink: %v", err)
+		}
+
+		err := WriteSettingForTarget(cp, settingSlug, perSlugDir, "memory", "6144M")
+		if err == nil {
+			t.Fatal("WriteSettingForTarget succeeded through a symlink to a group config file")
+		}
+		if !strings.Contains(err.Error(), "group config") {
+			t.Errorf("err = %v; want an actionable group-config refusal", err)
+		}
+		if got := readTestFile(t, groupConfig); got != original {
+			t.Errorf("group config = %q, want unchanged %q", got, original)
+		}
+	})
+
+	t.Run("symlink to non-group user file writes through", func(t *testing.T) {
+		_, _ = withGroupLauncherConfig(t)
+		cp := configpaths.Get()
+		if err := os.MkdirAll(cp.UserConfigDir(), 0o750); err != nil {
+			t.Fatalf("MkdirAll(%q): %v", cp.UserConfigDir(), err)
+		}
+		userTarget := filepath.Join(cp.UserConfigDir(), "personal.yaml")
+		testutil.WritePath(t, userTarget, "memory: 2G\n")
+		perSlugDir := cp.UserSlugConfigDir(settingSlug)
+		if err := os.MkdirAll(perSlugDir, 0o750); err != nil {
+			t.Fatalf("MkdirAll(%q): %v", perSlugDir, err)
+		}
+		link := filepath.Join(perSlugDir, "config.yaml")
+		if err := os.Symlink(userTarget, link); err != nil {
+			t.Fatalf("Symlink: %v", err)
+		}
+
+		if err := WriteSettingForTarget(cp, settingSlug, perSlugDir, "memory", "6144M"); err != nil {
+			t.Fatalf("WriteSettingForTarget through a non-group symlink: %v", err)
+		}
+		if got := readTestFile(t, userTarget); got != "memory: 6144M\n" {
+			t.Errorf("symlink target = %q, want the written value", got)
+		}
+		if info, err := os.Lstat(link); err != nil || info.Mode()&os.ModeSymlink == 0 {
+			t.Errorf("config.yaml link = %v, %v; want the symlink preserved", info, err)
+		}
+		if value, ok := SettingValue(cp, settingSlug, "memory"); !ok || value != "6144M" {
+			t.Errorf("SettingValue = %v, %v; want 6144M", value, ok)
+		}
+	})
+
+	t.Run("normal per-slug write still works", func(t *testing.T) {
+		_, _ = withGroupLauncherConfig(t)
+		cp := configpaths.Get()
+		perSlugDir := cp.UserSlugConfigDir(settingSlug)
+		if err := os.MkdirAll(perSlugDir, 0o750); err != nil {
+			t.Fatalf("MkdirAll(%q): %v", perSlugDir, err)
+		}
+		testutil.WriteFile(t, perSlugDir, "config.yaml", "memory: 2G\n")
+
+		if err := WriteSettingForTarget(cp, settingSlug, perSlugDir, "memory", "6144M"); err != nil {
+			t.Fatalf("WriteSettingForTarget: %v", err)
+		}
+		if got := readTestFile(t, filepath.Join(perSlugDir, "config.yaml")); got != "memory: 6144M\n" {
+			t.Errorf("per-slug config = %q, want the written value", got)
+		}
+	})
+}
+
+// TestSettingWriteLeavesNullParsesLauncherFacingSymlinkPath pins that the
+// pending-write probe decodes the launcher-facing config path, so a config.yaml
+// symlink to an extensionless target still reports its retained literal null
+// instead of failing on the target's extension.
+func TestSettingWriteLeavesNullParsesLauncherFacingSymlinkPath(t *testing.T) {
+	groupDir, _ := withGroupLauncherConfig(t)
+	testutil.UnsetEnv(t, "AGENTS_SANDBOX_NETWORK_PROFILE")
+	cp := configpaths.Get()
+	testutil.WriteFile(t, groupDir, "config.yaml", "network:\n  profile: public\n")
+	dotfile := filepath.Join(t.TempDir(), "launcher-config")
+	testutil.WritePath(
+		t,
+		dotfile,
+		"network.profile: null\nnetwork:\n  profile: public\n",
+	)
+	perSlugDir := cp.UserSlugConfigDir(settingSlug)
+	if err := os.MkdirAll(perSlugDir, 0o750); err != nil {
+		t.Fatalf("MkdirAll(%q): %v", perSlugDir, err)
+	}
+	if err := os.Symlink(dotfile, filepath.Join(perSlugDir, "config.yaml")); err != nil {
+		t.Fatalf("Symlink: %v", err)
+	}
+
+	got, err := SettingWriteLeavesNull(cp, settingSlug, perSlugDir, "network.profile", "none")
+	if err != nil {
+		t.Fatalf("SettingWriteLeavesNull: %v", err)
+	}
+	if !got {
+		t.Error("SettingWriteLeavesNull = false; want the retained literal null reported")
+	}
+}
+
+// TestSettingWriteLeavesNullReturnsDecodeError pins that a decode failure of
+// the pending edit is returned rather than read as no retained null. The parse
+// seam is substituted because a writer-produced YAML edit cannot normally fail
+// to decode.
+func TestSettingWriteLeavesNullReturnsDecodeError(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	cp := configpaths.Get()
+	targetDir := cp.UserSlugConfigDir(settingSlug)
+	testutil.WriteFile(t, targetDir, "config.yaml", "network:\n  profile: public\n")
+	original := parseSettingProbe
+	parseSettingProbe = func(string, []byte) (LayerSettings, error) {
+		return LayerSettings{}, errors.New("boom decode")
+	}
+	t.Cleanup(func() { parseSettingProbe = original })
+
+	got, err := SettingWriteLeavesNull(cp, settingSlug, targetDir, "network.profile", "none")
+	if err == nil || !strings.Contains(err.Error(), "boom decode") {
+		t.Fatalf("SettingWriteLeavesNull error = %v, want the decode failure", err)
+	}
+	if got {
+		t.Error("SettingWriteLeavesNull = true on a decode error, want false")
+	}
+}
+
+// TestWriteSettingForTargetRejectsPerSlugDirSymlinkToEmptyGroupConfigDir pins
+// that a per-slug config dir symlink into a group dir that holds no config file
+// is still refused: the missing case resolves through the linked parent, so the
+// candidate path aliases the group config file and no file is created there. A
+// symlink to a non-group empty dir still writes through.
+func TestWriteSettingForTargetRejectsPerSlugDirSymlinkToEmptyGroupConfigDir(t *testing.T) {
+	t.Run("symlink to group dir is refused", func(t *testing.T) {
+		groupDir, _ := withGroupLauncherConfig(t)
+		cp := configpaths.Get()
+		perSlugDir := cp.UserSlugConfigDir(settingSlug)
+		if err := os.MkdirAll(filepath.Dir(perSlugDir), 0o750); err != nil {
+			t.Fatalf("MkdirAll: %v", err)
+		}
+		if err := os.Symlink(groupDir, perSlugDir); err != nil {
+			t.Fatalf("Symlink: %v", err)
+		}
+
+		err := WriteSettingForTarget(cp, settingSlug, perSlugDir, "memory", "6144M")
+		if err == nil {
+			t.Fatal("WriteSettingForTarget succeeded through a symlink to a group config dir")
+		}
+		if !strings.Contains(err.Error(), "group config") {
+			t.Errorf("err = %v; want an actionable group-config refusal", err)
+		}
+		if _, statErr := os.Stat(filepath.Join(groupDir, "config.yaml")); !errors.Is(statErr, os.ErrNotExist) {
+			t.Errorf("group dir config file exists or failed to stat: %v", statErr)
+		}
+	})
+
+	t.Run("symlink to non-group dir writes through", func(t *testing.T) {
+		_, _ = withGroupLauncherConfig(t)
+		cp := configpaths.Get()
+		otherDir := filepath.Join(t.TempDir(), "other-config")
+		if err := os.MkdirAll(otherDir, 0o750); err != nil {
+			t.Fatalf("MkdirAll: %v", err)
+		}
+		perSlugDir := cp.UserSlugConfigDir(settingSlug)
+		if err := os.MkdirAll(filepath.Dir(perSlugDir), 0o750); err != nil {
+			t.Fatalf("MkdirAll: %v", err)
+		}
+		if err := os.Symlink(otherDir, perSlugDir); err != nil {
+			t.Fatalf("Symlink: %v", err)
+		}
+
+		if err := WriteSettingForTarget(cp, settingSlug, perSlugDir, "memory", "6144M"); err != nil {
+			t.Fatalf("WriteSettingForTarget through a non-group dir symlink: %v", err)
+		}
+		if got := readTestFile(t, filepath.Join(otherDir, "config.yaml")); got != "memory: 6144M\n" {
+			t.Errorf("linked dir config = %q, want the written value", got)
+		}
+	})
+}
+
+// TestWriteSettingAtForTargetRejectsGroupConfigSymlinkTarget pins that a
+// segment-keyed write refuses a target aliasing a group config file or an empty
+// group config dir, while a non-group symlink still writes through.
+func TestWriteSettingAtForTargetRejectsGroupConfigSymlinkTarget(t *testing.T) {
+	keyPath := []string{"home", ".codex/auth.json"}
+	value := map[string]any{"source": "home/codex-auth.json", "keep-login": true}
+	t.Run("symlink to group config is refused", func(t *testing.T) {
+		groupDir, _ := withGroupLauncherConfig(t)
+		cp := configpaths.Get()
+		groupConfig := filepath.Join(groupDir, "config.yaml")
+		const original = "memory: 4G\n"
+		testutil.WriteFile(t, groupDir, "config.yaml", original)
+		perSlugDir := cp.UserSlugConfigDir(settingSlug)
+		if err := os.MkdirAll(perSlugDir, 0o750); err != nil {
+			t.Fatalf("MkdirAll(%q): %v", perSlugDir, err)
+		}
+		if err := os.Symlink(groupConfig, filepath.Join(perSlugDir, "config.yaml")); err != nil {
+			t.Fatalf("Symlink: %v", err)
+		}
+
+		err := WriteSettingAtForTarget(cp, settingSlug, perSlugDir, keyPath, value)
+		if err == nil || !strings.Contains(err.Error(), "group config") {
+			t.Fatalf("WriteSettingAtForTarget error = %v, want a group-config refusal", err)
+		}
+		if got := readTestFile(t, groupConfig); got != original {
+			t.Errorf("group config = %q, want unchanged %q", got, original)
+		}
+		if err := ValidateSettingAtForTarget(cp, settingSlug, perSlugDir, keyPath, value); err == nil ||
+			!strings.Contains(err.Error(), "group config") {
+			t.Fatalf("ValidateSettingAtForTarget error = %v, want a group-config refusal", err)
+		}
+	})
+
+	t.Run("dir symlink to empty group dir is refused", func(t *testing.T) {
+		groupDir, _ := withGroupLauncherConfig(t)
+		cp := configpaths.Get()
+		perSlugDir := cp.UserSlugConfigDir(settingSlug)
+		if err := os.MkdirAll(filepath.Dir(perSlugDir), 0o750); err != nil {
+			t.Fatalf("MkdirAll: %v", err)
+		}
+		if err := os.Symlink(groupDir, perSlugDir); err != nil {
+			t.Fatalf("Symlink: %v", err)
+		}
+
+		err := WriteSettingAtForTarget(cp, settingSlug, perSlugDir, keyPath, value)
+		if err == nil || !strings.Contains(err.Error(), "group config") {
+			t.Fatalf("WriteSettingAtForTarget error = %v, want a group-config refusal", err)
+		}
+		if _, statErr := os.Stat(filepath.Join(groupDir, "config.yaml")); !errors.Is(statErr, os.ErrNotExist) {
+			t.Errorf("group dir config file exists or failed to stat: %v", statErr)
+		}
+	})
+
+	t.Run("symlink to non-group user file writes through", func(t *testing.T) {
+		_, _ = withGroupLauncherConfig(t)
+		cp := configpaths.Get()
+		if err := os.MkdirAll(cp.UserConfigDir(), 0o750); err != nil {
+			t.Fatalf("MkdirAll(%q): %v", cp.UserConfigDir(), err)
+		}
+		userTarget := filepath.Join(cp.UserConfigDir(), "personal.yaml")
+		testutil.WritePath(t, userTarget, "memory: 2G\n")
+		perSlugDir := cp.UserSlugConfigDir(settingSlug)
+		if err := os.MkdirAll(perSlugDir, 0o750); err != nil {
+			t.Fatalf("MkdirAll(%q): %v", perSlugDir, err)
+		}
+		if err := os.Symlink(userTarget, filepath.Join(perSlugDir, "config.yaml")); err != nil {
+			t.Fatalf("Symlink: %v", err)
+		}
+
+		if err := WriteSettingAtForTarget(cp, settingSlug, perSlugDir, keyPath, value); err != nil {
+			t.Fatalf("WriteSettingAtForTarget through a non-group symlink: %v", err)
+		}
+		manifest, _, err := homeconfig.ReadHomeFromConfigDir(perSlugDir)
+		if err != nil {
+			t.Fatalf("ReadHomeFromConfigDir: %v", err)
+		}
+		if manifest[".codex/auth.json"].Source != "home/codex-auth.json" {
+			t.Errorf("home mapping = %+v, want the written auth.json source", manifest)
+		}
+	})
+}
+
+// TestRemoveSettingForTargetRejectsGroupConfigSymlinkTarget pins that a guarded
+// removal refuses a target aliasing a group config file, leaving the group bytes
+// unchanged, while a non-group symlink still removes through.
+func TestRemoveSettingForTargetRejectsGroupConfigSymlinkTarget(t *testing.T) {
+	t.Run("symlink to group config is refused", func(t *testing.T) {
+		groupDir, _ := withGroupLauncherConfig(t)
+		cp := configpaths.Get()
+		groupConfig := filepath.Join(groupDir, "config.yaml")
+		const original = "memory: 4G\n"
+		testutil.WriteFile(t, groupDir, "config.yaml", original)
+		perSlugDir := cp.UserSlugConfigDir(settingSlug)
+		if err := os.MkdirAll(perSlugDir, 0o750); err != nil {
+			t.Fatalf("MkdirAll(%q): %v", perSlugDir, err)
+		}
+		if err := os.Symlink(groupConfig, filepath.Join(perSlugDir, "config.yaml")); err != nil {
+			t.Fatalf("Symlink: %v", err)
+		}
+
+		err := RemoveSettingForTarget(cp, settingSlug, perSlugDir, "memory")
+		if err == nil || !strings.Contains(err.Error(), "group config") {
+			t.Fatalf("RemoveSettingForTarget error = %v, want a group-config refusal", err)
+		}
+		if got := readTestFile(t, groupConfig); got != original {
+			t.Errorf("group config = %q, want unchanged %q", got, original)
+		}
+	})
+
+	t.Run("symlink to non-group user file removes through", func(t *testing.T) {
+		_, _ = withGroupLauncherConfig(t)
+		cp := configpaths.Get()
+		if err := os.MkdirAll(cp.UserConfigDir(), 0o750); err != nil {
+			t.Fatalf("MkdirAll(%q): %v", cp.UserConfigDir(), err)
+		}
+		userTarget := filepath.Join(cp.UserConfigDir(), "personal.yaml")
+		testutil.WritePath(t, userTarget, "memory: 2G\ncpus: 2\n")
+		perSlugDir := cp.UserSlugConfigDir(settingSlug)
+		if err := os.MkdirAll(perSlugDir, 0o750); err != nil {
+			t.Fatalf("MkdirAll(%q): %v", perSlugDir, err)
+		}
+		link := filepath.Join(perSlugDir, "config.yaml")
+		if err := os.Symlink(userTarget, link); err != nil {
+			t.Fatalf("Symlink: %v", err)
+		}
+
+		if err := RemoveSettingForTarget(cp, settingSlug, perSlugDir, "memory"); err != nil {
+			t.Fatalf("RemoveSettingForTarget through a non-group symlink: %v", err)
+		}
+		if got := readTestFile(t, userTarget); got != "cpus: 2\n" {
+			t.Errorf("symlink target = %q, want memory removed and cpus kept", got)
+		}
+		if info, err := os.Lstat(link); err != nil || info.Mode()&os.ModeSymlink == 0 {
+			t.Errorf("config.yaml link = %v, %v; want the symlink preserved", info, err)
+		}
+	})
+
+	t.Run("absent key is a no-op", func(t *testing.T) {
+		_, _ = withGroupLauncherConfig(t)
+		cp := configpaths.Get()
+		perSlugDir := cp.UserSlugConfigDir(settingSlug)
+		if err := os.MkdirAll(perSlugDir, 0o750); err != nil {
+			t.Fatalf("MkdirAll(%q): %v", perSlugDir, err)
+		}
+		testutil.WriteFile(t, perSlugDir, "config.yaml", "memory: 2G\n")
+
+		if err := RemoveSettingForTarget(cp, settingSlug, perSlugDir, "cpus"); err != nil {
+			t.Fatalf("RemoveSettingForTarget absent key: %v", err)
+		}
+		if got := readTestFile(t, filepath.Join(perSlugDir, "config.yaml")); got != "memory: 2G\n" {
+			t.Errorf("config.yaml = %q, want it unchanged", got)
+		}
+	})
+
+	t.Run("absent key aliasing group config is a no-op", func(t *testing.T) {
+		groupDir, _ := withGroupLauncherConfig(t)
+		cp := configpaths.Get()
+		groupConfig := filepath.Join(groupDir, "config.yaml")
+		const original = "memory: 4G\n"
+		testutil.WriteFile(t, groupDir, "config.yaml", original)
+		perSlugDir := cp.UserSlugConfigDir(settingSlug)
+		if err := os.MkdirAll(perSlugDir, 0o750); err != nil {
+			t.Fatalf("MkdirAll(%q): %v", perSlugDir, err)
+		}
+		if err := os.Symlink(groupConfig, filepath.Join(perSlugDir, "config.yaml")); err != nil {
+			t.Fatalf("Symlink: %v", err)
+		}
+
+		if err := RemoveSettingForTarget(cp, settingSlug, perSlugDir, "cpus"); err != nil {
+			t.Fatalf("RemoveSettingForTarget absent key: %v", err)
+		}
+		if got := readTestFile(t, groupConfig); got != original {
+			t.Errorf("group config = %q, want unchanged %q", got, original)
+		}
+	})
+
+	t.Run("empty dir reports prepare error", func(t *testing.T) {
+		_, _ = withGroupLauncherConfig(t)
+		if err := RemoveSettingForTarget(configpaths.Get(), settingSlug, "", "memory"); err == nil {
+			t.Fatal("RemoveSettingForTarget accepted an empty config dir")
+		}
+	})
+}
+
+// TestGuardedEditsRejectSymlinkToUnapprovedGroupConfig pins that the group
+// write guard still sees a group excluded by the approval filter: a per-slug
+// config symlinked to an unapproved group's config file is refused by every
+// guarded write, validation, and removal path, leaving the shared group file
+// unchanged. Read filtering keeps using approved groups only.
+func TestGuardedEditsRejectSymlinkToUnapprovedGroupConfig(t *testing.T) {
+	setup := func(t *testing.T) (paths configpaths.ConfigPaths, dir, groupConfig, original string) {
+		t.Helper()
+		groupDir, _ := withGroupLauncherConfig(t)
+		cp := configpaths.Get()
+		paths = configpaths.WithApprovedGroupDirs(cp, func(string) bool { return false })
+		groupConfig = filepath.Join(groupDir, "config.yaml")
+		original = "memory: 4G\n"
+		testutil.WriteFile(t, groupDir, "config.yaml", original)
+		dir = cp.UserSlugConfigDir(settingSlug)
+		if err := os.MkdirAll(dir, 0o750); err != nil {
+			t.Fatalf("MkdirAll(%q): %v", dir, err)
+		}
+		if err := os.Symlink(groupConfig, filepath.Join(dir, "config.yaml")); err != nil {
+			t.Fatalf("Symlink: %v", err)
+		}
+		return paths, dir, groupConfig, original
+	}
+	assertRefused := func(t *testing.T, err error, groupConfig, original string) {
+		t.Helper()
+		if err == nil || !strings.Contains(err.Error(), "group config") {
+			t.Fatalf("error = %v, want a group-config refusal", err)
+		}
+		if got := readTestFile(t, groupConfig); got != original {
+			t.Errorf("group config = %q, want unchanged %q", got, original)
+		}
+	}
+
+	t.Run("key write is refused", func(t *testing.T) {
+		paths, dir, groupConfig, original := setup(t)
+		err := WriteSettingForTarget(paths, settingSlug, dir, "memory", "6144M")
+		assertRefused(t, err, groupConfig, original)
+	})
+
+	t.Run("segment write and validation are refused", func(t *testing.T) {
+		paths, dir, groupConfig, original := setup(t)
+		keyPath := []string{"memory"}
+		err := ValidateSettingAtForTarget(paths, settingSlug, dir, keyPath, "6144M")
+		assertRefused(t, err, groupConfig, original)
+		err = WriteSettingAtForTarget(paths, settingSlug, dir, keyPath, "6144M")
+		assertRefused(t, err, groupConfig, original)
+	})
+
+	t.Run("removal is refused", func(t *testing.T) {
+		paths, dir, groupConfig, original := setup(t)
+		err := RemoveSettingForTarget(paths, settingSlug, dir, "memory")
+		assertRefused(t, err, groupConfig, original)
+	})
+}
+
+// TestWriteSettingAtForTargetReportsPrepareError pins that a segment-keyed
+// guarded write surfaces a document-edit prepare error before any write.
+func TestWriteSettingAtForTargetReportsPrepareError(t *testing.T) {
+	_, _ = withGroupLauncherConfig(t)
+	cp := configpaths.Get()
+	keyPath := []string{"home", ".codex/auth.json"}
+	value := map[string]any{"source": "home/codex-auth.json", "keep-login": true}
+	err := WriteSettingAtForTarget(cp, settingSlug, "", keyPath, value)
+	if err == nil || !strings.Contains(err.Error(), "config dir is empty") {
+		t.Fatalf("WriteSettingAtForTarget error = %v, want the empty-dir refusal", err)
+	}
+	if err := ValidateSettingAtForTarget(cp, settingSlug, "", keyPath, value); err == nil {
+		t.Fatal("ValidateSettingAtForTarget accepted an empty config dir")
+	}
+}
+
+// TestPathAliasFormsToleratesUnresolvableSymlinks pins that path comparison
+// falls back to its lexical forms when no ancestor resolves through the link
+// seam, rather than looping or failing.
+func TestPathAliasFormsToleratesUnresolvableSymlinks(t *testing.T) {
+	original := evalSymlinks
+	evalSymlinks = func(string) (string, error) { return "", errors.New("link loop") }
+	t.Cleanup(func() { evalSymlinks = original })
+	missing := filepath.Join(t.TempDir(), "missing", "config.yaml")
+	if forms := pathAliasForms(missing); len(forms) == 0 {
+		t.Fatal("pathAliasForms returned no forms when links cannot resolve")
+	}
+	if _, ok := resolveExistingAncestor(missing); ok {
+		t.Error("resolveExistingAncestor reported a resolved path through a failing link seam")
+	}
+}
+
+// TestPathAliasFormsIncludesAbsoluteAndResolvedSpellings pins every alias form:
+// the cleaned path, its absolute form, and the symlink-resolved path and its
+// absolute form.
+func TestPathAliasFormsIncludesAbsoluteAndResolvedSpellings(t *testing.T) {
+	t.Run("absolute form survives unresolved symlinks", func(t *testing.T) {
+		t.Chdir(t.TempDir())
+		original := evalSymlinks
+		evalSymlinks = func(string) (string, error) { return "", errors.New("link loop") }
+		t.Cleanup(func() { evalSymlinks = original })
+		absolute, err := filepath.Abs("config.yaml")
+		if err != nil {
+			t.Fatalf("Abs: %v", err)
+		}
+		want := []string{"config.yaml", absolute}
+		if got := pathAliasForms("config.yaml"); !slices.Equal(got, want) {
+			t.Errorf("pathAliasForms = %q, want %q", got, want)
+		}
+	})
+
+	t.Run("resolved forms include a relative resolution and its absolute form", func(t *testing.T) {
+		t.Chdir(t.TempDir())
+		target := filepath.Join(t.TempDir(), "config.yaml")
+		original := evalSymlinks
+		evalSymlinks = func(string) (string, error) { return "alias.yaml", nil }
+		t.Cleanup(func() { evalSymlinks = original })
+		absoluteAlias, err := filepath.Abs("alias.yaml")
+		if err != nil {
+			t.Fatalf("Abs: %v", err)
+		}
+		want := []string{target, "alias.yaml", absoluteAlias}
+		if got := pathAliasForms(target); !slices.Equal(got, want) {
+			t.Errorf("pathAliasForms = %q, want %q", got, want)
+		}
+	})
+
+	t.Run("omits absolute form when the working directory is gone", func(t *testing.T) {
+		dir := t.TempDir()
+		t.Chdir(dir)
+		original := evalSymlinks
+		evalSymlinks = func(string) (string, error) { return "", errors.New("link loop") }
+		t.Cleanup(func() { evalSymlinks = original })
+		if err := os.RemoveAll(dir); err != nil {
+			t.Fatalf("remove working directory: %v", err)
+		}
+		want := []string{"relative/config.yaml"}
+		if got := pathAliasForms("relative/config.yaml"); !slices.Equal(got, want) {
+			t.Errorf("pathAliasForms = %q, want %q", got, want)
+		}
+	})
+}
+
+// TestResolveExistingAncestorAppendsMissingSuffixThroughSymlink pins that a
+// target below a linked ancestor keeps its missing suffix appended.
+func TestResolveExistingAncestorAppendsMissingSuffixThroughSymlink(t *testing.T) {
+	base := t.TempDir()
+	realDir := filepath.Join(base, "real")
+	if err := os.MkdirAll(realDir, 0o750); err != nil {
+		t.Fatalf("MkdirAll(%q): %v", realDir, err)
+	}
+	resolvedReal, err := filepath.EvalSymlinks(realDir)
+	if err != nil {
+		t.Fatalf("EvalSymlinks(%q): %v", realDir, err)
+	}
+	link := filepath.Join(base, "link")
+	if err := os.Symlink(realDir, link); err != nil {
+		t.Fatalf("Symlink: %v", err)
+	}
+
+	target := filepath.Join(link, "nested", "config.yaml")
+	got, ok := resolveExistingAncestor(target)
+	if !ok {
+		t.Fatalf("resolveExistingAncestor(%q) = not resolved, want a resolved path", target)
+	}
+	if want := filepath.Join(resolvedReal, "nested", "config.yaml"); got != want {
+		t.Errorf("resolveExistingAncestor(%q) = %q, want %q", target, got, want)
+	}
+}
+
+// TestEditYAMLSettingRemovalReportsUnchangedOnErrors pins that both parse and
+// document edit failures return changed=false and no bytes.
+func TestEditYAMLSettingRemovalReportsUnchangedOnErrors(t *testing.T) {
+	for _, tc := range []struct {
+		name, content string
+	}{
+		{"parse error", "home: [\n"},
+		{"non-mapping root", "- item\n"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			edited, changed, err := editYAMLSettingRemoval("config.yaml", []byte(tc.content), "memory")
+			if err == nil {
+				t.Fatal("editYAMLSettingRemoval accepted an invalid document")
+			}
+			if changed {
+				t.Error("editYAMLSettingRemoval = changed true on error, want false")
+			}
+			if edited != nil {
+				t.Errorf("editYAMLSettingRemoval = %q on error, want nil", edited)
+			}
+		})
 	}
 }
 

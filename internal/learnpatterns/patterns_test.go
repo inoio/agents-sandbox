@@ -24,6 +24,9 @@ type scopedPaths struct {
 func (p scopedPaths) UserConfigDir() string             { return filepath.Join(p.root, "user") }
 func (p scopedPaths) UserSlugConfigDir(s string) string { return filepath.Join(p.root, "user", s) }
 func (p scopedPaths) ProjectConfigDir() string          { return filepath.Join(p.root, "project") }
+func (p scopedPaths) ProjectConfigDirAbs() string       { return p.ProjectConfigDir() }
+func (p scopedPaths) UserHomeDir() (string, error)      { return p.root, nil }
+func (p scopedPaths) WorkspaceRoot() string             { return filepath.Join(p.root, "project") }
 
 func newPaths(t *testing.T) scopedPaths {
 	t.Helper()
@@ -285,3 +288,38 @@ func TestAppendRefusesANonYAMLUserConfig(t *testing.T) {
 	require.JSONEq(t, original, string(data))
 	require.NoFileExists(t, filepath.Join(dir, "config.yaml"))
 }
+
+// TestAppendRefusesGroupConfigAlias pins that the seed's pattern write refuses
+// a per-slug config that links to a shared group config file, leaving the group
+// file byte-identical.
+func TestAppendRefusesGroupConfigAlias(t *testing.T) {
+	t.Parallel()
+	base := newPaths(t)
+	groupDir := filepath.Join(base.root, "group", ".agents-sandbox")
+	require.NoError(t, os.MkdirAll(groupDir, 0o700))
+	const groupConfig = "learn:\n  safe-key-patterns:\n    opencode2: [theme]\n"
+	require.NoError(t, os.WriteFile(filepath.Join(groupDir, "config.yaml"), []byte(groupConfig), 0o600))
+	require.NoError(t, os.Symlink(
+		filepath.Join(groupDir, "config.yaml"),
+		filepath.Join(base.UserSlugConfigDir(slug), "config.yaml"),
+	))
+	workspace := filepath.Join(base.root, "group", "project")
+	require.NoError(t, os.MkdirAll(workspace, 0o700))
+	paths := nestedScopedPaths{scopedPaths: base, workspace: workspace}
+
+	err := learnpatterns.Append(paths, slug, "opencode2", []string{"mcp.srv"})
+	require.ErrorContains(t, err, "group config")
+	got, readErr := os.ReadFile(filepath.Join(groupDir, "config.yaml"))
+	require.NoError(t, readErr)
+	require.Equal(t, groupConfig, string(got))
+}
+
+// nestedScopedPaths anchors group discovery under root/group while sharing the
+// same config dirs, so a group config scope is discovered beside the workspace.
+type nestedScopedPaths struct {
+	scopedPaths
+
+	workspace string
+}
+
+func (p nestedScopedPaths) WorkspaceRoot() string { return p.workspace }

@@ -110,41 +110,53 @@ func lineDiff(before, after []string) []string {
 		return append(prefixed("- ", before), prefixed("+ ", after)...)
 	}
 	// common[i][j] is the length of the longest common subsequence of
-	// before[i:] and after[j:].
-	// gomutants:disable-next-line INTEGER_INCREMENT reason="an extra row is never read: the walk stops at the last row of before"
-	common := make([][]int, len(before)+1)
+	// before[i:] and after[j:]. The table has one cell per entry pair; cells
+	// past either end read as zero.
+	common := make([][]int, len(before))
 	for i := range common {
-		// gomutants:disable-next-line INTEGER_INCREMENT reason="an extra column is never read: the walk stops at the last column of after"
-		common[i] = make([]int, len(after)+1)
+		common[i] = make([]int, len(after))
 	}
 	for i, beforeLine := range slices.Backward(before) {
 		for j, afterLine := range slices.Backward(after) {
 			if beforeLine == afterLine {
 				// gomutants:disable-next-line INTEGER_INCREMENT reason="any positive step scales every table value alike, so each comparison the walk makes, and the diff, stays the same"
-				common[i][j] = common[i+1][j+1] + 1
+				common[i][j] = commonCell(common, i+1, j+1) + 1
 			} else {
-				common[i][j] = max(common[i+1][j], common[i][j+1])
+				common[i][j] = max(commonCell(common, i+1, j), commonCell(common, i, j+1))
 			}
 		}
 	}
 	var lines []string
 	i, j := 0, 0
 	for i < len(before) && j < len(after) {
-		switch {
-		case before[i] == after[j]:
+		if before[i] == after[j] {
 			i++
 			j++
-		// gomutants:disable-next-line INTEGER_DECREMENT reason="on a mismatch common[i][j] is the max of common[i+1][j] and common[i][j+1], so comparing with common[i][j] decides the same way"
-		case common[i+1][j] >= common[i][j+1]:
+			continue
+		}
+		// gomutants:disable-next-line INTEGER_DECREMENT reason="on a mismatch common[i][j] is the max of the entries below and right, so comparing them decides the same way"
+		if commonCell(common, i+1, j) >= commonCell(common, i, j+1) {
 			lines = append(lines, "- "+before[i])
 			i++
-		default:
+		} else {
 			lines = append(lines, "+ "+after[j])
 			j++
 		}
 	}
 	lines = append(lines, prefixed("- ", before[i:])...)
 	return append(lines, prefixed("+ ", after[j:])...)
+}
+
+// commonCell returns one entry of the subsequence table, reading zero past
+// either end so the table needs no sentinel row or column.
+func commonCell(common [][]int, i, j int) int {
+	if i >= len(common) {
+		return 0
+	}
+	if j >= len(common[i]) {
+		return 0
+	}
+	return common[i][j]
 }
 
 func prefixed(prefix string, entries []string) []string {

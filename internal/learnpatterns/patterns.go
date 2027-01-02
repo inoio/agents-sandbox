@@ -124,7 +124,7 @@ func Append(paths configpaths.ConfigPaths, slug, agentName string, raw []string)
 	if slices.Equal(merged, existing) {
 		return nil
 	}
-	return viperconfig.WriteSettingAt(dir, keyPath, merged)
+	return viperconfig.WriteSettingAtForTarget(paths, slug, dir, keyPath, merged)
 }
 
 // scopeEntries reads the raw patterns for agentName from dir's config file;
