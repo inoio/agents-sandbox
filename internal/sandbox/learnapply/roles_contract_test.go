@@ -34,5 +34,5 @@ var (
 )
 
 func TestNarrowRoleSurfaces(t *testing.T) {
-	assertAssignable[func(selectUI, analyser.Finding) (bool, error)](askApply)
+	assertAssignable[func(selectUI, analyser.Finding, []plannedWrite) (bool, []string, error)](askApply)
 }

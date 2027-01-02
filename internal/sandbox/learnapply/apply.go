@@ -285,22 +285,49 @@ func applyFinding(finding analyser.Finding, opts ApplyOptions, batch applyBatch)
 		return result
 	}
 	if !selectedByDialog {
-		shown := withSavedSecretWarning(findingAsPlanned(finding, plans), plans, opts)
-		accepted, err := askApplyOrAcceptAll(opts, shown)
-		if err != nil {
-			result.Outcome = OutcomeFailed
-			result.Err = err.Error()
-			return result
-		}
-		if !accepted {
-			result.Outcome = OutcomeDeclined
-			if !opts.RememberDeclinesOnlyIfAccepted {
-				rememberDecline(&result, opts.Slug)
-			}
+		var ok bool
+		finding, plans, ok = reviewedFinding(finding, plans, opts, batch, &result)
+		if !ok {
 			return result
 		}
 	}
 	return writeAcceptedFinding(finding, plans, opts, batch, result)
+}
+
+// reviewedFinding puts one finding's shown dialog to the user and applies its
+// answer: an acceptance makes it written, a decline is remembered, and an
+// accepted egress lock's exceptions (the hosts the user left out) are carved
+// from the finding, whose accepted plans are re-resolved from it, so the plan
+// the user accepted is the one written. ok is false when the answer declined
+// the finding or failed the run, which result carries.
+func reviewedFinding(
+	finding analyser.Finding, plans []plannedWrite, opts ApplyOptions, batch applyBatch, result *ApplyResult,
+) (analyser.Finding, []plannedWrite, bool) {
+	shown := withSavedSecretWarning(findingAsPlanned(finding, plans), plans, opts)
+	accepted, excluded, err := askApplyOrAcceptAll(opts, shown, plans)
+	if err != nil {
+		result.Outcome = OutcomeFailed
+		result.Err = err.Error()
+		return finding, plans, false
+	}
+	if !accepted {
+		result.Outcome = OutcomeDeclined
+		if !opts.RememberDeclinesOnlyIfAccepted {
+			rememberDecline(result, opts.Slug)
+		}
+		return finding, plans, false
+	}
+	if len(excluded) == 0 {
+		return finding, plans, true
+	}
+	finding = withEgressExceptions(finding, excluded)
+	plans, refusal, planErr := planWrites(finding, opts, batch)
+	if refusal != nil || planErr != nil {
+		stopped, _ := stopPlanning(*result, refusal, planErr)
+		*result = stopped
+		return finding, plans, false
+	}
+	return finding, plans, true
 }
 
 func selectManagedConfigForApply(
@@ -1615,14 +1642,17 @@ func setByFlag(opts ApplyOptions, key string) bool {
 	return opts.SetByFlag != nil && opts.SetByFlag(key)
 }
 
-// askApplyOrAcceptAll resolves whether a finding is accepted. AcceptAll (the
-// top-level "Save all") skips the per-finding prompt, except for a finding that
-// always asks; otherwise the finding is put to the user through askApply.
-func askApplyOrAcceptAll(opts ApplyOptions, finding analyser.Finding) (bool, error) {
+// askApplyOrAcceptAll resolves whether a finding is accepted, and the hosts the
+// user left out of an accepted egress lock. AcceptAll (the top-level "Save
+// all") skips the per-finding prompt, except for a finding that always asks;
+// otherwise the finding is put to the user through askApply.
+func askApplyOrAcceptAll(
+	opts ApplyOptions, finding analyser.Finding, plans []plannedWrite,
+) (bool, []string, error) {
 	if opts.AcceptAll && !finding.AlwaysAsk {
-		return true, nil
+		return true, nil, nil
 	}
-	return askApply(opts.UI, finding)
+	return askApply(opts.UI, finding, plans)
 }
 
 // selectUI is the role set askApply needs: one interactive choice.
@@ -1630,29 +1660,47 @@ type selectUI interface {
 	Select(prompt string, choices []termio.Choice, defaultKey string) (string, error)
 }
 
-// askApply puts one finding to the user and reports whether it was accepted.
-// Select is not answered by assume-yes, mirroring the project trust gate, and
-// its default declines, so an unanswered prompt never writes.
-func askApply(ui selectUI, finding analyser.Finding) (bool, error) {
+// askApply puts one finding to the user and reports whether it was accepted,
+// and the hosts an accepted egress lock's Modify left out. A finding that
+// proposes an observed egress lock is asked through that lock's dialog; any
+// other finding takes Apply and Skip, and Select is not answered by assume-yes,
+// mirroring the project trust gate: its default declines, so an unanswered
+// prompt never writes.
+func askApply(ui selectUI, finding analyser.Finding, plans []plannedWrite) (bool, []string, error) {
+	if allow, ok := egressAllowWriteOf(finding); ok {
+		return askEgressLock(ui, finding, allow, planNotes(plans))
+	}
 	key, err := ui.Select(applyPrompt(finding), []termio.Choice{
 		{Key: applyFindingKey, Label: "Apply", Description: "write the proposed change"},
 		{Key: skipFindingKey, Label: "Skip", Description: "leave it unchanged"},
 	}, skipFindingKey)
 	if err != nil {
-		return false, fmt.Errorf("ask to apply the finding: %w", err)
+		return false, nil, fmt.Errorf("ask to apply the finding: %w", err)
 	}
-	return key == applyFindingKey, nil
+	return key == applyFindingKey, nil, nil
+}
+
+// planNotes returns the notes the plans reached the lock dialog with: what the
+// plan left out of the proposal (a not-admitted login host), which the lock
+// dialog carries beside its entries.
+func planNotes(plans []plannedWrite) []string {
+	var notes []string
+	for _, plan := range plans {
+		if plan.note != "" {
+			notes = append(notes, plan.note)
+		}
+	}
+	return notes
 }
 
 // applyPrompt renders the one question a finding is accepted through: its
-// evidence summary and each write's text, never a secret value.
+// evidence summary and each write's text, never a secret value. A finding that
+// proposes an observed egress lock renders its own dialog (egressLockPrompt),
+// whose numbered entries replace the write texts.
 func applyPrompt(finding analyser.Finding) string {
 	var lines []string
 	if finding.Evidence.Summary != "" {
 		lines = append(lines, finding.Evidence.Summary)
-	}
-	if allow, ok := egressAllowWriteOf(finding); ok {
-		lines = append(lines, destinationLines(finding.Evidence, allow)...)
 	}
 	for _, write := range finding.Writes {
 		if write.Text != "" {
@@ -1678,41 +1726,6 @@ func egressAllowWriteOf(finding analyser.Finding) (*analyser.ConfigKeyWrite, boo
 		}
 	}
 	return nil, false
-}
-
-// destinationLines renders the destinations a finding rests on, so a proposed
-// egress lock shows what it would allow before the user accepts it: each used
-// destination, the request count and the channel that saw them, the hosts kept
-// for the agent's login, the entries already allowed that the write keeps, and
-// the denied destinations apart, because they are never allowed.
-func destinationLines(evidence analyser.Evidence, allowWrite *analyser.ConfigKeyWrite) []string {
-	var lines []string
-	if len(evidence.Destinations) > 0 {
-		observed := "observed by the " + evidence.Channel
-		if evidence.Count > 0 {
-			observed = fmt.Sprintf("%d requests %s", evidence.Count, observed)
-		}
-		lines = append(lines, "Allowed ("+observed+"):")
-		for _, destination := range evidence.Destinations {
-			lines = append(lines, "  + "+destination)
-		}
-	}
-	for _, host := range allowWrite.LoginHosts {
-		lines = append(lines, "  + "+host+" (kept for the agent's login)")
-	}
-	allow, _ := allowWrite.Value.([]string)
-	for _, entry := range slices.Concat(allow, allowWrite.InheritedEntries) {
-		if !slices.Contains(evidence.Destinations, entry) && !slices.Contains(allowWrite.LoginHosts, entry) {
-			lines = append(lines, "  = "+entry+" (already allowed)")
-		}
-	}
-	if len(evidence.Denied) > 0 {
-		lines = append(lines, "Denied, not allowed:")
-		for _, destination := range evidence.Denied {
-			lines = append(lines, "  - "+destination)
-		}
-	}
-	return lines
 }
 
 // executeWrite performs one planned write and returns the directory it wrote to.

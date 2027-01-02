@@ -1568,105 +1568,9 @@ func TestApplyPromptSurfacesWriteText(t *testing.T) {
 	}
 }
 
-// TestApplyPromptListsTheProposedDestinations: a proposed egress-allow entry
-// names the destination, the use behind it, and the channel that saw it, so the
-// user can judge the lock before applying it. Denied destinations are listed
-// apart, because they are never allowed.
-func TestApplyPromptListsTheProposedDestinations(t *testing.T) {
-	finding := analyser.Finding{
-		Kind: analyser.KindObservation,
-		Writes: []analyser.Write{
-			{
-				Scope: analyser.ScopePerSlugUser,
-				Action: &analyser.ConfigKeyWrite{
-					Key:   "network.egress-allow",
-					Value: []string{"already.example", "api.anthropic.com", "raw.githubusercontent.com"},
-				},
-			},
-		},
-		Evidence: analyser.Evidence{
-			Summary:      "lock egress to the destinations this session used",
-			Destinations: []string{"api.anthropic.com", "raw.githubusercontent.com"},
-			Denied:       []string{"evil.example"},
-			Count:        12,
-			Succeeded:    true,
-			Channel:      "proxy",
-		},
-	}
-
-	prompt := applyPrompt(finding)
-
-	for _, want := range []string{
-		"  + api.anthropic.com",
-		"  + raw.githubusercontent.com",
-		"12 requests observed by the proxy",
-		"  - evil.example",
-		"  = already.example (already allowed)",
-	} {
-		if !strings.Contains(prompt, want) {
-			t.Errorf("prompt = %q; want it to contain %q", prompt, want)
-		}
-	}
-	if strings.Index(prompt, "+ api.anthropic.com") > strings.Index(prompt, "Apply this change?") {
-		t.Errorf("prompt = %q; want the destinations before the question", prompt)
-	}
-}
-
-// TestApplyPromptMarksTheLoginHosts: a host the lock keeps for the agent's
-// login was not observed, so the prompt marks it as kept for the login rather
-// than listing it with the observed destinations or as already allowed.
-func TestApplyPromptMarksTheLoginHosts(t *testing.T) {
-	finding := analyser.Finding{
-		Kind: analyser.KindObservation,
-		Writes: []analyser.Write{
-			{
-				Scope: analyser.ScopePerSlugUser,
-				Action: &analyser.ConfigKeyWrite{
-					Key:        "network.egress-allow",
-					Value:      []string{"already.example", "api.anthropic.com", "platform.claude.com"},
-					LoginHosts: []string{"platform.claude.com"},
-				},
-			},
-		},
-		Evidence: analyser.Evidence{Destinations: []string{"api.anthropic.com"}, Count: 3, Channel: "proxy"},
-	}
-
-	prompt := applyPrompt(finding)
-
-	for _, want := range []string{
-		"  + api.anthropic.com",
-		"  + platform.claude.com (kept for the agent's login)",
-		"  = already.example (already allowed)",
-	} {
-		if !strings.Contains(prompt, want) {
-			t.Errorf("prompt = %q; want it to contain %q", prompt, want)
-		}
-	}
-	for _, entry := range []string{"platform.claude.com", "api.anthropic.com"} {
-		if strings.Contains(prompt, entry+" (already allowed)") {
-			t.Errorf("prompt = %q; %s is proposed, not already allowed", prompt, entry)
-		}
-	}
-}
-
-func TestApplyPromptOmitsAZeroRequestCount(t *testing.T) {
-	finding := analyser.Finding{
-		Kind: analyser.KindObservation,
-		Writes: []analyser.Write{
-			{
-				Scope:  analyser.ScopePerSlugUser,
-				Action: &analyser.ConfigKeyWrite{Key: "network.egress-allow", Value: []string{"tunnel-only.example"}},
-			},
-		},
-		Evidence: analyser.Evidence{Destinations: []string{"tunnel-only.example"}, Channel: "proxy"},
-	}
-
-	prompt := applyPrompt(finding)
-
-	if strings.Contains(prompt, "0 requests") || !strings.Contains(prompt, "Allowed (observed by the proxy):") {
-		t.Errorf("prompt = %q; want the channel without a zero request count", prompt)
-	}
-}
+// The entry lines of a proposed egress lock render in its own dialog
+// (egressLockPrompt with numberedDestinations); the lock-dialog tests are in
+// egress_lock_test.go.
 
 // TestApplyPromptListsDestinationsOnlyForTheEgressLock: a secret or a config
 // finding also carries destinations (the hosts a secret is substituted for), but
@@ -2401,7 +2305,7 @@ func TestAskApplyReportsThePromptError(t *testing.T) {
 	ui := &termiotest.Mock{IsInteractiveResult: true}
 	ui.SelectFn = func(string, []termio.Choice, string) (string, error) { return "", sentinel }
 
-	accepted, err := askApply(ui, perSlugWrite("network.profile", "none"))
+	accepted, _, err := askApply(ui, perSlugWrite("network.profile", "none"), nil)
 	if accepted {
 		t.Error("askApply accepted = true; want false when the prompt fails")
 	}
@@ -4754,9 +4658,9 @@ func TestSkipStatedElsewhere(t *testing.T) {
 	require.False(t, SkipStatedElsewhere(""))
 }
 
-// TestApplyPromptRendersTheAddedAllowListNotARemoval: the destination lines
-// come from the write that adds to the allow list, not from one removing it.
-func TestApplyPromptRendersTheAddedAllowListNotARemoval(t *testing.T) {
+// TestEgressAllowWriteOfSelectsTheAddingWrite: the destination numbering comes
+// from the write that adds to the allow list, not from one removing it.
+func TestEgressAllowWriteOfSelectsTheAddingWrite(t *testing.T) {
 	finding := analyser.Finding{
 		Kind: analyser.KindObservation,
 		Evidence: analyser.Evidence{
@@ -4780,7 +4684,12 @@ func TestApplyPromptRendersTheAddedAllowListNotARemoval(t *testing.T) {
 		},
 	}
 
-	require.Contains(t, applyPrompt(finding), "+ login.example (kept for the agent's login)")
+	allow, ok := egressAllowWriteOf(finding)
+	require.True(t, ok)
+	require.NotNil(t, allow.LoginHosts)
+	numbered, lines := numberedDestinations(finding.Evidence, allow)
+	require.Equal(t, []string{"api.example", "login.example"}, numbered)
+	require.Contains(t, strings.Join(lines, "\n"), "  2. login.example (kept for the agent's login)")
 }
 
 // TestApplyRefusesAnAgentLockTheProjectProfileOverrides: the project's shared

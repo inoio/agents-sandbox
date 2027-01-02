@@ -68,6 +68,9 @@ const (
 	secretHostQuestionSuffix = "[y/N]:"
 	// applyPromptSuffix closes the Select prompt just before its answer is read.
 	applyPromptSuffix = "default [s]"
+	// lockPromptSuffix closes the egress lock's select prompt, whose default is
+	// Apply (accept all): the prompt the same driver step answers as the rest.
+	lockPromptSuffix = "default [a]"
 )
 
 // learnArtefactStartedUnix names the seeded artefact: channel.Save keys a
@@ -531,6 +534,12 @@ var (
 		marker: applyPromptMarker, suffix: applyPromptSuffix,
 		answer: []byte(applyFindingKey + "\n"), hostQuestion: false,
 	}
+	// lockChangePrompt is the same apply question as the egress lock's dialog,
+	// whose default (Apply, accept all) makes its answer line differ.
+	lockChangePrompt = learnPrompt{
+		marker: applyPromptMarker, suffix: lockPromptSuffix,
+		answer: []byte(applyFindingKey + "\n"), hostQuestion: false,
+	}
 )
 
 // answerPromptTick answers at most one new, completely read prompt in the output
@@ -563,23 +572,33 @@ func answerPromptTick(
 	return false, nil
 }
 
-// completeLearnPrompt returns the earliest prompt in segment whose marker is
-// followed by its answer suffix, reporting false while none is complete.
+// completeLearnPrompt returns the prompt of the earliest marker in segment that
+// is followed by its answer suffix, reporting false while none is complete. The
+// earliest marker is the question the output is in, so an earlier incomplete
+// question keeps the read there even when a later prompt is complete; two
+// prompts sharing a marker (the egress lock's dialog and the ordinary apply
+// prompt) are told apart by their answer default's suffix.
 func completeLearnPrompt(segment string, prompts []learnPrompt) (learnPrompt, bool) {
 	visible := driver.MarkerText(segment)
-	chosen := learnPrompt{}
-	chosenIndex := len(visible)
+	earliest := len(visible)
 	for _, prompt := range prompts {
 		index := strings.Index(visible, driver.MarkerText(prompt.marker))
 		// gomutants:disable-next-line CONDITIONALS_BOUNDARY reason="two distinct prompt markers cannot start at the same index, so <= selects the same first prompt"
-		if index >= 0 && index < chosenIndex {
-			chosen, chosenIndex = prompt, index
+		if index >= 0 && index < earliest {
+			earliest = index
 		}
 	}
-	if chosen.marker == "" || !strings.Contains(visible[chosenIndex:], driver.MarkerText(chosen.suffix)) {
+	if earliest == len(visible) {
 		return learnPrompt{}, false
 	}
-	return chosen, true
+	for _, prompt := range prompts {
+		index := strings.Index(visible, driver.MarkerText(prompt.marker))
+		if index == earliest &&
+			strings.Contains(visible[index:], driver.MarkerText(prompt.suffix)) {
+			return prompt, true
+		}
+	}
+	return learnPrompt{}, false
 }
 
 // launcherExitTimeout bounds the wait for a launcher to reap after its exit
@@ -897,7 +916,12 @@ func answerPromptsUntilExit(
 }
 
 func answerApplyPromptTick(ses *driver.Session, offset *int, expectedHost string) (bool, error) {
-	return answerPromptTick(ses, offset, expectedHost, []learnPrompt{secretHostPrompt, applyChangePrompt})
+	return answerPromptTick(
+		ses,
+		offset,
+		expectedHost,
+		[]learnPrompt{secretHostPrompt, lockChangePrompt, applyChangePrompt},
+	)
 }
 
 func verifyApplyPromptsOutput(ses *driver.Session, expectedHost string) error {
