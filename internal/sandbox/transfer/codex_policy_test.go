@@ -2377,3 +2377,18 @@ func TestCodexNamesTheApprovalEffectOnlyForApprovalPolicy(t *testing.T) {
 	require.True(t, asked)
 	require.Empty(t, consent.Effect)
 }
+
+func TestCodexModelProviderConsentNeedsADocumentAndAServedTarget(t *testing.T) {
+	t.Parallel()
+	unknownTarget, err := configdecode.ParseTransfer(
+		configdecode.FormatTOML, []byte(`model_provider = "ghost"`), readback.MaxHashedBytes)
+	require.NoError(t, err)
+	for name, ctx := range map[string]*PolicyContext{
+		"no context":                 nil,
+		"no document":                {},
+		"a target without its entry": {Document: unknownTarget},
+	} {
+		_, asked := codexModelProviderConsent(opencode2Policy{}, []string{"model_provider"}, nil, ctx)
+		require.False(t, asked, name)
+	}
+}

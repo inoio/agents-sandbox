@@ -568,7 +568,7 @@ Code. A setting that cannot be chosen is named in a warning.
 
 A saved model also needs the profile selector, the full profile table, the top-level provider setting, and the complete
 provider table unchanged in the launcher config when you accept the save. If any of those changed since the session
-started, the model stays out. A model changed in the same session as a `model_provider` switch is part of the switch's
+started, the model stays out. A `model` or `review_model` changed in the same session as a `model_provider` switch is part of the switch's
 choice: accept the switch and the model saves with it; leave the switch out and the model stays out.
 
 Codex's own `[projects]`, `[notice]`, `tui.model_availability_nux`,
