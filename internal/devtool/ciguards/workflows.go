@@ -98,18 +98,14 @@ func typesBlock(ciContent string) string {
 }
 
 func (c *checker) checkPullRequestTypes() {
-	c.assertPullRequestTypes("ci.yml", ".github/workflows/ci.yml", true, true)
-	c.assertPullRequestTypes("mutation.yml", ".github/workflows/mutation.yml", false, true)
-	c.assertPullRequestTypes("codeql.yml", ".github/workflows/codeql.yml", false, true)
-	c.assertPullRequestTypes("msb-pr.yml", ".github/workflows/msb-pr.yml", false, true)
+	c.assertPullRequestTypes("ci.yml", ".github/workflows/ci.yml", true)
+	c.assertPullRequestTypes("mutation.yml", ".github/workflows/mutation.yml", false)
+	c.assertPullRequestTypes("codeql.yml", ".github/workflows/codeql.yml", false)
+	c.assertPullRequestTypes("msb-pr.yml", ".github/workflows/msb-pr.yml", false)
 }
 
-func (c *checker) assertPullRequestTypes(label, relative string, requireLabeled, required bool) {
-	path := c.path(relative)
-	if !required && !isRegularFile(path) {
-		return
-	}
-	block := typesBlock(readText(path))
+func (c *checker) assertPullRequestTypes(label, relative string, requireLabeled bool) {
+	block := typesBlock(readText(c.path(relative)))
 	if block == "" {
 		c.reportf(
 			"%s: on.pull_request declares no types (the default types exclude ready_for_review)",
