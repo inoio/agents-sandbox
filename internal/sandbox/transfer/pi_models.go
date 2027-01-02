@@ -4,8 +4,10 @@ package transfer
 // gomutants:disable-regexp ^\s*return\s(nil,\spiEndpointRemote,\sfalse|piEndpointRemote)$ RETURN_ZERO reason="piEndpointRemote is the zero piEndpointKind, so RETURN_ZERO compiles to the identical value"
 
 import (
+	"encoding/json"
 	"net"
 	"net/url"
+	"path"
 	"regexp"
 	"slices"
 	"strings"
@@ -262,7 +264,8 @@ const (
 )
 
 // piProviderIDDecision judges a provider entry's id: the reviewed grammar, one
-// derived secret name per id, and an entry container. A wrong kind refuses.
+// derived secret name per id, and an entry container. A wrong kind or grammar
+// refuses; how pi composes the entry is the file's own decision.
 func piProviderIDDecision(keyPath []string, node *configdecode.TransferValue, ctx *PolicyContext) Decision {
 	if !piProviderIDPattern.MatchString(keyPath[1]) || holdsOpaqueRun(keyPath[1]) {
 		return refuse(ReasonValueOutsideDomain)
@@ -271,6 +274,92 @@ func piProviderIDDecision(keyPath []string, node *configdecode.TransferValue, ct
 		return refuse(ReasonCredentialConflict)
 	}
 	return objectOnly(node)
+}
+
+// azureProvider is the provider id pi and the other policies spell for the
+// Azure provider, for the ids whose rows name it.
+const azureProvider = "azure"
+
+// piEntryNothingToCompose, piEntryUncomposeableModels, and piEntryUnsizedModel
+// are what an entry pi cannot load looks like. Each names the sandbox's own
+// provider configuration as the fix.
+const (
+	piEntryNothingToCompose = "pi composes a provider entry only beside its baseUrl, headers, compat, " +
+		"model overrides, or models, and none of it stands; pi warns about the file. Declare the provider in the sandbox"
+	piEntryUncomposeableModels = "pi composes the entry's chat models from an api and an endpoint neither " +
+		"the copy nor pi's own catalog carries; pi warns about the file. Declare the provider in the sandbox"
+	piEntryUnsizedModel = "pi cannot compose a chat model whose contextWindow or maxTokens is not a " +
+		"positive size; pi warns about the file. Declare the provider in the sandbox"
+)
+
+// piEntryCannotLoad reports why pi cannot load the entry id declares from what
+// the copy keeps: an entry pi composes nothing from, and one whose chat models
+// pi composes beside nothing.
+func piEntryCannotLoad(id string, node *configdecode.TransferValue) (Decision, bool) {
+	if !piComposesEntry(node) {
+		return refuseOutsideDomain(piEntryNothingToCompose), true
+	}
+	if models := lookupChild(node, "models"); models != nil && len(models.Elements) > 0 {
+		if meaning := piModelsCompose(id, node, models); meaning != "" {
+			return refuseOutsideDomain(meaning), true
+		}
+	}
+	return Decision{}, false
+}
+
+// piComposesEntry reports whether pi composes the provider entry at all, by the
+// members the copy can hold in their own truthiness: a baseUrl or apiKey as a
+// non-empty value, the others as members at all, and models and the override
+// map beside one member. pi warns about the file it cannot register anything
+// beside.
+func piComposesEntry(node *configdecode.TransferValue) bool {
+	if piHoldsStringValue(node, piModelsEndpointKey) || piHoldsStringValue(node, keyAPIKey) ||
+		lookupChild(node, "headers") != nil || lookupChild(node, "authHeader") != nil {
+		return true
+	}
+	overrides := lookupChild(node, "modelOverrides")
+	models := lookupChild(node, "models")
+	return (overrides != nil && len(overrides.Members) > 0) || (models != nil && len(models.Elements) > 0)
+}
+
+// piModelsCompose returns what pi composes the copied chat models beside and
+// cannot carry, of a positive contextWindow and maxTokens and an api with an
+// endpoint. Its own catalog supplies both on a built-in id, but not on azure,
+// whose catalog models spell a baseUrl of no value, nor typesafe, whose catalog
+// holds no chat models (pi-ai 1.12.0 dist/providers/data/*.json); the other
+// ids resolve neither, so the copy has to spell both.
+func piModelsCompose(id string, node *configdecode.TransferValue, models *configdecode.TransferValue) string {
+	for _, model := range models.Elements {
+		for _, name := range []string{"contextWindow", "maxTokens"} {
+			if size := lookupChild(model, name); size != nil {
+				// A size too large to represent parses as ±Inf, judged by its
+				// sign; anything else that does not parse reads as zero.
+				if value, _ := json.Number(size.Scalar).Float64(); value <= 0 {
+					return piEntryUnsizedModel
+				}
+			}
+		}
+	}
+	if id == azureProvider || id == "typesafe" {
+		return piEntryUncomposeableModels
+	}
+	if slices.Contains(piBuiltinProviders, id) {
+		return ""
+	}
+	if piHoldsStringValue(node, piModelsEndpointKey) && (piHoldsStringValue(node, "api") ||
+		!slices.ContainsFunc(models.Elements, func(model *configdecode.TransferValue) bool {
+			return !piHoldsStringValue(model, "api")
+		})) {
+		return ""
+	}
+	return piEntryUncomposeableModels
+}
+
+// piHoldsStringValue reports whether node's member named name is a non-empty
+// string: what pi composes a value truth.
+func piHoldsStringValue(node *configdecode.TransferValue, name string) bool {
+	member := lookupChild(node, name)
+	return member != nil && member.Kind == configdecode.TransferString && member.Scalar != ""
 }
 
 // piNameDecision judges a provider's display name: a printable name of at most
@@ -534,15 +623,19 @@ var piModelRows = func() []policyRow {
 	})
 	headers := named("headers")
 	return slices.Concat([]policyRow{
-		row(objectRow, providers).having(harmless),
-		row(pathRow(piProviderIDDecision), providers, id).having(harmless),
-		row(valueRow(piNameDecision), providers, id, named("name")).having(harmless),
-		row(pathRow(piBaseURLDecision), providers, id, named(piModelsEndpointKey)).havingEffect(piBaseURLEffect),
-		row(valueRow(piChatAPIRow), providers, id, named("api")).havingWordList(piChatApis, harmless),
-		row(pathRow(piAPIKeyDecision), providers, id, named(keyAPIKey)).having(harmless),
-		row(valueRow(boolOnly), providers, id, named("authHeader")).having(harmless),
-		row(valueRow(mcpHeadersDecision), providers, id, headers).having(harmless),
-		row(pathRow(piProviderHeaderDecision), providers, id, headers, headerKey).having(harmless),
+		row(objectRow, providers).saved().having(harmless),
+		row(pathRow(piProviderIDDecision), providers, id).
+			saved().consenting(piNewProviderConsent).having(harmless),
+		row(valueRow(piNameDecision), providers, id, named("name")).saved().having(harmless),
+		row(pathRow(piBaseURLDecision), providers, id, named(piModelsEndpointKey)).
+			comparingEndpoint().havingEffect(piBaseURLEffect),
+		row(valueRow(piChatAPIRow), providers, id, named("api")).saved().havingWordList(piChatApis, harmless),
+		row(pathRow(piAPIKeyDecision), providers, id, named(keyAPIKey)).
+			comparingExactly().consenting(piNewKeyConsent).having(harmless),
+		row(valueRow(boolOnly), providers, id, named("authHeader")).saved().having(harmless),
+		row(valueRow(mcpHeadersDecision), providers, id, headers).saved().having(harmless),
+		row(pathRow(piProviderHeaderDecision), providers, id, headers, headerKey).
+			comparingExactly().consenting(piHeaderConsent).having(harmless),
 		// The fields pi composes or routes around are not reviewed; the user
 		// configures them in the sandbox.
 		piFixedOutPath("compatibility overrides nobody reviewed; add them in the sandbox",
@@ -551,17 +644,17 @@ var piModelRows = func() []policyRow {
 			providers, id, named("oauth")),
 		piFixedOutPath(piOtherModelOverrides,
 			providers, id, named("imageModelOverrides", "classifierModelOverrides")),
-		row(pathRow(piModelEntryDecision), providers, id, models).having(harmless),
-		row(objectRow, providers, id, overrides).having(harmless),
-		row(objectRow, providers, id, overrides, overridden).having(harmless),
+		row(pathRow(piModelEntryDecision), providers, id, models).saved().having(harmless),
+		row(objectRow, providers, id, overrides).saved().having(harmless),
+		row(objectRow, providers, id, overrides, overridden).saved().having(harmless),
 		// As for a models entry, a baseUrl under one override is a route the
 		// rules never review.
 		piFixedOutPath(piModelBypass, providers, id, overrides, overridden, named(piModelsEndpointKey)),
 
 		// The chat model fields only a models entry has.
-		row(valueRow(piModelTypeRow), providers, id, models, named("type")).having(harmless),
-		row(valueRow(piModelIDDecision), providers, id, models, named("id")).having(harmless),
-		row(valueRow(piChatAPIRow), providers, id, models, named("api")).havingWordList(piChatApis, harmless),
+		row(valueRow(piModelTypeRow), providers, id, models, named("type")).saved().having(harmless),
+		row(valueRow(piModelIDDecision), providers, id, models, named("id")).saved().having(harmless),
+		row(valueRow(piChatAPIRow), providers, id, models, named("api")).saved().havingWordList(piChatApis, harmless),
 		piFixedOutPath(piModelBypass, providers, id, models, named(piModelsEndpointKey)),
 	},
 		piModelMetadataRows(providers, id, models),
@@ -570,6 +663,8 @@ var piModelRows = func() []policyRow {
 
 // piModelMetadataRows are the rows of the fields a chat model entry and a
 // modelOverrides entry share, of the schema pi validates its own file against.
+// A session change at a reviewed field is uncompared, so the write-back pulls
+// it out of the per-slug config by hand.
 func piModelMetadataRows(entry ...segment) []policyRow {
 	at := func(steps ...segment) []segment { return slices.Concat(entry, steps) }
 	providerNumbers := named("contextWindow", "maxTokens")
@@ -579,25 +674,25 @@ func piModelMetadataRows(entry ...segment) []policyRow {
 	cost, levels, cache := named("cost"), named("thinkingLevelMap"), named("promptCache")
 	limits, images, resize := named("inputLimits"), named("images"), named("resize")
 	return []policyRow{
-		row(valueRow(piNameDecision), at(named("name"))...).having(harmless),
-		row(pathRow(piModelInputsDecision), at(named("input"))...).having(harmless),
-		row(valueRow(boolOnly), at(named("reasoning"))...).having(harmless),
-		row(piNumberTypeRow, at(providerNumbers)...).having(harmless),
-		row(objectRow, at(cost)...).having(harmless),
-		row(piNumberTypeRow, at(cost, prices)...).having(harmless),
-		row(objectRow, at(levels)...).having(harmless),
-		row(valueRow(piLevelValueDecision), at(levels, matching(piModelThinkingLevel))...).having(harmless),
-		row(objectRow, at(cache)...).having(harmless),
-		row(piNumberTypeRow, at(cache, named("short", "long"))...).having(harmless),
-		row(objectRow, at(limits)...).having(harmless),
-		row(piNumberTypeRow, at(limits, named("maxRequestBytes"))...).having(harmless),
-		row(objectRow, at(limits, images)...).having(harmless),
-		row(piNumberTypeRow, at(limits, images, counts)...).having(harmless),
-		row(objectRow, at(limits, images, resize)...).having(harmless),
-		row(piNumberTypeRow, at(limits, images, resize, sizes)...).having(harmless),
-		row(piNumberTypeRow, at(limits, images, resize, named("jpegQuality"))...).having(harmless),
-		row(valueRow(mcpHeadersDecision), at(named("headers"))...).having(harmless),
-		row(pathRow(piModelHeaderDecision), at(named("headers"), headerKey)...).having(harmless),
+		row(valueRow(piNameDecision), at(named("name"))...).saved().having(harmless),
+		row(pathRow(piModelInputsDecision), at(named("input"))...).saved().having(harmless),
+		row(valueRow(boolOnly), at(named("reasoning"))...).saved().having(harmless),
+		row(piNumberTypeRow, at(providerNumbers)...).saved().having(harmless),
+		row(objectRow, at(cost)...).saved().having(harmless),
+		row(piNumberTypeRow, at(cost, prices)...).saved().having(harmless),
+		row(objectRow, at(levels)...).saved().having(harmless),
+		row(valueRow(piLevelValueDecision), at(levels, matching(piModelThinkingLevel))...).saved().having(harmless),
+		row(objectRow, at(cache)...).saved().having(harmless),
+		row(piNumberTypeRow, at(cache, named("short", "long"))...).saved().having(harmless),
+		row(objectRow, at(limits)...).saved().having(harmless),
+		row(piNumberTypeRow, at(limits, named("maxRequestBytes"))...).saved().having(harmless),
+		row(objectRow, at(limits, images)...).saved().having(harmless),
+		row(piNumberTypeRow, at(limits, images, counts)...).saved().having(harmless),
+		row(objectRow, at(limits, images, resize)...).saved().having(harmless),
+		row(piNumberTypeRow, at(limits, images, resize, sizes)...).saved().having(harmless),
+		row(piNumberTypeRow, at(limits, images, resize, named("jpegQuality"))...).saved().having(harmless),
+		row(valueRow(mcpHeadersDecision), at(named("headers"))...).saved().having(harmless),
+		row(pathRow(piModelHeaderDecision), at(named("headers"), headerKey)...).uncompared().having(harmless),
 
 		// Anything pi composes or routes around stays out of the copy.
 		piFixedOutPath("compatibility overrides nobody reviewed; add them in the sandbox", at(named("compat"))...),
@@ -607,12 +702,18 @@ func piModelMetadataRows(entry ...segment) []policyRow {
 	}
 }
 
-// piFixedOutPath is a fixed row at a provider path: refused with its reason
-// whatever the value holds, so the import lists it as left out.
+// piFixedOutPath is a fixed row at a provider path that pi composes or routes
+// around: on a seed it is refused with its reason, so the import lists the
+// field; on a write-back it is the user tier's value the save leaves out and
+// names.
 func piFixedOutPath(meaning string, path ...segment) policyRow {
-	return row(func(_ opencode2Policy, _ []string, _ *configdecode.TransferValue, _ *PolicyContext) Decision {
+	return row(func(_ opencode2Policy, _ []string, _ *configdecode.TransferValue, ctx *PolicyContext) Decision {
+		if ctx != nil && ctx.Direction == TransferWriteBack {
+			// gomutants:disable-next-line RETURN_ZERO reason="rowTable.decide rewrites an Allow at this saveLeftOut row into the same unreviewed left-out decision"
+			return unreviewed()
+		}
 		return refuseOutsideDomain(meaning)
-	}, path...)
+	}, path...).leftOut()
 }
 
 // piCredentialEndpoint is the endpoint and its host a provider's credential is
@@ -843,6 +944,39 @@ func piKeyBinding(provider string, endpoint piCredentialEndpoint) CredentialBind
 		Hosts: []string{strings.ToLower(endpoint.url.Hostname())},
 		Host:  strings.ToLower(endpoint.url.Hostname()),
 	}
+}
+
+// fileDecide decides pi's models file at the file's own terms, past its
+// members' rows: a provider entry pi cannot load refuses with its reason, the
+// walk rendering its location beside the walked member's names, and the copy
+// keeps the `providers` table pi's schema requires beside a file that holds
+// nothing else of it.
+func (piPolicy) fileDecide(filePath string, document *configdecode.TransferDocument) []TransferRefusal {
+	if path.Base(filePath) != "models.json" {
+		return nil
+	}
+	var refusals []TransferRefusal
+	providers := lookupMember(document, piUnitProviderKey)
+	if providers != nil {
+		for _, entry := range providers.Members {
+			decision, refused := piEntryCannotLoad(entry.Key, entry.Value)
+			if refused {
+				// The offset is the entry's own one, so the location names or hides
+				// the id the way the members' refusals do.
+				refusals = append(refusals, TransferRefusal{
+					Reason: decision.Reason, Location: nil, Offset: entry.Value.Offset, Meaning: decision.Meaning,
+					Collision: nil, Lacks: nil, path: []string{piUnitProviderKey, entry.Key}, keys: nil,
+				})
+			}
+		}
+	}
+	if providers == nil {
+		document.Root.Members = append(document.Root.Members, configdecode.TransferMember{
+			// The member is written, never located, so its key offset is unused.
+			Key: piUnitProviderKey, KeyOffset: -1, Value: objectValue(),
+		})
+	}
+	return refusals
 }
 
 // joinPiLiterals composes the literal pi resolves a template to.

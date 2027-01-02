@@ -188,9 +188,10 @@ func TestManagedConfigRefusesAQwenNestedEnvCredential(t *testing.T) {
 	require.Empty(t, findings)
 }
 
-// The strict transfer for pi seeds only: the session's changed settings.json is
-// named once and no finding copies it, so whatever the seed imported holds.
-func TestManagedConfigNamesPiChangedSettingsAndProposesNothing(t *testing.T) {
+// The strict write-back for pi with no recorded baseline: the session's changed
+// settings.json is named through the baseline refusal and no finding copies it,
+// so whatever the seed imported holds.
+func TestManagedConfigPiWithoutABaselineSavesNothingWithAWarning(t *testing.T) {
 	home := t.TempDir()
 	writeManagedConfig(t, home, ".pi/agent/settings.json", `{"theme":"dark","quietStartup":true}`)
 	ui := &termiotest.Mock{}
@@ -202,15 +203,15 @@ func TestManagedConfigNamesPiChangedSettingsAndProposesNothing(t *testing.T) {
 	require.NoError(t, err)
 	require.Empty(t, findings)
 	require.Equal(t, []string{
-		"Did not save changed .pi/agent/settings.json: the strict transfer for pi does not save changes yet. " +
-			"Set them in your agents-sandbox config instead.",
-	}, ui.WarnCalls, "the warning names the changed unit member once, never a value")
+		"Did not update pi's managed config: the launch baseline was not recorded, so no " +
+			"new managed version is installed. Resolve the problem shown in the launch or provisioning warning before " +
+			"starting pi again with learn mode.",
+	}, ui.WarnCalls, "a changed unit member without a baseline is named once, never a value")
 }
 
-// A changed file pi's unit reads is named once under the strict switch, beside
-// a changed settings file: models.json carries the reviewable providers and
-// mcp.json the reviewed remote servers.
-func TestManagedConfigNamesChangedPiUnitMembers(t *testing.T) {
+// A changed member of pi's unit is named through the same baseline refusal,
+// beside a changed settings file.
+func TestManagedConfigPiWithoutABaselineNamesTheWholeUnitOnce(t *testing.T) {
 	home := t.TempDir()
 	writeManagedConfig(t, home, ".pi/agent/models.json", `{"providers":{"stub":{"apiKey":"sk-stub-key"}}}`)
 	writeManagedConfig(t, home, ".pi/agent/mcp.json", `{"mcpServers":{"stub":{"type":"http",`+
@@ -228,10 +229,8 @@ func TestManagedConfigNamesChangedPiUnitMembers(t *testing.T) {
 	})
 	require.NoError(t, err)
 	require.Empty(t, findings)
-	require.Equal(t, []string{
-		"Did not save changed .pi/agent/settings.json, .pi/agent/models.json, .pi/agent/mcp.json: the strict " +
-			"transfer for pi does not save changes yet. Set them in your agents-sandbox config instead.",
-	}, ui.WarnCalls, "the warning names the changed unit members once, never a value")
+	require.Len(t, ui.WarnCalls, 1, "the warning names the changed unit once, never a value")
+	require.Contains(t, ui.WarnCalls[0], "the launch baseline was not recorded")
 }
 
 // A changed file pi's unit does not read is not pi's settings change: neither a

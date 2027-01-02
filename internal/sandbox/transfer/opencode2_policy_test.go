@@ -7,6 +7,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/google/go-cmp/cmp"
 	"github.com/stretchr/testify/require"
 
 	"github.com/inoio/agents-sandbox/internal/agent"
@@ -316,6 +317,99 @@ func TestOpencode2PermissionRules(t *testing.T) {
 	}
 }
 
+// The rules summary says what opencode2 does without the ruleset: the blanket
+// default, plus the grant that only an allow rule naming an explicit action
+// stands up.
+func TestOpencode2RulesDefault(t *testing.T) {
+	t.Parallel()
+	rulesDefault := func(rules string) string {
+		document := parsedEffect(t, `{"permissions":`+rules+`}`)
+		return opencode2RulesDefault(lookupMember(document, "permissions").Elements)
+	}
+
+	for name, test := range map[string]struct {
+		rules string
+		want  string
+	}{
+		"no rules":                 {rules: `[]`, want: ""},
+		"a rule without an action": {rules: `[{"effect":"deny"}]`, want: ""},
+		"a named explicit action": {
+			rules: `[{"action":"handoff"}]`,
+			want:  "opencode2 grants it only when an allow rule names it",
+		},
+		"an actionless rule before a named explicit action": {
+			rules: `[{"effect":"deny"},{"action":"handoff"}]`,
+			want:  "opencode2 grants it only when an allow rule names it",
+		},
+		"a non-string action after a named explicit action": {
+			rules: `[{"action":"handoff"},{"action":5}]`,
+			want:  "opencode2 grants it only when an allow rule names it",
+		},
+		"a wildcard rule": {
+			rules: `[{"action":"*"}]`,
+			want: "opencode2 allows it, and asks before it reads a .env file; it grants " +
+				"`artifact_publish` and `handoff` only when an allow rule names them",
+		},
+		"an ordinary action beside a named explicit action": {
+			rules: `[{"action":"edit"},{"action":"handoff"}]`,
+			want: "opencode2 allows it, and asks before it reads a .env file; it grants " +
+				"`handoff` only when an allow rule names it",
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			if diff := cmp.Diff(test.want, rulesDefault(test.rules)); diff != "" {
+				t.Errorf("opencode2RulesDefault(%s) mismatch (-want +got):\n%s", test.rules, diff)
+			}
+		})
+	}
+}
+
+// A rule value that is no known effect word: a reference falls back to the
+// otherwise effect the caller names, whatever it is.
+func TestOpencode2RuleValueEffectFallsBackToOtherwise(t *testing.T) {
+	t.Parallel()
+	for name, node := range map[string]*configdecode.TransferValue{
+		"a string reference": {Kind: configdecode.TransferString, Scalar: "{env:FOO}"},
+		"a number":           {Kind: configdecode.TransferNumber},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			if diff := cmp.Diff(EffectHarmless, opencode2RuleValueEffect("edit", node, harmless).kind); diff != "" {
+				t.Errorf("opencode2RuleValueEffect mismatch (-want +got):\n%s", diff)
+			}
+		})
+	}
+}
+
+// The permission actions that only opencode2's `policies` setting knows stay
+// outside the reviewed permission vocabulary: a `permissions` rule naming one
+// refuses, whichever effect it carries, and the v1 `permission` map keeps it
+// where the unknown keys live.
+func TestOpencode2PoliciesOnlyPermissionActionsStayOutside(t *testing.T) {
+	t.Parallel()
+	for _, action := range []string{
+		"provider.use", "tool.use", "skill.use", "websearch.use", "experimental.tool.auto",
+		"experimental.permission.save", "experimental.server.pair",
+	} {
+		for _, effect := range []string{"allow", claudePermissionDeny} {
+			rule := `{"action":"` + action + `","resource":"*","effect":"` + effect + `"}`
+			require.Equal(
+				t,
+				[]TransferReason{ReasonUnsupportedPath},
+				reasons(opencode2Seed(t, `{"permissions":[`+rule+`]}`).Refusals),
+				action,
+			)
+		}
+		require.Equal(
+			t,
+			[]TransferReason{ReasonUnsupportedPath},
+			reasons(opencode2Seed(t, `{"permission":{"`+action+`":"deny"}}`).Refusals),
+			action,
+		)
+	}
+}
+
 func TestOpencode2FiniteDomains(t *testing.T) {
 	t.Parallel()
 	model := func(member, raw string) TransferResult {
@@ -471,7 +565,7 @@ func TestOpencode2FileSet(t *testing.T) {
 		})
 		require.Equal(t, []TransferReason{ReasonUnsupportedFile}, reasons(result.Refusals), name)
 	}
-	require.Equal(t, "v2.2.5", policy.HarnessVersion())
+	require.Equal(t, "v2.7.0", policy.HarnessVersion())
 	require.Equal(t, "opencode2", policy.Name())
 }
 
@@ -710,6 +804,11 @@ func TestOpencode2RefusesIdentitySettingsAsCredentialHelpers(t *testing.T) {
 			keyPath:     []string{"providers", "gw", "identity"},
 			userPattern: "providers.gw.**",
 		},
+		"legacy provider": {
+			document:    `{"provider":{"gw":{"name":"GW","identity":"acme"}}}`,
+			keyPath:     []string{"provider", "gw", "identity"},
+			userPattern: "provider.gw.**",
+		},
 		"native MCP server": {
 			document:    `{"mcp":{"servers":{"jira":` + remote + `}}}`,
 			keyPath:     []string{"mcp", "servers", "jira", "identity"},
@@ -782,6 +881,21 @@ func TestOpencode2WriteBackNeverSavesAnIdentitySetting(t *testing.T) {
 	// change refuses the save through the table's own checks.
 	require.NotEmpty(t, refusalReasons(
 		writeBackOf(t, baselineProvider, providerChange, "providers.gw.**")))
+
+	const baselineLegacyProvider = `{"provider":{"gw":{"name":"GW","identity":"acme"}}}`
+	legacyProviderChange := strings.Replace(baselineLegacyProvider, `"acme"`, `"other"`, 1)
+	legacyProvider := writeBackOf(t, baselineLegacyProvider, legacyProviderChange)
+	require.Empty(t, legacyProvider.Refusals)
+	require.Empty(t, legacyProvider.Changes)
+	require.NotEmpty(t, legacyProvider.LeftOut)
+	require.NotContains(t, savedEffect(t, legacyProvider), "other")
+	if identity := settingByPath(legacyProvider.Settings, "provider", "gw", "identity"); identity != nil {
+		require.False(t, identity.Selectable, "a credential helper cannot be chosen")
+	}
+	// A saved pattern covers the legacy change like the reviewed paths', so it
+	// refuses the save.
+	require.Equal(t, []TransferReason{ReasonWriteBackChanged}, refusalReasons(
+		writeBackOf(t, baselineLegacyProvider, legacyProviderChange, "provider.gw.**")))
 }
 
 // The identity placeholder opencode2 v2.7.0 fills into request headers is a

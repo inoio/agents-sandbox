@@ -56,16 +56,26 @@ const managedConfigMode = 0o644
 // reported. A nil error therefore means every candidate was seeded or silently
 // skipped.
 //
-// A claude-code import names the user-scope and this-checkout local-scope MCP
-// servers of its host state file `~/.claude.json` (under the host's
-// CLAUDE_CONFIG_DIR when the host sets it) as not imported, reading only their
-// names; an import that returns an error reports no note, since it names its
-// own outcome.
+// A claude-code import without the strict switch names the user-scope and
+// this-checkout local-scope MCP servers of its host state file `~/.claude.json`
+// (under the host's CLAUDE_CONFIG_DIR when the host sets it) as not imported,
+// reading only their names. With the strict switch the state-file servers are
+// imported; an unreadable, over-bound or non-JSON file imports no server and
+// adds only the could-not-be-read note. An import that returns an error reports
+// no state-file note, since it names its own outcome.
 func SeedFromHost(f Facts, paths configpaths.ConfigPaths, hostHome string, opts SeedOptions) (SeedResult, error) {
 	result, err := seedFromHost(f, paths, hostHome, opts)
 	if f.Agent == claudeCodeName && err == nil {
-		result.NotImported = append(result.NotImported, claudeMCPNote(
-			hostHome, claudeConfigDirFromHost(opts.LookupEnv), paths.WorkspaceRoot())...)
+		configDir := claudeConfigDirFromHost(opts.LookupEnv)
+		if _, strict := strictTransferPolicy(f.Agent, f.StrictTransfer); strict {
+			hostPath := claudeStateHostPath(hostHome, configDir)
+			if readClaudeMCPProjection(hostPath, paths.WorkspaceRoot()).unreadable {
+				result.NotImported = append(result.NotImported, claudeStateNote(hostPath))
+			}
+		} else {
+			result.NotImported = append(result.NotImported,
+				claudeMCPNote(hostHome, configDir, paths.WorkspaceRoot())...)
+		}
 	}
 	return result, err
 }
@@ -92,13 +102,17 @@ func seedFromHost(f Facts, paths configpaths.ConfigPaths, hostHome string, opts 
 		return SeedResult{}, err
 	}
 	targetDir := targetScope.AgentConfigDir(dirNames[0])
+	policy, strict := strictTransferPolicy(f.Agent, f.StrictTransfer)
+	withClaudeMCPMembersForSeed(&f, hostHome, paths, opts, strict)
 	candidates, unmergeable := seedCandidates(f, hostHome)
 	scopes := configpaths.ConfigScopes(paths, f.Slug)
 	run := seedRun{
 		agentName: f.Agent,
 		profile:   profile,
 		paths:     paths,
+		hostHome:  hostHome,
 		slug:      f.Slug,
+		strict:    strict,
 		scopeDir:  targetScope.Dir,
 		targetDir: targetDir,
 		// The conflicts are computed from the prepared files below.
@@ -115,7 +129,6 @@ func seedFromHost(f Facts, paths configpaths.ConfigPaths, hostHome string, opts 
 		hookScripts:    newRunHookScripts(hookcheckAgent(f.Agent), hostHome, targetDir, scopes, opts),
 		lookupEnv:      opts.LookupEnv,
 	}
-	policy, strict := strictTransferPolicy(f.Agent, f.StrictTransfer)
 	// A setup that already found a config conflict asks nothing about the config.
 	importsConfig := f.seedConflict == nil
 	var (
@@ -161,6 +174,7 @@ func seedFromHost(f Facts, paths configpaths.ConfigPaths, hostHome string, opts 
 		// A unit member created while the offer was open must still refuse the
 		// unit, so the members are discovered again under the lock.
 		f.HostFiles = refreshUnitMembers(f.HostFiles, profile, hostHome)
+		withClaudeMCPMembersForSeed(&f, hostHome, paths, opts, true)
 		candidates, unmergeable = seedCandidates(f, hostHome)
 		result, skips, err = run.seedStrict(policy, hostHome, candidates, unmergeable, opts.Patterns, decl)
 		if err != nil {
@@ -177,6 +191,16 @@ func seedFromHost(f Facts, paths configpaths.ConfigPaths, hostHome string, opts 
 	run.addCodexHooks(&result, codexHooks)
 	skips.unconfirmedWrites = append(skips.unconfirmedWrites, codexHooks.unconfirmed...)
 	return result, skips.err()
+}
+
+// withClaudeMCPMembersForSeed adds claude-code's host state file to the seed's
+// candidates when its current projection holds servers to import.
+func withClaudeMCPMembersForSeed(
+	f *Facts, hostHome string, paths configpaths.ConfigPaths, opts SeedOptions, strict bool,
+) {
+	if strict && f.Agent == claudeCodeName {
+		f.HostFiles = withClaudeMCPMember(f.HostFiles, hostHome, paths, opts.LookupEnv)
+	}
 }
 
 // addCodexHooks records the import of the hooks codex keeps apart from its
@@ -614,6 +638,12 @@ func seedCandidates(f Facts, hostHome string) ([]seedCandidate, []string) {
 			// copied, so their raw values cannot reach the managed scope.
 			continue
 		}
+		if f.StrictTransfer && f.Agent == claudeCodeName && isClaudeStatePath(path) {
+			// The state file is walked as the projected MCP server document;
+			// the rest of it never leaves the host.
+			candidates = append(candidates, seedCandidate{hostPath: hostPath, path: path})
+			continue
+		}
 		if path == codexHooksPath {
 			// The hooks are reviewed apart from the config.
 			continue
@@ -656,7 +686,9 @@ type seedRun struct {
 	agentName   string
 	profile     agent.Agent
 	paths       configpaths.ConfigPaths
+	hostHome    string
 	slug        string
+	strict      bool
 	scopeDir    string
 	targetDir   string
 	conflicted  map[string]bool

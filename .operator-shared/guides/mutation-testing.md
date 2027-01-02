@@ -58,6 +58,14 @@ redundant code either: dropping it would ignore an error, so record it as equiva
 - **`INTEGER_INCREMENT` / `INTEGER_DECREMENT` / `ARITHMETIC_BASE` on a defensive `http.Client{Timeout: …}`** cannot be
   observed against a local server that answers immediately, and the value is not a contract. Record it:
   `// gomutants:disable-next-line INTEGER_INCREMENT,INTEGER_DECREMENT,ARITHMETIC_BASE reason="…"`.
+- **A string `+=` onto a field the record literal already filled dies to a prefix assertion.** Unlike the accumulator
+  trap (Traps below), one pass suffices because the receiver starts non-empty — but the assertion must pin the base
+  text: a Contains check matching only the appended notice (`interceptionFinding`'s bypassed-hosts write) passes under
+  `=`.
+- **A sentinel `if x > 0` guard (zero means unknown) carries two boundary mutants that need two distinct cases.**
+  `>`→`>=` (`CONDITIONALS_BOUNDARY`) is observable only at `x == 0`, where the clamp becomes a clamp to zero
+  (`reconfig`'s `HostMaxMemoryMiB`); `0`→`1` (`INTEGER_INCREMENT`) is observable only at `x == 1`, where the real code
+  clamps to one and the mutant skips the clamp. No single case kills both.
 
 ### Traps
 
@@ -139,6 +147,10 @@ redundant code either: dropping it would ignore an error, so record it as equiva
   `resolveExistingPath` returns `(tokens, node, found)`, but the caller reads `node` only when `found` is true and
   `tokens` only when it is false, so the `current` on the not-found return and the `tokens` on the found return are both
   discarded. The two `RETURN_ZERO` mutants are unfalsifiable and were each closed with a `disable-next-line` reason.
+  When EVERY failure path's copies of a multi-return are discarded that way, the values themselves are the redundancy:
+  re-shape the helper to update the caller's variables through pointers and return only the `ok` boolean —
+  `reviewedFinding`'s three failure returns carried a dead `finding`/`plans` pair each (six `RETURN_ZERO` mutants that
+  no input can reach), and the pointer form deletes the family at once instead of recording it.
 - **Splitting a guard to narrow a type-scoped exclusion can mint a new equivalent survivor.** `gitdirFile`'s `if err !=
   nil || info.IsDir()` bundled a killable operand (`err != nil` removal leaves `info` nil, so `info.IsDir()` panics on a
   missing `.git`) with a redundant one (`info.IsDir()`: a directory makes the following `os.ReadFile` fail identically).
@@ -448,6 +460,35 @@ redundant code either: dropping it would ignore an error, so record it as equiva
 - **An error re-wrapped with `%w` still satisfies `errors.Is` to its inner sentinel, so an "unwrapped return" contract
   needs a different assertion.** `readSecretFileAt` promises a guard refusal and an absent file are returned unwrapped;
   `errors.Is` accepts the re-wrapped form too, so pin the wrapper's absence (the message no longer starts with `read `).
+- **A zero-value return on a row decision can be equivalent through its caller's rewrite.** `rowTable.decide` turns an
+  `Allow` returned at a `saveLeftOut` row into the same unreviewed left-out decision it leaves a returned `unreviewed()`
+  at (its `case Allow` builds that decision from `unreviewed()` itself), so pi's left-out rows' write-back
+  `unreviewed()` returns cannot change any decided value under `RETURN_ZERO`; record them naming the caller's rewrite,
+  after hand-applying the mutant and confirming the package's tests pass. Pin the branch's visible outcomes — the seed
+  refusal beside a `nil` context and the left-out mark beside a write-back context — so the branch keeps its direct
+  tests and later sweeps report on it.
+- **A walk's own tier-value check repeats a row's refusal, so an equivalent surface test cannot separate them.** The
+  transfer visitor's unreviewed-value handling refuses a reference (`ReasonUnauthorizedReference`) the same way a row's
+  `refuseNonString` does, so pi's project-trust row's `holdsReference` removal survived a seed test asserting that very
+  refusal — under the mutant the walk still refused the leaf, one branch later. Assert the row decision itself (the
+  reference refuses before any baseline lookup, instead of falling to `unreviewed()`), and keep the surface refusal only
+  as documentation.
+- **A stopping guard whose rejection the caller re-derives later is flow-equivalent; kill its unit in-package with the
+  competing state placed before the call.** `reviewedFinding` re-plans an accepted egress carve and stops on a refusal or
+  a read error, but the caller's second planning (`writeAcceptedFinding`) reproduces the same refusal with the same
+  `stopPlanning` note, and `Apply`-flow tests cannot separate the outcomes. The in-package test calls `reviewedFinding`
+  directly with the sabotage already in place — a project layer owning the key (refusal → `OutcomeSkipped` with its
+  note), an unreadable policy (error → `OutcomeFailed`), asserting `ok == false` and no planned writes left. Parent
+  guidance: check whether a subsequent step already throws the mutant's effect away before spending on a flow test.
+
+- **A stdlib argument's mutants can be deleted by hiding the constant in the stdlib's own wrapper.**
+  `strconv.ParseFloat(s, 64)` parses any bitSize but 32 as 64 (probed on Go 1.27), so the 63/65 integer mutants are
+  equivalent; a same-line `disable-next-line` would also suppress the killable `value <= 0` sibling beside it, so
+  swap the call to `json.Number(s).Float64()` — documented as `ParseFloat(s, 64)` — and the family is gone at once.
+- **A field production never locates is pinnable by the writer's own unit test, not recorded.** A synthetic
+  `providers` member whose `KeyOffset: -1` marks "written, never located" keeps no surface or copy assertion that can
+  see it; a direct in-package call compared with `cmp.Diff` against the exact appended member kills the sign flip and
+  its ±1 integer mutants instead of recording three equivalents.
 
 ### Operational
 

@@ -5,12 +5,14 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"syscall"
 	"testing"
 	"time"
 
+	"github.com/google/go-cmp/cmp"
 	"github.com/stretchr/testify/require"
 	"go.yaml.in/yaml/v4"
 	"golang.org/x/sys/unix"
@@ -1568,105 +1570,9 @@ func TestApplyPromptSurfacesWriteText(t *testing.T) {
 	}
 }
 
-// TestApplyPromptListsTheProposedDestinations: a proposed egress-allow entry
-// names the destination, the use behind it, and the channel that saw it, so the
-// user can judge the lock before applying it. Denied destinations are listed
-// apart, because they are never allowed.
-func TestApplyPromptListsTheProposedDestinations(t *testing.T) {
-	finding := analyser.Finding{
-		Kind: analyser.KindObservation,
-		Writes: []analyser.Write{
-			{
-				Scope: analyser.ScopePerSlugUser,
-				Action: &analyser.ConfigKeyWrite{
-					Key:   "network.egress-allow",
-					Value: []string{"already.example", "api.anthropic.com", "raw.githubusercontent.com"},
-				},
-			},
-		},
-		Evidence: analyser.Evidence{
-			Summary:      "lock egress to the destinations this session used",
-			Destinations: []string{"api.anthropic.com", "raw.githubusercontent.com"},
-			Denied:       []string{"evil.example"},
-			Count:        12,
-			Succeeded:    true,
-			Channel:      "proxy",
-		},
-	}
-
-	prompt := applyPrompt(finding)
-
-	for _, want := range []string{
-		"  + api.anthropic.com",
-		"  + raw.githubusercontent.com",
-		"12 requests observed by the proxy",
-		"  - evil.example",
-		"  = already.example (already allowed)",
-	} {
-		if !strings.Contains(prompt, want) {
-			t.Errorf("prompt = %q; want it to contain %q", prompt, want)
-		}
-	}
-	if strings.Index(prompt, "+ api.anthropic.com") > strings.Index(prompt, "Apply this change?") {
-		t.Errorf("prompt = %q; want the destinations before the question", prompt)
-	}
-}
-
-// TestApplyPromptMarksTheLoginHosts: a host the lock keeps for the agent's
-// login was not observed, so the prompt marks it as kept for the login rather
-// than listing it with the observed destinations or as already allowed.
-func TestApplyPromptMarksTheLoginHosts(t *testing.T) {
-	finding := analyser.Finding{
-		Kind: analyser.KindObservation,
-		Writes: []analyser.Write{
-			{
-				Scope: analyser.ScopePerSlugUser,
-				Action: &analyser.ConfigKeyWrite{
-					Key:        "network.egress-allow",
-					Value:      []string{"already.example", "api.anthropic.com", "platform.claude.com"},
-					LoginHosts: []string{"platform.claude.com"},
-				},
-			},
-		},
-		Evidence: analyser.Evidence{Destinations: []string{"api.anthropic.com"}, Count: 3, Channel: "proxy"},
-	}
-
-	prompt := applyPrompt(finding)
-
-	for _, want := range []string{
-		"  + api.anthropic.com",
-		"  + platform.claude.com (kept for the agent's login)",
-		"  = already.example (already allowed)",
-	} {
-		if !strings.Contains(prompt, want) {
-			t.Errorf("prompt = %q; want it to contain %q", prompt, want)
-		}
-	}
-	for _, entry := range []string{"platform.claude.com", "api.anthropic.com"} {
-		if strings.Contains(prompt, entry+" (already allowed)") {
-			t.Errorf("prompt = %q; %s is proposed, not already allowed", prompt, entry)
-		}
-	}
-}
-
-func TestApplyPromptOmitsAZeroRequestCount(t *testing.T) {
-	finding := analyser.Finding{
-		Kind: analyser.KindObservation,
-		Writes: []analyser.Write{
-			{
-				Scope:  analyser.ScopePerSlugUser,
-				Action: &analyser.ConfigKeyWrite{Key: "network.egress-allow", Value: []string{"tunnel-only.example"}},
-			},
-		},
-		Evidence: analyser.Evidence{Destinations: []string{"tunnel-only.example"}, Channel: "proxy"},
-	}
-
-	prompt := applyPrompt(finding)
-
-	if strings.Contains(prompt, "0 requests") || !strings.Contains(prompt, "Allowed (observed by the proxy):") {
-		t.Errorf("prompt = %q; want the channel without a zero request count", prompt)
-	}
-}
+// The entry lines of a proposed egress lock render in its own dialog
+// (egressLockPrompt with numberedDestinations); the lock-dialog tests are in
+// egress_lock_test.go.
 
 // TestApplyPromptListsDestinationsOnlyForTheEgressLock: a secret or a config
 // finding also carries destinations (the hosts a secret is substituted for), but
@@ -1796,6 +1702,153 @@ func TestApplyFailsWhenThePromptFails(t *testing.T) {
 
 	if results[0].Outcome != OutcomeFailed || !strings.Contains(results[0].Err, "ask to apply the finding") {
 		t.Fatalf("result = %+v; want a failed outcome naming the prompt error", results[0])
+	}
+}
+
+// TestReviewedFindingStopsAnUnplannableCarve pins that an accepted Modify
+// re-plans the reviewed finding before its carve, and a re-plan that cannot go
+// through stops the finding — a refusal skips it with the refusal named, a
+// policy that cannot be read fails it so a retry of a replayed session can
+// complete it — with no plans left for the writes.
+func TestReviewedFindingStopsAnUnplannableCarve(t *testing.T) {
+	for _, tc := range []struct {
+		name        string
+		wantOutcome Outcome
+		sabotage    func(t *testing.T, cp configpaths.ConfigPaths)
+		wantNote    string
+	}{
+		{
+			name:        "a refusal of the re-planned writes skips the carved lock",
+			wantOutcome: OutcomeSkipped,
+			sabotage: func(t *testing.T, cp configpaths.ConfigPaths) {
+				require.NoError(t, os.MkdirAll(cp.ProjectConfigDir(), 0o700))
+				require.NoError(t, os.WriteFile(
+					filepath.Join(cp.ProjectConfigDir(), "config.yaml"),
+					[]byte("network:\n  profile: public\n"), 0o600,
+				))
+			},
+			wantNote: "network.profile is set by the project config",
+		},
+		{
+			name:        "a policy that cannot be read fails the carved lock",
+			wantOutcome: OutcomeFailed,
+			sabotage: func(t *testing.T, cp configpaths.ConfigPaths) {
+				require.NoError(t, os.MkdirAll(cp.UserConfigDir(), 0o700))
+				require.NoError(t, os.WriteFile(
+					filepath.Join(cp.UserConfigDir(), "config.yaml"),
+					[]byte("network: [unclosed\n"), 0o600,
+				))
+			},
+			wantNote: "the network policy cannot be read to add to it",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			configpathstest.WithMockConfigPaths(t)
+			withNetworkEnvUnset(t)
+			cp := configpaths.Get()
+			writeSlugConfig(t, cp, "network:\n  egress-allow: [old.example]\n")
+			tc.sabotage(t, cp)
+			ui, _, queue := modifyUI()
+			*queue = []string{"2"}
+			finding := excludableLockFinding()
+			result := ApplyResult{}
+			var plans []plannedWrite
+
+			ok := reviewedFinding(&finding, &plans, ApplyOptions{
+				Paths: cp, Slug: testSlug, UI: ui, Mode: options.ModeRun,
+			}, newApplyBatch(nil), &result)
+
+			require.False(t, ok, "an unplannable carve is not accepted")
+			require.Equal(t, tc.wantOutcome, result.Outcome, result.Note)
+			require.Contains(t, result.Note, tc.wantNote)
+			require.Empty(t, plans, "a stopped finding leaves no write planned")
+		})
+	}
+}
+
+// TestCarveReviewedPlansStopsWhenTheStateMoved pins that a carve re-plans the
+// reviewed finding over the state it was resolved from, and a plan that cannot
+// go through stops it with exactly that replan's refusal or error while the
+// finding and the reviewed plans stay as the review showed them: an unreadable
+// policy fails the carve, a project layer that arrives refuses it, and a policy
+// that changed makes the reviewed plans stale without carving.
+func TestCarveReviewedPlansStopsWhenTheStateMoved(t *testing.T) {
+	for _, tc := range []struct {
+		name        string
+		sabotage    func(t *testing.T, cp configpaths.ConfigPaths)
+		wantErr     string
+		wantRefusal string
+	}{
+		{
+			name: "a policy that cannot be read stops the carve with its error",
+			sabotage: func(t *testing.T, cp configpaths.ConfigPaths) {
+				require.NoError(t, os.MkdirAll(cp.UserConfigDir(), 0o700))
+				require.NoError(t, os.WriteFile(
+					filepath.Join(cp.UserConfigDir(), "config.yaml"),
+					[]byte("network: [unclosed\n"), 0o600,
+				))
+			},
+			wantErr: "the network policy cannot be read to add to it: ",
+		},
+		{
+			name: "a project layer owning the profile key refuses the carve",
+			sabotage: func(t *testing.T, cp configpaths.ConfigPaths) {
+				require.NoError(t, os.MkdirAll(cp.ProjectConfigDir(), 0o700))
+				require.NoError(t, os.WriteFile(
+					filepath.Join(cp.ProjectConfigDir(), "config.yaml"),
+					[]byte("network:\n  profile: public\n"), 0o600,
+				))
+			},
+			wantRefusal: "network.profile is set by the project config; a per-slug write would not take effect",
+		},
+		{
+			name: "a wider saved policy makes the reviewed plans stale",
+			sabotage: func(t *testing.T, cp configpaths.ConfigPaths) {
+				writeSlugConfig(t, cp, "network:\n  egress-allow: [old.example, wider.example]\n")
+			},
+			wantRefusal: planChangedNote,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			configpathstest.WithMockConfigPaths(t)
+			withNetworkEnvUnset(t)
+			cp := configpaths.Get()
+			writeSlugConfig(t, cp, "network:\n  egress-allow: [old.example]\n")
+			finding := excludableLockFinding()
+			applyOptions := ApplyOptions{Paths: cp, Slug: testSlug, Mode: options.ModeRun}
+			reviewedPlans, reviewRefusal, reviewErr := planWrites(finding, applyOptions, newApplyBatch(nil))
+			require.NoError(t, reviewErr)
+			require.Nil(t, reviewRefusal)
+			wantPlans := slices.Clone(reviewedPlans)
+
+			tc.sabotage(t, cp)
+
+			refusal, err := carveReviewedPlans(
+				&finding,
+				&reviewedPlans,
+				[]string{"telemetry.example"},
+				applyOptions,
+				newApplyBatch(nil),
+			)
+
+			if tc.wantErr != "" {
+				require.Error(t, err)
+				require.ErrorContains(t, err, tc.wantErr)
+				require.Contains(t, err.Error(), "invalid YAML", "the reading error keeps its cause")
+				require.Nil(t, refusal)
+			} else {
+				require.NoError(t, err)
+				require.NotNil(t, refusal)
+				require.Equal(t, tc.wantRefusal, refusal.note)
+				require.Empty(t, refusal.err)
+			}
+			if diff := cmp.Diff(excludableLockFinding(), finding); diff != "" {
+				t.Errorf("a stopped carve altered the finding (-reviewed, +stayed): %s", diff)
+			}
+			if diff := cmp.Diff(wantPlans, reviewedPlans, cmp.AllowUnexported(plannedWrite{})); diff != "" {
+				t.Errorf("a stopped carve altered the reviewed plans (-reviewed, +stayed): %s", diff)
+			}
+		})
 	}
 }
 
@@ -2401,7 +2454,7 @@ func TestAskApplyReportsThePromptError(t *testing.T) {
 	ui := &termiotest.Mock{IsInteractiveResult: true}
 	ui.SelectFn = func(string, []termio.Choice, string) (string, error) { return "", sentinel }
 
-	accepted, err := askApply(ui, perSlugWrite("network.profile", "none"))
+	accepted, _, err := askApply(ui, perSlugWrite("network.profile", "none"), nil)
 	if accepted {
 		t.Error("askApply accepted = true; want false when the prompt fails")
 	}
@@ -4754,9 +4807,9 @@ func TestSkipStatedElsewhere(t *testing.T) {
 	require.False(t, SkipStatedElsewhere(""))
 }
 
-// TestApplyPromptRendersTheAddedAllowListNotARemoval: the destination lines
-// come from the write that adds to the allow list, not from one removing it.
-func TestApplyPromptRendersTheAddedAllowListNotARemoval(t *testing.T) {
+// TestEgressAllowWriteOfSelectsTheAddingWrite: the destination numbering comes
+// from the write that adds to the allow list, not from one removing it.
+func TestEgressAllowWriteOfSelectsTheAddingWrite(t *testing.T) {
 	finding := analyser.Finding{
 		Kind: analyser.KindObservation,
 		Evidence: analyser.Evidence{
@@ -4775,12 +4828,18 @@ func TestApplyPromptRendersTheAddedAllowListNotARemoval(t *testing.T) {
 					Key:        analyser.EgressAllowKey,
 					Value:      []string{"api.example", "login.example"},
 					LoginHosts: []string{"login.example"},
+					AddEntries: []string{"api.example", "login.example"},
 				},
 			},
 		},
 	}
 
-	require.Contains(t, applyPrompt(finding), "+ login.example (kept for the agent's login)")
+	allow, ok := egressAllowWriteOf(finding)
+	require.True(t, ok)
+	require.NotNil(t, allow.LoginHosts)
+	numbered, lines := numberedDestinations(finding.Evidence, allow)
+	require.Equal(t, []string{"api.example", "login.example"}, numbered)
+	require.Contains(t, strings.Join(lines, "\n"), "  2. login.example (kept for the agent's login)")
 }
 
 // TestApplyRefusesAnAgentLockTheProjectProfileOverrides: the project's shared
