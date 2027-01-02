@@ -813,7 +813,12 @@ What a line carries (`import_line.go`), for a setting that is not refused; a ref
 
 A value that becomes a secret, of any length, has a credential shape, or holds a possible credential of any setting of
 the unit, left out or not, or of a checked-only file, is never in a name, a line or the value on request. The exception
-is the provider-name note, which names the provider even though its name equals the credential. A command's arguments
+is the provider-name note, which names the provider even though its name equals the credential. A possible credential
+under a provider entry whose value equals the entry's id is the provider's own name, not one of the values the hiding
+lists carry: the entry's paths, its display name value, and the selector values naming the provider (pi's
+`defaultProvider` among them) show it, whether the walk keeps the literal plain text, pi's Ollama dummy on the
+host-gateway route, or a left-out key the residue contract keeps plain. A literal whose value became a secret keeps
+hiding it, because the stored list stays behind the exemption. A command's arguments
 are quoted so that different argument lists read differently. What a setting authorizes is judged without the refused
 settings, which would otherwise hide what stands beside them.
 
