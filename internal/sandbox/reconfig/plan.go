@@ -280,7 +280,7 @@ func PlanReconfig(
 		d.addRecreate(settingChange(changeLabelNetworkPolicy, networkRuleChangedNote, flags.Network))
 	}
 
-	d.applyChangeTiers(flags)
+	d.applyChangeTiers(flags, recordingEnd)
 
 	d.RecordingEnded = recordingEnd && len(d.Changes) == 0
 
@@ -294,16 +294,18 @@ func networkRecordingEnd(diff SettingDiff) bool {
 }
 
 // applyChangeTiers assigns fingerprinted changes to the rebuild tier or their
-// live modify tier.
-func (d *Plan) applyChangeTiers(flags ChangeFlags) {
-	// Secret changes are folded into the rebuild tier (baked into the VM at
-	// creation).
-	if !d.Recreate {
+// live modify tier. A recreate another change already forced applies those
+// changes when it rebuilds, so the built-in tiers stay quiet (a mount change
+// is still listed, contributing to the recreate). The recording-end recreate
+// comes from no change, so its tiers list theirs instead: its recording-only
+// notice may replace the change list only when no change joined the rebuild.
+func (d *Plan) applyChangeTiers(flags ChangeFlags, recordingEndRecreate bool) {
+	if !d.Recreate || recordingEndRecreate {
 		d.applySecretRecreate(flags)
 	}
 	d.applyMountTier(flags)
-	d.applyEnvTier(flags)
-	d.applyAgentConfigTier(flags)
+	d.applyEnvTier(flags, recordingEndRecreate)
+	d.applyAgentConfigTier(flags, recordingEndRecreate)
 }
 
 func (d *Plan) applyMountTier(flags ChangeFlags) {
@@ -319,19 +321,28 @@ func (d *Plan) applyMountTier(flags ChangeFlags) {
 	d.Changes = append(d.Changes, mountChange)
 }
 
-func (d *Plan) applyEnvTier(flags ChangeFlags) {
-	if d.Recreate || !flags.Env.Changed {
+func (d *Plan) applyEnvTier(flags ChangeFlags, recordingEndRecreate bool) {
+	if (d.Recreate && !recordingEndRecreate) || !flags.Env.Changed {
 		return
 	}
-	d.ModifyEnv = true
 	d.Changes = append(d.Changes, settingChange(changeLabelEnv, valuesChangedNote, flags.Env))
+	if d.Recreate {
+		return // the rebuild applies the env change; no live modify rides it
+	}
+	d.ModifyEnv = true
 	if !flags.DaemonlessAgent {
 		d.RestartDaemons = true
 	}
 }
 
-func (d *Plan) applyAgentConfigTier(flags ChangeFlags) {
-	if d.Recreate || len(flags.AgentConfig) == 0 {
+func (d *Plan) applyAgentConfigTier(flags ChangeFlags, recordingEndRecreate bool) {
+	if len(flags.AgentConfig) == 0 {
+		return
+	}
+	if d.Recreate {
+		if recordingEndRecreate {
+			d.Changes = append(d.Changes, Change{Label: changeLabelAgentConfig, Details: flags.AgentConfig})
+		}
 		return
 	}
 	if flags.DaemonlessAgent {

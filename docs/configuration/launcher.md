@@ -345,7 +345,8 @@ Rebuilding the project VM (learn mode recording ended)
 ```
 
 —and asks the same one line when other clients are attached, because the recording proxy that marked the VM was the
-launcher's own and no configured setting differs. A change beside it (such as the saved `egress-allow` lock) is listed
+launcher's own and no configured setting differs. A change beside it (such as the saved `egress-allow` lock, or an
+environment, secret, or agent config change, which another recreate folds and does not show) is listed
 with the change list, without the recording proxy; a proxy from `network.proxy` is listed as always. A VM state without the marker
 keeps today's listing.
 

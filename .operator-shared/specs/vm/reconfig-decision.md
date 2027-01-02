@@ -194,9 +194,11 @@ overlay's recording proxy and its CA are launcher-owned and no user setting name
 what a later run's change list compares against.
 
 With the marker set, a network recreate whose recorded entries match the entries this run wants is **the recording
-end**, not a user-visible change: the plan sets `Recreate` and `RecordingEnded`, adds no change, and stays `RecordingEnded`
-only when no other change joined the recreate (another recreate trigger, live-modify folding, or a forced
-unreadable-config recreate lift it). The resolution then replaces the change list with one line —
+end**, not a user-visible change: the plan sets `Recreate` and `RecordingEnded` and adds no change of its own. The
+recording-end rebuild would otherwise fold its fingerprinted tiers silently, so it lists their changes instead: a
+secret, env, or agent-config change beside the end becomes a change entry (without the live-modify or restart request
+any other recreate suppresses), and `RecordingEnded` survives only when no other change joined the recreate (one of
+those tier changes, another recreate trigger, live-modify folding, or a forced unreadable-config recreate lift it). The resolution then replaces the change list with one line —
 `Rebuilding the project VM (learn mode recording ended)` — alone as a warning and in the keep/quit question asked while
 another client is attached; the plan-time desired side still describes the overlay itself, so a starting learning run
 and a second learning run keep listing the temporary observation settings (the marker is read, never guessed from the

@@ -627,6 +627,42 @@ func TestPlanReconfigRecordingEnd(t *testing.T) {
 			wantListing:  []string{"image:"},
 		},
 		{
+			name: "a secret change beside the recording end lists it",
+			flags: ChangeFlags{
+				Secrets:        changedSetting(),
+				LearnRecording: true,
+				Network: SettingDiff{
+					Changed: true, AppliedRecorded: true, Applied: entries, Desired: entries,
+				},
+			},
+			wantRecreate: true,
+			wantListing:  []string{changeLabelSecrets},
+		},
+		{
+			name: "an env change beside the recording end lists it",
+			flags: ChangeFlags{
+				Env:            changedSetting(),
+				LearnRecording: true,
+				Network: SettingDiff{
+					Changed: true, AppliedRecorded: true, Applied: entries, Desired: entries,
+				},
+			},
+			wantRecreate: true,
+			wantListing:  []string{changeLabelEnv},
+		},
+		{
+			name: "an agent config change beside the recording end lists it",
+			flags: ChangeFlags{
+				AgentConfig:    []string{agentConfigPath},
+				LearnRecording: true,
+				Network: SettingDiff{
+					Changed: true, AppliedRecorded: true, Applied: entries, Desired: entries,
+				},
+			},
+			wantRecreate: true,
+			wantListing:  []string{changeLabelAgentConfig},
+		},
+		{
 			name: "an unchanged network records no end",
 			flags: ChangeFlags{
 				LearnRecording: true,
