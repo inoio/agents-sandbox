@@ -46,7 +46,7 @@ func (c *checker) checkExemptSites() {
 		sortedUnique(c.globsFromChangesRegex(classifyRules)),
 	)
 	c.assertPathsIgnoreBlocks("mutation.yml", mutationYML, 1)
-	c.assertPathsIgnoreBlocks("codeql.yml", codeqlYML, 2)
+	c.assertPathsIgnoreBlocks("codeql.yml", codeqlYML, 1)
 	c.assertCanonical("check-changelog.sh", sortedUnique(c.globsFromChangelogCheck(changelogCheck)))
 
 	docsPattern, _ := rawConstant(classifyRules, "DocsPattern")

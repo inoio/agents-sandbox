@@ -103,6 +103,10 @@ var opencode2Rows = func() []policyRow {
 		row(boolRow, under(options, named("setCacheKey"))...).saved().having(harmless),
 		row(excluded, under(options, named(keyHeaders))...).leftOut(),
 		row(excluded, under(options, matching(secretshape.NamesAStoredSecret))...).leftOut(),
+		// A legacy provider's identity names an `identities` entry like the
+		// native `providers.<id>` one, so it refuses wherever it appears
+		// instead of deciding unreviewed.
+		rowAndBelow(credentialHelper, provider, anyKey, named(keyIdentity)).leftOut(),
 		row(objectRow, provider, anyKey, named(keyModels)).saved().having(harmless),
 		row(pathRow(modelIDDecision), model...).saved().having(harmless),
 		rowAndBelow(excluded, under(model, named(keyHeaders))...).leftOut(),

@@ -48,6 +48,7 @@ var refusingRows = map[string][]string{
 	opencode2PolicyName: {
 		"provider.*.options.headers",
 		"provider.*.options.*",
+		"provider.*.identity",
 		"provider.*.models.*.headers",
 		"provider.*.models.*.options.*",
 		"permissions",
