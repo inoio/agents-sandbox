@@ -230,38 +230,54 @@ func TestRunCheckDeadcodeWorkingDirectoryFailure(t *testing.T) {
 }
 
 func TestRunCheckDeadcodeRepositoryRootFailure(t *testing.T) {
-	gitRunner := &fakeCheckDeadcodeGitRunner{
-		err: errors.New("fatal: not a git repository"),
+	cases := []struct {
+		name string
+		git  *fakeCheckDeadcodeGitRunner
+		want string
+	}{
+		{
+			name: "git failure",
+			git:  &fakeCheckDeadcodeGitRunner{err: errors.New("fatal: not a git repository")},
+			want: "check-deadcode: cannot determine repository root: fatal: not a git repository\n",
+		},
+		{
+			name: "empty toplevel path",
+			git:  &fakeCheckDeadcodeGitRunner{output: "\n"},
+			want: "check-deadcode: cannot determine repository root: git rev-parse --show-toplevel returned no path\n",
+		},
 	}
-	stub(t, &checkDeadcodeGitRunner, basefetch.Runner(gitRunner))
-	stubCheckDeadcode(t, func(
-		context.Context,
-		proc.Runner,
-		deadcodecheck.Options,
-		io.Writer,
-		io.Writer,
-	) int {
-		t.Error("check-deadcode must not run without a repository root")
-		return 0
-	})
-	var stdout, stderr bytes.Buffer
-	status := runCheckDeadcode(
-		context.Background(),
-		nil,
-		&stdout,
-		&stderr,
-		lookupValues(map[string]string{"DEADCODE_VERSION": "v0.54.0"}),
-		func() (string, error) { return "/invocation/sub", nil },
-	)
-	if status != 2 {
-		t.Fatalf("status = %d, want 2", status)
-	}
-	want := "check-deadcode: cannot determine repository root: fatal: not a git repository\n"
-	if stderr.String() != want {
-		t.Fatalf("stderr = %q, want %q", stderr.String(), want)
-	}
-	if stdout.Len() != 0 {
-		t.Fatalf("stdout = %q, want empty", stdout.String())
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			stub(t, &checkDeadcodeGitRunner, basefetch.Runner(tc.git))
+			stubCheckDeadcode(t, func(
+				context.Context,
+				proc.Runner,
+				deadcodecheck.Options,
+				io.Writer,
+				io.Writer,
+			) int {
+				t.Error("check-deadcode must not run without a repository root")
+				return 0
+			})
+			var stdout, stderr bytes.Buffer
+			status := runCheckDeadcode(
+				context.Background(),
+				nil,
+				&stdout,
+				&stderr,
+				lookupValues(map[string]string{"DEADCODE_VERSION": "v0.54.0"}),
+				func() (string, error) { return "/invocation/sub", nil },
+			)
+			if status != 2 {
+				t.Fatalf("status = %d, want 2", status)
+			}
+			if stderr.String() != tc.want {
+				t.Fatalf("stderr = %q, want %q", stderr.String(), tc.want)
+			}
+			if stdout.Len() != 0 {
+				t.Fatalf("stdout = %q, want empty", stdout.String())
+			}
+		})
 	}
 }
 
