@@ -1188,8 +1188,9 @@ func TestClaudeCodeDefaultModeOffersAnOffListWord(t *testing.T) {
 // Only the refusals an import may leave out without asking are marked NotRead.
 func TestNotReadMarksOnlyTheRefusalsTheImportMayLeaveOut(t *testing.T) {
 	for name, refusal := range map[string]TransferRefusal{
-		"unread entries":      {Meaning: claudeMCPServersNotReadMeaning},
-		"unchosen projection": {Meaning: claudeMCPProjectionUnchosenMeaning},
+		"unread entries":          {Meaning: claudeMCPServersNotReadMeaning},
+		"unchosen projection":     {Meaning: claudeMCPProjectionUnchosenMeaning},
+		"codex's workspace-write": {Meaning: codexSandboxLeftOutMeaning},
 	} {
 		if !refusal.NotRead() {
 			t.Errorf("the %s refusal is not marked as not read", name)

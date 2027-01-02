@@ -538,6 +538,24 @@ func TestImportSummaryNamesACodexMCPServerEnvTableAndSaysWhatToDo(t *testing.T) 
 	require.NotContains(t, ui.questions[0], "value-not-shown")
 }
 
+func TestImportSummaryNamesACodexWorkspaceWriteSandboxAndSaysWhy(t *testing.T) {
+	t.Parallel()
+	ui := scripted("a")
+	offer := summaryOffer(t, "codex", "/home/u/.codex/config.toml",
+		"model = \"m\"\nsandbox_mode = \"workspace-write\"\n")
+
+	answer := chooseImportSettings(ui, offer)
+
+	const reason = "cannot be taken over: codex's own sandbox is redundant: the VM is the boundary, and codex then searches the web live unless `web_search` is `disabled` or `indexed`; " +
+		"without it: `danger-full-access`, set by agents-sandbox: the VM is the boundary"
+	if diff := cmp.Diff(map[string]string{"sandbox_mode": reason}, reasonsByName(offer, answer)); diff != "" {
+		t.Errorf("reasons (-want +got):\n%s", diff)
+	}
+	require.Contains(t, ui.questions[0], "Leave out:\n       sandbox_mode")
+	require.Contains(t, ui.questions[0], reason)
+	require.Equal(t, []string{"sandbox_mode"}, namesOf(offer, answer.LeftOut))
+}
+
 func TestImportSummarySaysWhatToDoAboutAValueItsRowAlreadyNames(t *testing.T) {
 	t.Parallel()
 	ui := scripted("a")

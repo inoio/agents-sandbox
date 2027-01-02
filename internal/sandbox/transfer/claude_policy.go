@@ -447,10 +447,12 @@ func claudeEnvTableDecision(node *configdecode.TransferValue) Decision {
 }
 
 // NotRead reports a refusal of an entry an import may leave out without asking:
-// one the harness does not read from the file, or one only the import summary's
-// choice can take over when no terminal can ask.
+// one the harness does not read from the file, one only the import summary's
+// choice can take over when no terminal can ask, and codex's workspace-write
+// sandbox value, which the seed leaves out wherever the import asks or not.
 func (r TransferRefusal) NotRead() bool {
-	return r.Meaning == claudeMCPServersNotReadMeaning || r.Meaning == claudeMCPProjectionUnchosenMeaning
+	return r.Meaning == claudeMCPServersNotReadMeaning || r.Meaning == claudeMCPProjectionUnchosenMeaning ||
+		r.Meaning == codexSandboxLeftOutMeaning
 }
 
 // claudeMCPServersNotRead decides the mcpServers table itself. The seed

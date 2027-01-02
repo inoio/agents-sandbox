@@ -38,6 +38,7 @@ const (
 	keyCodexAPIVersion     = "api-version"
 	codexReadOnly          = "read-only"
 	codexFullAccess        = "danger-full-access"
+	codexWorkspaceWrite    = "workspace-write"
 	codexShellTool         = "shell_tool"
 	codexSearchOff         = "disabled"
 	codexApprovalNever     = "never"
@@ -87,6 +88,8 @@ var (
 		{keyCodexTUI, "model_availability_nux"},
 		{keyCodexTUI, "screen_reader_detection_done"},
 	}
+	// codexSandboxModes are the sandbox modes codex names.
+	codexSandboxModes = []string{codexReadOnly, codexWorkspaceWrite, codexFullAccess}
 	// codexOmittableTopLevel are the top-level entries that run a command, load
 	// code or send telemetry; the user tier may authorize them, and the seed may
 	// leave them out.
@@ -354,7 +357,6 @@ var codexRows = func() []policyRow {
 	verbosityLevels := []string{"low", "medium", "high"}
 	searchModes := []string{codexSearchOff, "cached", "indexed", "live"}
 	fileOpeners := []string{"vscode", "vscode-insiders", "windsurf", "cursor", jsonNone}
-	sandboxModes := []string{codexReadOnly, "workspace-write", codexFullAccess}
 	return []policyRow{
 		row(pathRow(codexCredentialStoreDecision),
 			named(secretshape.CredentialStoreKey, secretshape.MCPCredentialStoreKey)).havingWordEffect(
@@ -418,12 +420,12 @@ var codexRows = func() []policyRow {
 		row(valueRow(codexApprovalDecision), named(keyCodexApprovalPolicy)).
 			saved().comparing(CompareHeld).consenting(codexSecurityConsent).
 			havingEffect(codexApprovalEffect),
-		row(wordRow(sandboxModes...), named(keyCodexSandboxMode)).
+		row(pathRow(codexSandboxModeDecision), named(keyCodexSandboxMode)).
 			saved().comparing(CompareHeld).consenting(codexSecurityConsent).
 			havingWordValues(map[string]settingEffect{
-				codexReadOnly:     restricts("codex keeps its commands from writing").otherwise(codexSandboxDefault),
-				"workspace-write": restricts("codex limits where its commands write").otherwise(codexSandboxDefault),
-				codexFullAccess:   harmless,
+				codexReadOnly:       restricts("codex keeps its commands from writing").otherwise(codexSandboxDefault),
+				codexWorkspaceWrite: restricts("codex limits where its commands write").otherwise(codexSandboxDefault),
+				codexFullAccess:     harmless,
 			}, undecided),
 
 		row(objectRow, providers).saved().having(harmless),
@@ -538,6 +540,24 @@ const (
 	codexSandboxDefault  = "`danger-full-access`, set by agents-sandbox: the VM is the boundary"
 	codexApprovalDefault = "`on-request`"
 )
+
+// codexSandboxLeftOutMeaning is why the seed leaves codex's workspace-write
+// sandbox out: its commands already run inside a VM that is the boundary the
+// setting would add a second sandbox for. NotRead() counts it among the
+// refusals an import may leave out without asking.
+const codexSandboxLeftOutMeaning = "codex's own sandbox is redundant: the VM is the boundary, and codex then searches the web live unless `web_search` is `disabled` or `indexed`"
+
+// codexSandboxModeDecision refuses the workspace-write sandbox on the host
+// seed, where its commands run inside the VM that already is their boundary,
+// and adopts a session's value in the write-back like any reviewed setting.
+func codexSandboxModeDecision(_ []string, node *configdecode.TransferValue, ctx *PolicyContext) Decision {
+	if node.Scalar == codexWorkspaceWrite && ctx.Direction != TransferWriteBack {
+		decision := refuse(ReasonValueOutsideDomain)
+		decision.Meaning = codexSandboxLeftOutMeaning
+		return decision
+	}
+	return wordIn(node, slices.Contains(codexSandboxModes, node.Scalar))
+}
 
 // codexSandboxMode is the document's sandbox mode, or the launcher's default
 // from the system config when it sets none.

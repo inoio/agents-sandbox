@@ -868,8 +868,9 @@ One summary per unit, on the strict host seed only, after the secret, hook and p
   new file at the locked walk refuses the unit.
 - **Without `ChooseSettings`.** The CLI's setup menu needs a terminal, so only another caller omits it. The unit
   installs only when every listed setting is recommended for taking over; otherwise the
-  refusal names the others and `--setup`. A setting whose refusal is marked `NotRead` (one the harness does not read, or
-  a claude-code projected state-file MCP server, which only the summary's choice can take over) is left out and reported
+  refusal names the others and `--setup`. A setting whose refusal is marked `NotRead` (one the harness does not read,
+  a claude-code projected state-file MCP server, which only the summary's choice can take over, or codex's
+  workspace-write sandbox value, which the seed refuses wherever the import can ask or not) is left out and reported
   instead of refusing the unit.
 - **Dry runs.** The dry run before the secret, hook and plugin questions answers the summary with everything that can be
   taken over and approves every plain-text collision, so a setting is not dropped merely because nobody was asked.
@@ -1131,12 +1132,24 @@ rust-v0.180.0. Profile files (`<name>.config.toml`) are not copied.
 
 - **Admitted.** Models and reasoning settings, sizes, display switches, `tui.theme`, the listed `features` booleans,
   `cli_auth_credentials_store` and `mcp_oauth_credentials_store` with `file` or `auto`,
-  `sandbox_mode`, and `approval_policy` with `on-request`. String `never` and every path without a
+  `sandbox_mode` with `read-only` and `danger-full-access`, and `approval_policy` with `on-request`. String `never` and every path without a
   row are left to the user tier. Non-string `approval_policy` values, including a `granular` table, refuse. The
   `approval_policy = "untrusted"` value refuses whatever the user tier says: codex does not
   start with it (run with codex 0.172.0, read in the source of 0.180.0). The sizes skip the key-name rule, since `tool_output_token_limit` names no credential.
   `keyring` (both stores) and `ephemeral` (the login store) are left to the user tier: the VM probably has no keyring,
   and an ephemeral login is lost. The shape rules know every value codex 0.172.0 accepts as no credential.
+- **Workspace-write sandbox refused.** The seed refuses `sandbox_mode = "workspace-write"` and the summary names it
+  with its reason, `codex's own sandbox is redundant: the VM is the boundary`, followed by the search consequence (it
+  holds also when the host config has no `web_search` line to name it): the commands would run inside a VM that
+  already is their boundary, and codex's own sandbox adds nothing on top. `NotRead()` counts the refusal among the
+  ones an import may leave out without asking, so without a terminal the import leaves the value out and names it in
+  the not-imported list instead of refusing the unit. The left-out mode leaves codex with the launcher's
+  system-config default (`danger-full-access`), so its own sandbox stays off and, beside the refusal, the judged
+  effects follow what applies there: `web_search` names `live web search` as what applies without it — codex with no
+  sandbox of its own turns `cached` into `live` ([effect dependency](#effect-of-a-setting)) — and
+  `approval_policy = "never"` keeps its loosening, which only a `read-only` sandbox restricts. The write-back keeps
+  the value the user's choice as before. (Reported and reproduced with codex 0.180.0 in a VM, where the imported
+  mode overrides the launcher default and codex warns about bubblewrap for its own sandbox; issue #1846.)
 - **Features.** The seed admits only the reviewed feature names, which neither reduce an approval prompt nor load remote
   code, whichever way they are set. `shell_tool` is the only reviewed feature saved after a session; the other reviewed
   features are left out. Switches such as `write_stdin_approval`, `guardian_approval`, `hooks`, `plugins`, `apps` and
