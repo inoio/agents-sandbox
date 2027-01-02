@@ -718,6 +718,18 @@ func TestCIGuards(t *testing.T) {
 		ciGuardsExpect(t, f.root, 1, "ci.yml: 'integration' must let a label-triggered job run on a draft")
 	})
 
+	t.Run("ci integration blocking a labeled draft with an equivalent predicate", func(t *testing.T) {
+		t.Parallel()
+		f := newCIGuardsFixture(t)
+		f.replaceInJob(
+			"integration",
+			"contains(github.event.pull_request.labels.*.name, 'run-integration')))",
+			"contains(github.event.pull_request.labels.*.name, 'run-integration'))) && github.event.pull_request.draft == false",
+			false,
+		)
+		ciGuardsExpect(t, f.root, 1, "ci.yml: 'integration' must let a label-triggered job run on a draft")
+	})
+
 	t.Run("ci integration still gating PR runs on the changeset", func(t *testing.T) {
 		t.Parallel()
 		f := newCIGuardsFixture(t)
@@ -1928,6 +1940,13 @@ func TestCIGuards(t *testing.T) {
 		ciGuardsExpect(t, f.root, 1, "msb-pr.yml: does not pass cache-write: false")
 	})
 
+	t.Run("msb PR journeys job exporting the cache", func(t *testing.T) {
+		t.Parallel()
+		f := newCIGuardsFixture(t)
+		f.replaceNth(".github/workflows/msb-pr.yml", "cache-write: false", "cache-write: true", 2)
+		ciGuardsExpect(t, f.root, 1, "msb-pr.yml: does not pass cache-write: false")
+	})
+
 	t.Run("msb PR workflow matrix allowing fail-fast", func(t *testing.T) {
 		t.Parallel()
 		f := newCIGuardsFixture(t)
@@ -1940,6 +1959,13 @@ func TestCIGuards(t *testing.T) {
 		f := newCIGuardsFixture(t)
 		f.replace(".github/workflows/msb-pr.yml", "shard: group-b", "shard: group-c")
 		ciGuardsExpect(t, f.root, 1, "msb-pr.yml: the journeys matrix is missing the group-b shard")
+	})
+
+	t.Run("msb PR workflow matrix dropping the first journeys shard", func(t *testing.T) {
+		t.Parallel()
+		f := newCIGuardsFixture(t)
+		f.replace(".github/workflows/msb-pr.yml", "shard: group-a", "shard: group-c")
+		ciGuardsExpect(t, f.root, 1, "msb-pr.yml: the journeys matrix is missing the group-a shard")
 	})
 
 	t.Run("msb PR workflow smoke job running journeys", func(t *testing.T) {
@@ -1975,6 +2001,13 @@ func TestCIGuards(t *testing.T) {
 		f := newCIGuardsFixture(t)
 		f.replace(".github/workflows/msb-pr.yml", "    uses: ./.github/workflows/msb-suite.yml\n", "")
 		ciGuardsExpect(t, f.root, 1, "msb-pr.yml: 'smoke' does not call the shared msb-suite.yml")
+	})
+
+	t.Run("msb PR journeys job dropping the shared suite call", func(t *testing.T) {
+		t.Parallel()
+		f := newCIGuardsFixture(t)
+		f.replaceNth(".github/workflows/msb-pr.yml", "    uses: ./.github/workflows/msb-suite.yml\n", "", 2)
+		ciGuardsExpect(t, f.root, 1, "msb-pr.yml: 'journeys' does not call the shared msb-suite.yml")
 	})
 
 	t.Run("msb shared suite no longer reusable", func(t *testing.T) {

@@ -1100,7 +1100,7 @@ assert_label_triggered_job() {
   if [[ "$job_if_normalized" != *"contains(github.event.pull_request.labels.*.name, '$label')"* ]]; then
     report "$document '$job' if: is missing the persistent $label label gate"
   fi
-  if [[ "$job_if_normalized" == *"$draft_gate"* ]]; then
+  if [[ "$job_if_normalized" == *"github.event.pull_request.draft"* ]]; then
     report "$document '$job' must let a label-triggered job run on a draft"
   fi
 }
