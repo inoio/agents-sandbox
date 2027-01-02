@@ -37,6 +37,11 @@ func Paths(paths []string) Result {
 	return Result{Code: code, Exec: exec, Harness: harness}
 }
 
+// IsInert reports whether path cannot affect product code.
+func IsInert(path string) bool {
+	return inertPattern.MatchString(path)
+}
+
 // Lines splits file content with grep line semantics: empty content has no
 // lines, one trailing newline terminates the last line without adding an empty
 // path, and an interior blank line is a real path. Carriage returns are kept.

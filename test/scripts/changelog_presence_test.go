@@ -155,24 +155,22 @@ func TestChangelogPresenceTarget(t *testing.T) {
 }
 
 // newChangelogPresenceRepo builds an empty fixture repository carrying a copy
-// of the checker and devtool launcher the changelog-presence target invokes.
+// of the devtool launcher the changelog-presence target invokes.
 // They are committed as base members so the fixture repo's own diff never
 // includes them; devtool is supplied through the DEVTOOL environment by
 // runRepositoryMake.
 func newChangelogPresenceRepo(t *testing.T) *Repo {
 	t.Helper()
 	repo := New(t)
-	for _, relative := range []string{"ci/check-changelog.sh", "scripts/devtool.sh"} {
-		data, err := os.ReadFile(filepath.Join(repositoryRoot(t), relative))
-		if err != nil {
-			t.Fatalf("read %s: %v", relative, err)
-		}
-		destination := filepath.Join(repo.Dir(), relative)
-		if err := os.MkdirAll(filepath.Dir(destination), 0o750); err != nil {
-			t.Fatalf("create %s: %v", filepath.Dir(destination), err)
-		}
-		testutil.WriteExecutable(t, destination, data)
+	data, err := os.ReadFile(filepath.Join(repositoryRoot(t), "scripts", "devtool.sh"))
+	if err != nil {
+		t.Fatalf("read scripts/devtool.sh: %v", err)
 	}
+	destination := filepath.Join(repo.Dir(), "scripts", "devtool.sh")
+	if err := os.MkdirAll(filepath.Dir(destination), 0o750); err != nil {
+		t.Fatalf("create %s: %v", filepath.Dir(destination), err)
+	}
+	testutil.WriteExecutable(t, destination, data)
 	return repo
 }
 

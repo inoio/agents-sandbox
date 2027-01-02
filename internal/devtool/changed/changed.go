@@ -224,8 +224,8 @@ const (
 var exactTargetGroups = map[string][]string{
 	"test/scripts/check_docs_test.go":               {docsLinkcheck, docsLinkcheckTest},
 	"test/scripts/docs_examples_test.go":            {docsLinkcheck, docsLinkcheckTest},
-	"ci/check-changelog.sh":                         {"changelog-check", "changelog-check-test", ciGuardsCheck},
-	"test/scripts/changelog_test.go":                {"changelog-check", "changelog-check-test", ciGuardsCheck},
+	"test/scripts/changelog_test.go":                {"changelog-check", "changelog-check-test"},
+	"test/scripts/changelog_presence_test.go":       {"changelog-check", "changelog-check-test"},
 	"test/scripts/ci_guards_test.go":                {ciGuardsCheck, "ci-guards-check-test"},
 	"ci/check-shell-portability.sh":                 {"shell-portability", "shell-portability-test"},
 	"test/scripts/check_shell_portability_test.go":  {"shell-portability", "shell-portability-test"},
@@ -287,6 +287,9 @@ func addNamedTargets(path string, add func(...string)) bool {
 		add(targets...)
 		return true
 	}
+	if addChangelogTargets(path, add) {
+		return true
+	}
 	switch {
 	case shellMatch("internal/devtool/braincheck/*", path),
 		path == "cmd/devtool/brain_check.go",
@@ -303,23 +306,22 @@ func addNamedTargets(path string, add func(...string)) bool {
 	case shellMatch("internal/devtool/drift/*", path),
 		path == "cmd/devtool/upstream_drift.go",
 		path == "cmd/devtool/upstream_drift_test.go":
-		add(upstreamDriftTest)
-		return true
-	case shellMatch("internal/devtool/changelog/*", path),
-		path == "cmd/devtool/new_changelog_fragment.go",
-		path == "cmd/devtool/new_changelog_fragment_test.go":
-		add(newChangelogFragmentTest)
-		return true
+		return addAndReport(add, upstreamDriftTest)
 	case shellMatch("internal/devtool/ciguards/*", path),
 		path == "cmd/devtool/ci_guards.go",
 		path == "cmd/devtool/ci_guards_test.go":
-		add(ciGuardsCheck, "ci-guards-check-test")
-		return true
+		return addAndReport(add, ciGuardsCheck, "ci-guards-check-test")
 	case shellMatch("internal/devtool/docscheck/*", path):
 		return addAndReport(add, docsLinkcheck, docsLinkcheckTest)
 	case shellMatch("internal/devtool/classify/*", path):
-		add("classify-changes-test", ciGuardsCheck)
-		return true
+		return addAndReport(
+			add,
+			"classify-changes-test",
+			ciGuardsCheck,
+			"changelog-check",
+			"changelog-checker-test",
+			"changelog-check-test",
+		)
 	case path == "cmd/devtool/classify_changes.go",
 		path == "cmd/devtool/classify_changes_test.go":
 		add("classify-changes-test")
@@ -327,8 +329,7 @@ func addNamedTargets(path string, add func(...string)) bool {
 	case shellMatch("internal/devtool/cleanup/*", path),
 		path == "cmd/devtool/cleanup_merged_branches.go",
 		path == "cmd/devtool/cleanup_merged_branches_test.go":
-		add("cleanup-branches-test")
-		return true
+		return addAndReport(add, "cleanup-branches-test")
 	case shellMatch("internal/devtool/coveragepatch/*", path),
 		path == "cmd/devtool/coverage_patch.go",
 		path == "cmd/devtool/coverage_patch_test.go":
@@ -370,6 +371,29 @@ func addNamedTargets(path string, add func(...string)) bool {
 	case shellMatch("internal/docsexamples/*.go", path):
 		add(docsLinkcheck, docsLinkcheckTest)
 		return true
+	default:
+		return false
+	}
+}
+
+func addChangelogTargets(path string, add func(...string)) bool {
+	switch {
+	case shellMatch("internal/devtool/changelog/check*.go", path):
+		return addAndReport(add, "changelog-check", "changelog-checker-test", "changelog-check-test", ciGuardsCheck)
+	case path == "cmd/devtool/check_changelog.go",
+		path == "cmd/devtool/check_changelog_test.go":
+		return addAndReport(add, "changelog-check", "changelog-check-test")
+	case shellMatch("internal/devtool/changelog/*", path):
+		return addAndReport(
+			add,
+			newChangelogFragmentTest,
+			"changelog-check",
+			"changelog-checker-test",
+			"changelog-check-test",
+		)
+	case path == "cmd/devtool/new_changelog_fragment.go",
+		path == "cmd/devtool/new_changelog_fragment_test.go":
+		return addAndReport(add, newChangelogFragmentTest)
 	default:
 		return false
 	}

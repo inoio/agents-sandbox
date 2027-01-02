@@ -225,3 +225,40 @@ func TestPathsHarnessExclusions(t *testing.T) {
 		})
 	}
 }
+
+func TestIsInert(t *testing.T) {
+	t.Parallel()
+	inert := []string{
+		"docs/guide.md",
+		"docs/configuration/networking.md",
+		".operator-shared/specs/ci/ci-pipeline.md",
+		"Formula/agents-sandbox.rb",
+		".github/ISSUE_TEMPLATE/bug.md",
+		".agents-sandbox/Dockerfile",
+		".agents/skills/maintain/agents/openai.yaml",
+		".idea/workspace.xml",
+		"README.md",
+		"internal/thing.md",
+		".gitignore",
+		"opencode.jsonc",
+		".coderabbit.yaml",
+	}
+	for _, path := range inert {
+		if !IsInert(path) {
+			t.Errorf("IsInert(%q) = false, want true", path)
+		}
+	}
+	nonInert := []string{
+		"internal/thing.go",
+		"internal/thing_test.go",
+		"docsx/guide.txt",
+		".gitignorex",
+		"Makefile",
+		"",
+	}
+	for _, path := range nonInert {
+		if IsInert(path) {
+			t.Errorf("IsInert(%q) = true, want false", path)
+		}
+	}
+}

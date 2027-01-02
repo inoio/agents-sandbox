@@ -12,7 +12,8 @@ import (
 const ciGuardsHelp = `devtool ci-guards - validate the CI gate's path classification and workflow invariants.
 
 Checks that the non-code path set agrees across internal/devtool/classify/rules.go,
-mutation.yml, codeql.yml, and ci/check-changelog.sh; that ci.yml's event conditions
+mutation.yml and codeql.yml, and that the changelog presence rule keeps its
+shared inert classification plus *_test.go exemption; that ci.yml's event conditions
 name declared events and repeat the pull_request default types plus labeled; that
 the fast-path and fail-closed job gates, timeouts, release invariants, and hosted
 msb workflows keep their required shape; and that no tracked shell script pipes a

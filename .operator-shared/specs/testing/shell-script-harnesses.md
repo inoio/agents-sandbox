@@ -144,13 +144,13 @@ See [test isolation](test-isolation.md) for the Go-side seam contract this sits 
 The migration is complete. Thirty-five harnesses live in the Go `test/scripts` package —
 `quiet-run`, `enqueue-pr`, `wait-for-greptile`,
 `event-base`, `check`,
-`changelog`, `shell-portability`, `surface-sweep`, `envelope`,
+`shell-portability`, `surface-sweep`, `envelope`,
 and `with-run-lock` — each
-driving its standalone `scripts/*.sh` or `ci/*.sh` tool through `RunScript`, or `devtool` through `RunDevtool` (twenty-six through `RunDevtool`:
+driving its standalone `scripts/*.sh` or `ci/*.sh` tool through `RunScript`, or `devtool` through `RunDevtool` (twenty-seven through `RunDevtool`:
 `changed-files`, `changed-packages`, `changed-targets`, `open-backport-pr`, `backport-audit`,
 `pr-review-gate`, `pr-review-state`, `pr-review-record`, `pr-review-resolve`,
 `coderabbit-allowance`, `request-coderabbit`, `wait-for-review`, `wait-for-checks`,
-`journeys-summary`, `check-docs`, `brain-check`, `rebase-status`,
+`journeys-summary`, `check-docs`, `changelog`, `brain-check`, `rebase-status`,
 `upstream-drift`, `new-changelog-fragment`,
 `classify-changes`, `cleanup-merged-branches`, `ci-guards`, `fetch-base`, `coverage-patch`, `check-base-merge`, and `deadcode`) with go-git `gittest` fixtures and re-exec fakes; the exec-git fixtures (`rebase-status`, `cleanup-merged-branches`, `ci-guards`,
 `check-base-merge`, `fetch-base`, `coverage-patch`, `check-shell-portability`, and `with-run-lock`) drive real git through the shared
@@ -163,7 +163,8 @@ exec-git helper. The helpers are `GitIsolationEnvironment` in
 No bash test harness remains. `ci/event-base.sh` itself stays bash — only its harness moved — and the other
 standalone tools stay bash for the same reason they always did; the documentation link/style checker is now the Go
 package `internal/devtool/docscheck` behind `devtool check-docs` (with `devtool docs-linkcheck` composing it and
-`devtool docs-examples`), the change classifier is now
+`devtool docs-examples`), the changelog validator is `internal/devtool/changelog` behind `devtool check-changelog`,
+the change classifier is now
 the Go package `internal/devtool/classify` behind `devtool classify-changes`, merged-branch cleanup is
 `internal/devtool/cleanup` behind `devtool cleanup-merged-branches`, the CI guard checker is
 `internal/devtool/ciguards` behind `devtool ci-guards`, the hooks-disabled base-branch fetch helper is

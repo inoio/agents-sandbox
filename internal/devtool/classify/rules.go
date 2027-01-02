@@ -2,8 +2,8 @@
 package classify
 
 // The classification patterns are the single source of truth read by
-// devtool ci-guards; keep the canonical exempt set in sync with
-// mutation.yml, codeql.yml, and ci/check-changelog.sh.
+// devtool ci-guards and the changelog presence rule; keep the canonical
+// exempt set in sync with mutation.yml and codeql.yml.
 const (
 	// InertPattern matches paths that cannot affect product code.
 	InertPattern = `^(docs/|\.operator-shared/|Formula/|\.github/ISSUE_TEMPLATE/|\.agents-sandbox/|\.agents/|\.idea/)|\.md$|^\.gitignore$|^opencode\.jsonc$|^\.coderabbit\.yaml$`

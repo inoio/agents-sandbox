@@ -82,9 +82,9 @@ jobs:
             # it lives in a tested Go package (`internal/devtool/classify`)
             # because a producer piped into `grep -q` fails open once the list
             # outgrows the pipe buffer. The exempt set is the complement of
-            # mutation.yml/codeql.yml's paths-ignore and check-changelog.sh's
-            # presence rule; keep the four copies in sync
-            # (devtool ci-guards).
+            # mutation.yml/codeql.yml's paths-ignore; the changelog presence
+            # rule shares it through `classify.IsInert` and adds `_test.go`.
+            # Keep the three sites in sync (devtool ci-guards).
             output="$(./scripts/devtool.sh classify-changes /tmp/changed.txt)"
             code="$(sed -n 's/^code=//p' <<<"$output")"
             harness="$(sed -n 's/^harness=//p' <<<"$output")"
@@ -119,9 +119,13 @@ jobs:
         with:
           persist-credentials: false
           fetch-depth: 0
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7
+        with:
+          go-version-file: .go-version
+          cache: true
       - name: Check fragment shape
         if: github.event_name == 'merge_group'
-        run: ci/check-changelog.sh .
+        run: ./scripts/devtool.sh check-changelog .
       - name: Check fragments
         if: github.event_name == 'pull_request'
         env:
@@ -156,7 +160,7 @@ jobs:
           if [ -n "${PR_NUMBER:-}" ]; then
             args+=(--pr "$PR_NUMBER")
           fi
-          ci/check-changelog.sh . "${args[@]}"
+          ./scripts/devtool.sh check-changelog . "${args[@]}"
       - name: Test the fragment checker
         run: make changelog-checker-test
 
