@@ -469,6 +469,7 @@ func TestIsSecretHomeSourceMatchesSpellingAndIdentity(t *testing.T) {
 	source := filepath.Join(base, "source.sh")
 	require.NoError(t, os.WriteFile(source, []byte("echo hi\n"), 0o600))
 	require.False(t, isSecretHomeSource(source, filepath.Join(base, "missing.secret.yaml")))
+	require.False(t, isSecretHomeSource("", secret))
 }
 
 // TestComputeHomeSourceReadTwoWaysKeepsBothChecks pins that a project file read

@@ -109,7 +109,7 @@ type Projection struct {
 	// projected, guarded as exact files so unrelated files stay readable.
 	groupHomeSources []string
 	// groupWorkspaceSources are the group home sources that are guest-writable
-	// only through the current workspace root, not the group config dir; their
+	// only through the current workspace root, not the group root; their
 	// approval is keyed by both the group dir and the workspace root.
 	groupWorkspaceSources []string
 	// groupHomeLocations record each group home source's identity captured when
