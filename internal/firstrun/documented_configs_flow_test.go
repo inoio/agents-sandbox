@@ -252,18 +252,19 @@ var documentedConfigs = []documentedConfig{
 		refused: []string{
 			"allow_login_shell: unsupported-path",
 			"approvals_reviewer: unsupported-path",
+			"sandbox_mode: value-outside-domain",
 			"sandbox_workspace_write: unsupported-path",
 		},
 		asked: []string{
 			"decide allow_login_shell",
 			"decide approvals_reviewer",
+			"leave out sandbox_mode",
 			"decide sandbox_workspace_write",
 		},
 		takes: []string{
 			"allow_login_shell",
 			"approval_policy",
 			"approvals_reviewer",
-			"sandbox_mode",
 			"sandbox_workspace_write.exclude_slash_tmp",
 			"sandbox_workspace_write.exclude_tmpdir_env_var",
 			"sandbox_workspace_write.network_access",

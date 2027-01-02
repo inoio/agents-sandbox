@@ -282,3 +282,88 @@ func TestCodexSeedCopiesAnUnreviewedSettingWithoutTheStrictSwitch(t *testing.T) 
 	require.Equal(t, config, host.read(t, "config.toml"))
 	require.Empty(t, result.DroppedState)
 }
+
+// The seed leaves codex's workspace-write sandbox out and the import summary
+// names it with its reason: the VM is the boundary, so codex's own sandbox is
+// redundant there. The other settings import, and the managed config holds no
+// sandbox_mode, so codex runs as the launcher's system config sets.
+func TestCodexSeedLeavesWorkspaceWriteSandboxOutAndNamesIt(t *testing.T) {
+	host := newCodexHost(
+		t,
+		map[string]string{".codex/config.toml": "model = \"gpt-5\"\nsandbox_mode = \"workspace-write\"\n"},
+	)
+	var offers []SummaryOffer
+
+	result, err := host.seed(t, true, SeedOptions{ChooseSettings: leaveOutSettings(&offers)})
+
+	require.NoError(t, err)
+	require.Len(t, offers, 1)
+	sandbox := namedSummarySetting(t, offers[0], "sandbox_mode")
+	require.NotNil(t, sandbox.Refusal, "the summary offers the workspace-write sandbox")
+	require.Equal(t, "codex's own sandbox is redundant: the VM is the boundary", sandbox.Refusal.Explanation())
+	require.Equal(t, []string{"sandbox_mode"}, result.LeftOutSettings)
+	require.Equal(t, []NotImported{{
+		Item:   "sandbox_mode",
+		Reason: "codex's own sandbox is redundant: the VM is the boundary",
+		File:   host.managed("config.toml"),
+	}}, result.NotImported)
+	managed := host.read(t, "config.toml")
+	require.NotContains(t, managed, "workspace-write")
+	settings, err := configdecode.Decode(configdecode.FormatTOML, []byte(managed))
+	require.NoError(t, err)
+	require.Equal(t, map[string]any{"model": "gpt-5"}, settings)
+}
+
+// Without a terminal the seed decides the same: the workspace-write sandbox
+// stays on the host and is named in the not-imported list.
+func TestCodexSeedWithoutATerminalLeavesWorkspaceWriteSandboxOut(t *testing.T) {
+	host := newCodexHost(
+		t,
+		map[string]string{".codex/config.toml": "model = \"gpt-5\"\nsandbox_mode = \"workspace-write\"\n"},
+	)
+
+	result, err := host.seed(t, true, SeedOptions{})
+
+	require.NoError(t, err)
+	require.Equal(t, []string{"sandbox_mode"}, result.LeftOutSettings)
+	require.Equal(t, []NotImported{{
+		Item:   "sandbox_mode",
+		Reason: "codex's own sandbox is redundant: the VM is the boundary",
+		File:   host.managed("config.toml"),
+	}}, result.NotImported)
+	managed := host.read(t, "config.toml")
+	require.NotContains(t, managed, "workspace-write")
+	require.Contains(t, managed, "gpt-5")
+}
+
+// The hooks import of the same file is offered beside the refused sandbox
+// value, since leaving it out lets the file import.
+func TestCodexSeedOffersTheHooksOfAConfigHoldingWorkspaceWrite(t *testing.T) {
+	host := newCodexHost(t, map[string]string{
+		".codex/config.toml": "model = \"gpt-5\"\nsandbox_mode = \"workspace-write\"\n",
+		".codex/hooks.json":  codexStopHooks,
+	})
+
+	result, err := host.seed(t, true, SeedOptions{
+		SelectHooks:    importAllHooks,
+		ChooseSettings: takeEverySetting,
+	})
+
+	require.NoError(t, err)
+	require.Equal(t, []string{"sandbox_mode"}, result.LeftOutSettings)
+	require.Equal(t, HookImport{Imported: 1}, result.CodexHooks)
+	require.FileExists(t, host.managed("hooks.json"))
+	require.NotContains(t, host.read(t, "config.toml"), "workspace-write")
+}
+
+// namedSummarySetting is the review's setting named name.
+func namedSummarySetting(t *testing.T, offer SummaryOffer, name string) transfer.ImportSetting {
+	t.Helper()
+	for _, setting := range offer.Review(nil, nil).Settings {
+		if setting.Name == name {
+			return setting
+		}
+	}
+	require.Failf(t, "no such setting", "%s", name)
+	return transfer.ImportSetting{}
+}

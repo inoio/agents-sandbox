@@ -947,6 +947,7 @@ func TestCodexPolicyDecidesEachSettingByItsDomain(t *testing.T) {
 		`approval_policy.granular.rules = true`:                    outside,
 		`profile = 1`:                                              outside,
 		`sandbox_mode = "danger-full-access"`:                      "",
+		`sandbox_mode = "workspace-write"`:                         outside,
 		`sandbox_mode = "off"`:                                     unreviewed,
 		`openai_base_url = "https://x.example"`:                    outside,
 		`chatgpt_base_url = "https://x.example"`:                   outside,
@@ -993,6 +994,39 @@ func TestCodexPolicyDecidesEachSettingByItsDomain(t *testing.T) {
 			want = []TransferReason{reason}
 		}
 		require.Equal(t, want, reasons(codexSeed(t, document).Refusals), document)
+	}
+}
+
+// The host seed refuses codex's workspace-write sandbox: the VM already is the
+// boundary it would add a second sandbox for. The other modes import, and the
+// write-back still takes the value over when a session sets it.
+func TestCodexSeedRefusesTheWorkspaceWriteSandbox(t *testing.T) {
+	t.Parallel()
+	for name, test := range map[string]struct {
+		mode    string
+		refused bool
+	}{
+		"workspace-write":    {"workspace-write", true},
+		"read-only":          {codexReadOnly, false},
+		"danger-full-access": {codexFullAccess, false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			result := codexSeed(t, `sandbox_mode = "`+test.mode+`"`)
+			if !test.refused {
+				require.Empty(t, result.Refusals)
+				require.Contains(t, string(result.Content), test.mode)
+				return
+			}
+			require.Len(t, result.Refusals, 1)
+			if diff := cmp.Diff(ReasonValueOutsideDomain, result.Refusals[0].Reason); diff != "" {
+				t.Errorf("refusal reason (-want +got):\n%s", diff)
+			}
+			if diff := cmp.Diff(codexSandboxLeftOutMeaning, result.Refusals[0].Meaning); diff != "" {
+				t.Errorf("refusal meaning (-want +got):\n%s", diff)
+			}
+			require.Equal(t, []string{keyCodexSandboxMode}, result.Refusals[0].Location)
+		})
 	}
 }
 
