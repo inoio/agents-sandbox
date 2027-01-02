@@ -243,41 +243,34 @@ func addNamedTargets(path string, add func(...string)) bool {
 	case shellMatch("internal/devtool/braincheck/*", path),
 		path == "cmd/devtool/brain_check.go",
 		path == "cmd/devtool/brain_check_test.go":
-		add("brain-check", "brain-check-test")
-		return true
+		return addAndReport(add, "brain-check", "brain-check-test")
 	case shellMatch("internal/devtool/journeys/*", path),
 		path == "cmd/devtool/journeys_summary.go",
 		path == "cmd/devtool/journeys_summary_test.go":
-		add(journeysSummaryTest)
-		return true
+		return addAndReport(add, journeysSummaryTest)
 	case shellMatch("internal/devtool/rebase/*", path),
 		path == "cmd/devtool/rebase_status.go",
 		path == "cmd/devtool/rebase_status_test.go":
-		add(rebaseStatusTest)
-		return true
+		return addAndReport(add, rebaseStatusTest)
 	case shellMatch("internal/devtool/drift/*", path),
 		path == "cmd/devtool/upstream_drift.go",
 		path == "cmd/devtool/upstream_drift_test.go":
-		add(upstreamDriftTest)
-		return true
+		return addAndReport(add, upstreamDriftTest)
 	case shellMatch("internal/devtool/changelog/*", path),
 		path == "cmd/devtool/new_changelog_fragment.go",
 		path == "cmd/devtool/new_changelog_fragment_test.go":
-		add(newChangelogFragmentTest)
-		return true
+		return addAndReport(add, newChangelogFragmentTest)
 	case shellMatch("internal/devtool/ciguards/*", path),
 		path == "cmd/devtool/ci_guards.go",
 		path == "cmd/devtool/ci_guards_test.go":
-		add(ciGuardsCheck, "ci-guards-check-test")
-		return true
+		return addAndReport(add, ciGuardsCheck, "ci-guards-check-test")
 	case shellMatch("internal/devtool/docscheck/*", path):
 		return addAndReport(add, docsLinkcheck, docsLinkcheckTest)
 	case shellMatch("internal/devtool/classify/*", path):
 		return addAndReport(add, "classify-changes-test", ciGuardsCheck)
 	case path == "cmd/devtool/classify_changes.go",
 		path == "cmd/devtool/classify_changes_test.go":
-		add("classify-changes-test")
-		return true
+		return addAndReport(add, "classify-changes-test")
 	case shellMatch("internal/devtool/cleanup/*", path),
 		path == "cmd/devtool/cleanup_merged_branches.go",
 		path == "cmd/devtool/cleanup_merged_branches_test.go":
