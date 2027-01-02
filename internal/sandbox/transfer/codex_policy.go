@@ -39,6 +39,7 @@ const (
 	codexFullAccess        = "danger-full-access"
 	codexShellTool         = "shell_tool"
 	codexSearchOff         = "disabled"
+	codexApprovalNever     = "never"
 	// codexAuthHeader is the header codex sends a provider's key in.
 	codexAuthHeader = "authorization"
 )
@@ -168,10 +169,10 @@ func (codexPolicy) Decides(keyPath []string, node *configdecode.TransferValue, c
 }
 
 // unreviewedForSave marks a value the walk keeps for comparison but the save
-// leaves out: codex's unreviewed approval policy value.
+// leaves out: codex's unreviewed approval policy values other than never.
 func (codexPolicy) unreviewedForSave(keyPath []string, node *configdecode.TransferValue) bool {
 	return len(keyPath) == 1 && keyPath[0] == keyCodexApprovalPolicy &&
-		codexApprovalDecision(node).Disposition == Unreviewed
+		node.Scalar != codexApprovalNever && codexApprovalDecision(node).Disposition == Unreviewed
 }
 
 // DropState removes codex's own state and its hooks, which are imported on
@@ -209,20 +210,27 @@ func (codexPolicy) OmittableEntries(document *configdecode.TransferDocument) [][
 	return entries
 }
 
-// codexSecurityConsent is the consent a changed reviewed security setting needs.
-// An unreviewed value is never asked: it is left out instead.
+// codexSecurityConsent is the consent a changed reviewed security setting needs,
+// and one for approval_policy never, which runs commands without asking. An
+// unreviewed value other than never is not asked: it is left out instead.
 func codexSecurityConsent(
 	_ opencode2Policy, keyPath []string, node *configdecode.TransferValue, _ *PolicyContext,
 ) (Consent, bool) {
 	if len(keyPath) != 1 || node.Kind != configdecode.TransferString {
 		return Consent{}, false
 	}
-	if keyPath[0] == keyCodexApprovalPolicy && codexApprovalDecision(node).Disposition != Allow {
+	approvalNever := keyPath[0] == keyCodexApprovalPolicy && node.Scalar == codexApprovalNever
+	if keyPath[0] == keyCodexApprovalPolicy && !approvalNever &&
+		codexApprovalDecision(node).Disposition != Allow {
 		return Consent{}, false
 	}
-	return Consent{
-		Kind: ConsentSecurity, Provider: "", Host: "", EnvVar: "", Integration: keyPath[0],
-	}, true
+	consent := Consent{
+		Kind: ConsentSecurity, Provider: "", Host: "", EnvVar: "", Integration: keyPath[0], Effect: "",
+	}
+	if approvalNever {
+		consent.Effect = "codex then runs commands without asking"
+	}
+	return consent, true
 }
 
 func codexModelProviderConsent(
@@ -502,7 +510,7 @@ var codexApprovalEffect rowEffect = func(
 	switch node.Scalar {
 	case "on-request":
 		return harmless
-	case "never":
+	case codexApprovalNever:
 		if codexSandboxMode(document) == codexReadOnly {
 			return restricts("the agent cannot ask to leave its read-only sandbox").otherwise(codexApprovalDefault)
 		}

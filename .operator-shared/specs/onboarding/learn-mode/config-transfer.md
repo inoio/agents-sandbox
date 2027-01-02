@@ -192,7 +192,7 @@ structural and secrecy checks.
 - **Unreviewed settings.** A path no row reviews and no user pattern covers does not refuse the write-back unless a fixed
   endpoint comparison covers it. It is set
   aside at its topmost path without reading what is below it, so its content is never copied unless the user chooses its line; the managed file keeps
-  its own until then. A table that only held such settings goes with them. A changed or added unreviewed setting is offered as its own asked line in the save selection (above), selected whole when the user chooses it, off by default and never taken by `Save all`. Choosing its line never removes a table entry the current config holds: a change that saving would lose one, at any depth, is not offered, and a list is saved as one value, so a list the session shortened is saved shorter. A literal credential inside it, including under a nested credential-like key, cannot be chosen; a credential helper or a setting whose policy effect runs a program cannot be chosen either, and a helper under an unreviewed path is detected without being saved. An unreviewed line is offered only while the config still holds it as the baseline does and the patch would keep it: a setting changed since the baseline, an empty object over a saved non-empty one, and one the write would drop are reported and not offered. An unreviewed setting that is not offered, such as a policy-left-out row, a known program, a credential helper, codex's unreviewed `approval_policy`, or one whose name or complete redacted value cannot be shown safely, is named in a warning; a segment that is no plain name, reads as a secret, or holds a credential of the unit shows as `<key N>`. The rest of a compared group that holds one (`mcp`) stays fixed, and removing one there
+  its own until then. A table that only held such settings goes with them. A changed or added unreviewed setting is offered as its own asked line in the save selection (above), selected whole when the user chooses it, off by default and never taken by `Save all`. Choosing its line never removes a table entry the current config holds: a change that saving would lose one, at any depth, is not offered, and a list is saved as one value, so a list the session shortened is saved shorter. A literal credential inside it, including under a nested credential-like key, cannot be chosen; a credential helper or a setting whose policy effect runs a program cannot be chosen either, and a helper under an unreviewed path is detected without being saved. An unreviewed line is offered only while the config still holds it as the baseline does and the patch would keep it: a setting changed since the baseline, an empty object over a saved non-empty one, and one the write would drop are reported and not offered. An unreviewed setting that is not offered, such as a policy-left-out row, a known program, a credential helper, codex's unreviewed `approval_policy` values other than `never`, or one whose name or complete redacted value cannot be shown safely, is named in a warning; a segment that is no plain name, reads as a secret, or holds a credential of the unit shows as `<key N>`. The rest of a compared group that holds one (`mcp`) stays fixed, and removing one there
   still refuses, since the digest baseline cannot tell it from a reviewed one. A path the policy refuses still refuses
   the unit, and so does a changed path a user pattern covers. A credential helper is never saved: the write-back leaves
   it out like an unreviewed setting, and a list holding one whole, so an unchanged one blocks no save. Under a user
@@ -1068,10 +1068,9 @@ rust-v0.180.0. Profile files (`<name>.config.toml`) are not copied.
 - **Write-back.** The strict policy saves changed `model`, `review_model`, reasoning settings, `model_verbosity`,
   `hide_agent_reasoning`, `show_raw_agent_reasoning`, `file_opener`, the reviewed `tui.*` settings,
   `features.shell_tool`, and the reviewed security values: `sandbox_mode` with its three values,
-  `approval_policy = "on-request"`, and `web_search` with its reviewed values. Those three settings are one save part
-  and every changed value is an asked line, off by default, since they change each other's meaning.
-  `approval_policy = "never"` stays unreviewed: an added value is named and left out, with it the other changes of
-  that part, and replacing a reviewed value with it refuses the whole save. `approval_policy = "untrusted"` and non-string `approval_policy` values, including a
+  `approval_policy = "on-request"` or `"never"`, and `web_search` with its reviewed values. Those three settings are one save part
+  and every changed value is an asked line, off by default, since they change each other's meaning; the line for
+  `approval_policy = "never"` says that codex then runs commands without asking. `approval_policy = "untrusted"` and non-string `approval_policy` values, including a
   `granular` table, refuse. Removing `sandbox_mode`, `approval_policy` or `web_search` refuses the whole save. Size
   limits and other reviewed `features` are named and left out. A setting's removal is not written. Every other
   reviewed setting is fixed: changing or removing `model_provider`, a `model_providers` entry, or another fixed row
@@ -1082,8 +1081,8 @@ rust-v0.180.0. Profile files (`<name>.config.toml`) are not copied.
   id absent from the baseline and the current launch config — is asked
   as one part holding its `model_providers.<id>` entry, `model_provider` and model; a literal token becomes the
   secret its `env_key` names, and the write-back carries the token's path and the renamed `env_key` path through
-  patch and checks. Unreviewed settings are offered as asked lines like other harnesses; `approval_policy = "never"`
-  stays unreviewed and is named and left out; Codex-owned `[projects]`, `[notice]`,
+  patch and checks. Unreviewed settings are offered as asked lines like other harnesses; other unreviewed
+  `approval_policy` values are named and left out; Codex-owned `[projects]`, `[notice]`,
   `tui.model_availability_nux`, `tui.screen_reader_detection_done`, and the whole `[hooks]` table are removed from both baseline and candidate, while the
   managed file keeps its own state. A saved model or review
   model also requires its launch-time `model_provider` and configured provider entry, if any, to remain as the baseline

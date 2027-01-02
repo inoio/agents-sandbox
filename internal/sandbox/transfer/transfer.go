@@ -229,6 +229,10 @@ type Consent struct {
 	// EnvVar is the env-var name a ConsentAPIKey grants, so the apply step can
 	// write that secret declaration. A ConsentProvider leaves it empty.
 	EnvVar string
+	// Effect says what a ConsentSecurity change lets the agent do, empty when
+	// the setting name suffices.
+	//exhaustruct:optional
+	Effect string
 }
 
 // TransferPolicy is a harness's reviewed transfer policy: which files it

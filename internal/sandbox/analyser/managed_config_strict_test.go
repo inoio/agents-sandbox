@@ -220,6 +220,41 @@ web_search = "live"
 	require.Empty(t, ui.WarnCalls)
 }
 
+func TestStrictCodexWriteBackAsksBeforeApprovalPolicyNever(t *testing.T) {
+	for name, baseline := range map[string]string{
+		"added":   `model = "gpt-5"`,
+		"changed": "model = \"gpt-5\"\napproval_policy = \"on-request\"",
+	} {
+		t.Run(name, func(t *testing.T) {
+			const candidate = "model = \"gpt-5\"\napproval_policy = \"never\"\n"
+			facts, ui := codexStrictFacts(t, baseline, candidate)
+			writeCodexManagedSnippet(t, facts.Paths, baseline)
+
+			findings := managedConfigFindings(t, facts)
+
+			require.Len(t, findings, 1)
+			require.True(t, findings[0].AlwaysAsk)
+			settings := findings[0].Writes[len(findings[0].Writes)-1].ManagedConfig().SelectionSettings
+			require.Len(t, settings, 1)
+			if diff := cmp.Diff("approval_policy", settings[0].Name); diff != "" {
+				t.Fatalf("selection line name (-want +got):\n%s", diff)
+			}
+			require.True(t, settings[0].Asked)
+			if diff := cmp.Diff(
+				"the security setting approval_policy (codex then runs commands without asking)",
+				settings[0].ConsentDescription,
+			); diff != "" {
+				t.Fatalf("consent description (-want +got):\n%s", diff)
+			}
+			require.Contains(t, findings[0].Evidence.Summary, settings[0].ConsentDescription)
+			saved, err := configdecode.Decode(configdecode.FormatTOML, []byte(codexManagedContent(t, findings)))
+			require.NoError(t, err)
+			require.Equal(t, "never", saved["approval_policy"])
+			require.Empty(t, ui.WarnCalls)
+		})
+	}
+}
+
 func TestStrictCodexWriteBackKeepsTheSecurityPartWhole(t *testing.T) {
 	const baseline = `model = "gpt-5"
 sandbox_mode = "danger-full-access"
@@ -251,9 +286,9 @@ web_search = "cached"
 			},
 			cause: "project's agent config",
 		},
-		"unreviewed approval policy": {
+		"unreviewed approval policy value": {
 			candidate: "model = \"gpt-5.6\"\nsandbox_mode = \"read-only\"\nweb_search = \"live\"\n" +
-				"approval_policy = \"never\"\n",
+				"approval_policy = \"sometimes\"\n",
 			filter: func(t *testing.T, facts ManagedConfigFacts) {
 				writeCodexManagedSnippet(t, facts.Paths, baseline)
 			},
