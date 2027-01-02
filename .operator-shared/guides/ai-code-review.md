@@ -109,7 +109,8 @@ outside fences and active skip or rate-limit notices excluded). It mirrors
 `.coderabbit.yaml`'s author rules and adds its own base eligibility: it skips PRs not authored by the
 gh account, bot authors, bases outside `main`/`release/*` unless the base is another open PR's head
 branch (a stack member, manual or native),
-PRs in the merge queue or with auto-merge set, `review-churn` PRs,
+PRs in the merge queue or with auto-merge set (including a stack member queued at or above the
+PR or a stack auto-merge covering the PR), `review-churn` PRs,
 PRs over 100 changed files, trivial changes, heads newer than the settle window (default 900s), pending
 CodeRabbit checks, and triggers from any account newer than max(head, now-3600s), ignoring code blocks and
 CodeRabbit's own comments; an older trigger stays retryable. Preference is labelled PRs, then the
