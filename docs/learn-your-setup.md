@@ -79,7 +79,8 @@ value. Fix what it names and run `agents-sandbox run --setup` again;
 The import and everything a learning session saves go to your per-slug user config
 (`~/.config/agents-sandbox/<repo-slug>/`), shared by every clone of the repository. The import stores a credential it
 recognises as a secret in the per-slug `env.secret.yaml`, and the config holds a reference to it rather than the
-value. Logins are not imported — sign in inside the sandbox.
+value. Logins are not imported — sign in inside the sandbox. When a host import succeeds without a key, the setup
+output says before the session starts that no key was imported and codex may ask for a sign-in.
 
 | Agent | The import copies | A learning session saves |
 | --- | --- | --- |
@@ -900,14 +901,16 @@ so every clone of it shares the same settings. It proposes:
   repository's other agents keep their policy and are not locked to hosts only this agent needs. A
   tunnel whose every TLS handshake failed stays in the set as a conservative fallback, but does not count as verified
   service use. A tunnel still known only by IP is not added. The review lists every destination, and the entries you
-  already allow, before you apply it. Under the strict-hostname mode a hostname rule admits only an intercepted
-  connection, so the lock also sets the agent's `intercept-tls: on` unless interception is already on or `disable-strict`
-  is set. When the agent is signed in (claude-code, codex, opencode2, pi, kimi-code, qwen-code, or grok-build), the
+  already allow, before you apply it. A hostname entry works on plain HTTP, and on HTTPS connections the sandbox
+  decrypts and re-encrypts to verify the host name, so the lock also sets the agent's `intercept-tls: on` unless it
+  is already on or `disable-strict` is set. When the agent is signed in (claude-code, codex, opencode2, pi, kimi-code,
+  qwen-code, or grok-build), the
   lock also keeps the host its sign-in renews its token at, even if this session did not renew it, so the agent does
   not lose access once its token expires. The review marks these as kept for the agent's login. A host your current
   policy does not let through is not added: a warning after the review names it, so you can allow it yourself or sign
   in again later; for a host your `network.egress-deny` blocks, it tells you to narrow that entry, and it names a
-  host your `network.tls-bypass` keeps denied while interception is on. Beside a proposed
+  host your `network.tls-bypass` keeps blocked while the sandbox decrypts and re-encrypts connections. Beside a
+  proposed
   lock, the same warning names a sign-in whose renewal host learn mode does not know, which your policy then lets
   through only if it lists the host;
 - a static secret for each credential it can attribute to a destination. In pi's `models.json` and `mcp.json` and in
