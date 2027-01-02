@@ -46,7 +46,7 @@ func (c *checker) checkExemptSites() {
 		sortedUnique(c.globsFromChangesRegex(classifyRules)),
 	)
 	c.assertPathsIgnoreBlocks("mutation.yml", mutationYML, 1)
-	c.assertPathsIgnoreBlocks("codeql.yml", codeqlYML, 2)
+	c.assertPathsIgnoreBlocks("codeql.yml", codeqlYML, 1)
 	c.assertCanonical("check-changelog.sh", sortedUnique(c.globsFromChangelogCheck(changelogCheck)))
 
 	docsPattern, _ := rawConstant(classifyRules, "DocsPattern")
@@ -277,6 +277,8 @@ func changelogConditionLines(content string) []string {
 
 func normalizeChangelogExpression(raw string) string {
 	line := strings.TrimLeftFunc(raw, unicode.IsSpace)
+	line = strings.TrimPrefix(line, "&&")
+	line = strings.TrimLeftFunc(line, unicode.IsSpace)
 	line = strings.TrimSuffix(line, "; then")
 	line = strings.TrimSuffix(line, `\`)
 	line = strings.TrimRightFunc(line, unicode.IsSpace)

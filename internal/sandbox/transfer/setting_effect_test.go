@@ -28,6 +28,7 @@ var refusingRows = map[string][]string{
 		"env.ANTHROPIC_CUSTOM_HEADERS",
 		"apiKeyHelper|awsAuthRefresh|awsCredentialExport|gcpAuthRefresh|otelHeadersHelper|" +
 			"customHeadersHelper|proxyAuthHelper",
+		"mcpServers",
 		"mcpServers.*.headersHelper",
 		"extraKnownMarketplaces|additionalMarketplaces.*.source.headersHelper",
 		"extraKnownMarketplaces|additionalMarketplaces.*.source.plugins.headersHelper",
@@ -38,6 +39,7 @@ var refusingRows = map[string][]string{
 		"openai_base_url|chatgpt_base_url",
 		"profiles.*.openai_base_url|chatgpt_base_url",
 		"mcp_servers.*.headers_helper|http_headers_helper",
+		"mcp_servers.*.http_headers|env_http_headers|env",
 		"otel.headers_helper|http_headers_helper",
 		"profiles.*.mcp_servers.*.headers_helper|http_headers_helper",
 		"profiles.*.otel.headers_helper|http_headers_helper",
@@ -46,6 +48,7 @@ var refusingRows = map[string][]string{
 	opencode2PolicyName: {
 		"provider.*.options.headers",
 		"provider.*.options.*",
+		"provider.*.identity",
 		"provider.*.models.*.headers",
 		"provider.*.models.*.options.*",
 		"permissions",
@@ -67,15 +70,24 @@ var refusingRows = map[string][]string{
 		"npmCommand|selfUpdateCommand",
 		"prompts",
 		"themes",
-		"providers.*.headers",
 		"providers.*.compat",
 		"providers.*.oauth",
-		"providers.*.modelOverrides|imageModelOverrides|classifierModelOverrides",
+		"providers.*.imageModelOverrides|classifierModelOverrides",
 		"providers.*.models.baseUrl",
-		"providers.*.models.headers",
 		"providers.*.models.compat",
 		"providers.*.models.samplingParams|samplingParamsByThinkingLevel",
 		"providers.*.models.cost.tiers",
+		"providers.*.modelOverrides.*.compat",
+		"providers.*.modelOverrides.*.samplingParams|samplingParamsByThinkingLevel",
+		"providers.*.modelOverrides.*.baseUrl",
+		"providers.*.modelOverrides.*.cost.tiers",
+		"mcpServers.*.oauth.clientSecret",
+		"mcpServers.*.oauth.authServerMetadataUrl",
+		"mcpServers.*.auth.provider",
+		"mcpServers.*.command",
+		"mcpServers.*.args",
+		"mcpServers.*.cwd",
+		"mcpServers.*.env",
 	},
 }
 
@@ -222,6 +234,17 @@ func TestSettingsStateTheirEffectAndRecommendation(t *testing.T) {
 		"codex telemetry": {
 			codexPolicyName, `{"otel":{}}`, []string{"otel"}, EffectUndecided, AdviseNothing,
 		},
+		"codex reviewed MCP server": {
+			codexPolicyName,
+			`{"mcp_servers":{"remote":{"url":"https://mcp.example.com/mcp","bearer_token_env_var":"MCP_TOKEN"}}}`,
+			[]string{"mcp_servers", "remote"},
+			EffectLoosens, AdviseTakeOver,
+		},
+		"codex command MCP server": {
+			codexPolicyName, `{"mcp_servers":{"docs":{"command":"docs"}}}`,
+			[]string{"mcp_servers", "docs"},
+			EffectRunsProgram, AdviseLeaveOut,
+		},
 		"codex granular approvals": {
 			codexPolicyName, `{"approval_policy":{"granular":{}}}`,
 			[]string{"approval_policy"},
@@ -271,6 +294,12 @@ func TestSettingsStateTheirEffectAndRecommendation(t *testing.T) {
 		},
 		"opencode2 formatter table": {
 			opencode2PolicyName, `{"formatter":{"x":{}}}`, []string{"formatter"}, EffectUndecided, AdviseNothing,
+		},
+		"opencode2 automations on": {
+			opencode2PolicyName, `{"automations":true}`, []string{"automations"}, EffectRunsProgram, AdviseLeaveOut,
+		},
+		"opencode2 automations off": {
+			opencode2PolicyName, `{"automations":false}`, []string{"automations"}, EffectRestricts, AdviseTakeOver,
 		},
 		"opencode2 language servers": {
 			opencode2PolicyName, `{"lsp":true}`, []string{"lsp"}, EffectHarmless, AdviseTakeOver,

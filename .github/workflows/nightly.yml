@@ -1,0 +1,184 @@
+name: nightly
+
+# The validations that need a cadence rather than a per-merge verdict: a cold
+# uncached image build, the podman engine check, the reviewed-releases report,
+# and vulncheck. Runs from the default branch only, off the merge path.
+on:
+  schedule:
+    - cron: "43 2 * * *"
+
+permissions:
+  contents: read
+
+jobs:
+  integration-fresh:
+    name: integration (docker build, fresh)
+    # A scheduled cold build: no cache, so it proves the runner image builds from
+    # scratch against today's upstream agent releases. It exports nothing, so it
+    # cannot race the writer's cache tag.
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    env:
+      GH_TOKEN: ${{ github.token }}
+      # Below the job's 40 minute limit, so a hung test panics with a goroutine
+      # dump that names it instead of being killed without output.
+      INTEGRATION_TIMEOUT: 30m
+      AGENTS_SANDBOX_IMAGE_CACHE_FROM: ''
+      AGENTS_SANDBOX_IMAGE_CACHE_TO: ''
+      AGENTS_SANDBOX_CACHE_REPORT: ${{ github.workspace }}/runner-image-cache-report.txt
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7
+        with:
+          go-version-file: .go-version
+          cache: true
+      - run: make test-integration
+      - name: Runner-image build cache report
+        if: always()
+        run: cat "$AGENTS_SANDBOX_CACHE_REPORT" 2>/dev/null || echo "no cache report"
+
+  integration-podman:
+    name: integration (podman build)
+    # The same full-image build as `integration`, against a rootless podman
+    # endpoint instead of Docker Engine: podman serves the Docker API, so it is
+    # expected to work, and this job is what makes it a tested engine. The
+    # nightly copy covers the engine validation off the merge path; ci.yml keeps
+    # the tag, dispatch, and `run-integration-podman`-labeled PR arms.
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    env:
+      GH_TOKEN: ${{ github.token }}
+      # Run the suite serially on podman. Buildah has a race between concurrent
+      # --layers builds and rmi that corrupts the layer store ("checking if
+      # cached image exists from a previous build: getting top layer info: layer
+      # not known", buildah#5674), which the image integration tests trigger with
+      # their parallel builds plus per-subtest rmi. No apt-provided podman on the
+      # runner avoids it, so serialize. The 45m test-level timeout is >3x the
+      # observed 14m serialized run and less than the job's 60m timeout, so a
+      # hung run is bounded by the job rather than the suite.
+      INTEGRATION_PARALLEL: "1"
+      INTEGRATION_TIMEOUT: 45m
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7
+        with:
+          go-version-file: .go-version
+          cache: true
+      - name: Serve the podman Docker API and point DOCKER_HOST at it
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y podman uidmap fuse-overlayfs slirp4netns
+          sudo usermod --add-subuids 100000-165535 --add-subgids 100000-165535 "$(id -un)"
+          runtime_dir="${XDG_RUNTIME_DIR:-/run/user/$(id -u)}"
+          mkdir -p "$runtime_dir/podman"
+          export DOCKER_HOST="unix://$runtime_dir/podman/podman.sock"
+          podman system service --time=0 "$DOCKER_HOST" &
+          for _ in $(seq 1 60); do
+            if docker info >/dev/null 2>&1; then break; fi
+            sleep 1
+          done
+          docker info
+          echo "DOCKER_HOST=$DOCKER_HOST" >> "$GITHUB_ENV"
+      - run: make test-integration
+
+  reviewed-releases:
+    name: reviewed releases
+    # A nightly report, off the merge path: for every agent whose strict
+    # transfer policy carries a reviewed version, it reports whether the
+    # agent's latest release is ahead of it and keeps one tracking issue
+    # current. Not a gate, and an agent ahead only warns — the job fails only
+    # when an agent's latest release or its comparison cannot be resolved
+    # (exit 1; exit 2 is a usage error).
+    runs-on: ubuntu-latest
+    # A job-level permissions block replaces the top-level one, so repeat
+    # contents: read; issues: write maintains the tracker issue.
+    permissions:
+      contents: read
+      issues: write
+    timeout-minutes: 10
+    env:
+      # The codex resolver reads api.github.com; the default token lifts the
+      # anonymous rate limit. internal/agent scopes the token to the GitHub
+      # API host, so the other release endpoints never see it.
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7
+        with:
+          go-version-file: .go-version
+          cache: true
+      - name: Build devtool
+        run: go build -trimpath -o "${{ runner.temp }}/devtool" ./cmd/devtool
+      - name: Report the reviewed releases
+        run: |
+          "${{ runner.temp }}/devtool" reviewed-releases --tracker-body tracker-body.md
+      - name: Update the strict transfer tracker
+        # Runs only when the report step succeeded: an unresolved release fails
+        # that step and skips this one, so it never closes the tracker. The
+        # issue is found by exact title (GitHub tokenizes "[Tracker]" away), its
+        # body is rewritten while an agent is ahead, and it is closed when none
+        # is; a later run with an agent ahead recreates it.
+        run: |
+          tracker="$(gh issue list --state open --json number,title --limit 5000 \
+            --jq '[.[] | select(.title == "[Tracker] Strict transfer re-review")][0].number // empty')"
+          if [ ! -s tracker-body.md ]; then
+            if [ -n "$tracker" ]; then
+              gh issue close "$tracker"
+              echo "Closed the tracker (#${tracker})."
+            else
+              echo "No agent ahead and no open tracker."
+            fi
+            exit 0
+          fi
+          if [ -n "$tracker" ]; then
+            gh issue edit "$tracker" --body-file tracker-body.md
+            echo "Updated the tracker (#${tracker})."
+          else
+            gh issue create --title "[Tracker] Strict transfer re-review" --body-file tracker-body.md
+          fi
+
+  coverage:
+    name: coverage
+    # Codecov attributes an upload to the ref the workflow runs on. The `test`
+    # job's uploads in ci.yml run on pull request heads and the temporary
+    # gh-readonly-queue/... merge ref, so they cannot keep the main branch
+    # report current; the nightly schedule runs from the default branch and
+    # feeds it.
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7
+        with:
+          go-version-file: .go-version
+          cache: true
+      - run: make coverage-junit
+      - uses: codecov/codecov-action@84b928902c8a96b3233d9019a0c1384c2a593d32 # v7
+        with:
+          token: ${{ secrets.CODECOV_TOKEN }}
+          files: coverage.out
+          fail_ci_if_error: false
+
+  vulncheck:
+    name: vulncheck
+    # Not a required check; runs nightly off the merge path, and stays on PRs,
+    # tags, and dispatch in ci.yml.
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7
+        with:
+          go-version-file: .go-version
+          cache: true
+      - run: make vulncheck

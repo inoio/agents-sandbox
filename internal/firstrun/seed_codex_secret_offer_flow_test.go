@@ -1,10 +1,12 @@
 package firstrun
 
 import (
+	"fmt"
 	"path/filepath"
 	"strings"
 	"testing"
 
+	"github.com/google/go-cmp/cmp"
 	"github.com/stretchr/testify/require"
 
 	"github.com/inoio/agents-sandbox/internal/sandbox/transfer"
@@ -89,6 +91,107 @@ func TestCodexSeedStoresNoSecretItMayNotCreate(t *testing.T) {
 			require.NoFileExists(t, host.managed("config.toml"))
 		})
 	}
+}
+
+const codexMCPKeyedConfig = "[mcp_servers.remote]\nurl = \"https://mcp.example.com/mcp\"\n" +
+	"bearer_token_env_var = \"MCP_TOKEN\"\n"
+
+func TestCodexSeedCreatesTheSecretItsMCPBearerTokenLacks(t *testing.T) {
+	host := newCodexHost(t, map[string]string{".codex/config.toml": codexMCPKeyedConfig})
+	var offers []SecretOffer
+
+	result, err := host.seed(t, true, SeedOptions{
+		CreateSecrets: acceptSecretOffers(&offers),
+		LookupEnv:     hostEnvironment(map[string]string{"MCP_TOKEN": codexHostKey}),
+	})
+
+	require.NoError(t, err)
+	require.Empty(t, cmp.Diff([]SecretOffer{{Agent: "codex", Secrets: []transfer.MissingSecret{{
+		EnvVar: "MCP_TOKEN", Host: "mcp.example.com", HeaderFields: []string{"authorization"},
+		Path: []string{"mcp_servers", "remote", "bearer_token_env_var"},
+	}}}}, offers))
+	require.Equal(t, []string{"MCP_TOKEN"}, result.CreatedSecrets)
+	secret := readSeedSecrets(t, host.slugDir)["MCP_TOKEN"]
+	require.Equal(t, codexHostKey, secret.Value)
+	require.Equal(t, []string{"mcp.example.com"}, secret.Hosts)
+	require.Equal(t, []string{"authorization"}, secret.HeaderFields)
+	managed := host.read(t, "config.toml")
+	require.Contains(t, managed, "MCP_TOKEN")
+	require.Contains(t, managed, "https://mcp.example.com/mcp")
+	require.NotContains(t, managed, codexHostKey)
+}
+
+func TestCodexSeedShowsTheReviewedMCPServerURLInTheSummaryAndStillOffersItsSecret(t *testing.T) {
+	const address = "https://mcp.example.com/gw/0123456789abcdef0123456789abcdef/mcp"
+	host := newCodexHost(t, map[string]string{
+		".codex/config.toml": fmt.Sprintf(
+			"[mcp_servers.remote]\nurl = %q\nbearer_token_env_var = \"MCP_TOKEN\"\n", address),
+	})
+	var offers []SecretOffer
+	var summaries []SummaryOffer
+
+	result, err := host.seed(t, true, SeedOptions{
+		CreateSecrets: acceptSecretOffers(&offers),
+		LookupEnv:     hostEnvironment(map[string]string{"MCP_TOKEN": codexHostKey}),
+		ChooseSettings: func(offer SummaryOffer) SummaryAnswer {
+			summaries = append(summaries, offer)
+			return takeEverySetting(offer)
+		},
+	})
+
+	require.NoError(t, err)
+	require.Len(t, offers, 1)
+	require.Equal(t, []string{"MCP_TOKEN"}, result.CreatedSecrets)
+	require.Len(t, summaries, 1)
+	review := summaries[0].Review(nil, nil)
+	var setting transfer.ImportSetting
+	for _, candidate := range review.Settings {
+		if candidate.Name == "mcp_servers.remote" {
+			setting = candidate
+		}
+	}
+	require.Equal(t, "mcp_servers.remote", setting.Name)
+	require.Equal(t, transfer.AdviseTakeOver, setting.Advice)
+	require.Contains(t, setting.Reason, address)
+	require.NotEqual(t, transfer.EffectHarmless, setting.Effect)
+	managed := host.read(t, "config.toml")
+	require.Contains(t, managed, address)
+	require.Contains(t, managed, "MCP_TOKEN")
+	require.NotContains(t, managed, codexHostKey)
+}
+
+func TestCodexSeedImportsReviewedMCPServerWithDeclaredSecret(t *testing.T) {
+	host := newCodexHost(t, map[string]string{".codex/config.toml": codexMCPKeyedConfig})
+	writeHostFile(t, host.slugDir, "env.secret.yaml",
+		"MCP_TOKEN:\n  value: opaque-mcp-value\n  host: mcp.example.com\n  header_fields: [authorization]\n")
+
+	offered := false
+	result, err := host.seed(t, true, SeedOptions{CreateSecrets: func(SecretOffer) bool {
+		offered = true
+		return false
+	}})
+
+	require.NoError(t, err)
+	require.False(t, offered)
+	require.Empty(t, result.CreatedSecrets)
+	managed := host.read(t, "config.toml")
+	require.Contains(t, managed, "MCP_TOKEN")
+	require.Contains(t, managed, "https://mcp.example.com/mcp")
+}
+
+func TestCodexSeedRefusesAnMCPBearerTokenWithACredentialField(t *testing.T) {
+	const config = codexMCPKeyedConfig +
+		"http_headers = { Authorization = \"Bearer opaque-token-value\" }\n"
+	host := newCodexHost(t, map[string]string{".codex/config.toml": config})
+	writeHostFile(t, host.slugDir, "env.secret.yaml",
+		"MCP_TOKEN:\n  value: opaque-mcp-value\n  host: mcp.example.com\n  header_fields: [authorization]\n")
+
+	_, err := host.seed(t, true, SeedOptions{
+		CreateSecrets: func(SecretOffer) bool { t.Error("offered"); return true },
+	})
+
+	require.ErrorContains(t, err, "http_headers")
+	require.NoFileExists(t, host.managed("config.toml"))
 }
 
 // One variable named for two hosts is no single secret, so neither host gets it.

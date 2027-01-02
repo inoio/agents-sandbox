@@ -20,6 +20,12 @@ const codexModelVerbositySetting = "model_verbosity"
 // codex's config.toml; the launcher merges only snippets named config*.toml.
 const codexStubSnippet = "config-journeys-stub.toml"
 
+// codexStatusLineMarker is codex's live status line, the model item followed by
+// the working directory. Codex shows a provisional startup composer before that
+// line appears; an Enter typed there only records a submission intent instead of
+// sending the prompt, and Ctrl-D is ignored while the draft has text.
+const codexStatusLineMarker = "· " + guestWorkspace
+
 // codexHarness points codex at the stub through a config.toml snippet the
 // launcher merges in: a Responses-API provider at the stub, selected with the
 // stub model. Its config.toml is a reserved home target and -c overrides switch
@@ -50,6 +56,7 @@ var codexHarness = Harness{
 		ManagedConfigHoldsCredential: true,
 	},
 	Drive: Driving{
+		ReadyMarker: codexStatusLineMarker,
 		// codex writes through its exec_command tool, a shell command line.
 		WriteFileCall: func(guestPath, content string) ToolCall {
 			return codexShellCall("printf %s " + shellQuote(content) + " > " + shellQuote(guestPath))

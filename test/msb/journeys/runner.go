@@ -247,6 +247,8 @@ func journeySpec(spec driver.Spec, journey Journey, adapter Harness) driver.Spec
 	}
 	if adapter.Drive.ReadyMarker != "" {
 		spec.ReadyMarker = adapter.Drive.ReadyMarker
+		// A harness that had the full TUI wait keeps it while it waits for a marker.
+		spec.ReadyTimeoutOverride = max(spec.ReadyTimeout(), driver.TuiReadyTimeout)
 	}
 	return spec
 }

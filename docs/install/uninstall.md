@@ -19,6 +19,7 @@ binary goes last, because the earlier steps use it.
 | What                                   | Where (default)                                  | Remove with                                                     |
 |----------------------------------------|--------------------------------------------------|-----------------------------------------------------------------|
 | Sandboxes, home volumes, msb images    | `~/.local/share/agents-sandbox`                  | `rm -rf ~/.local/share/agents-sandbox`                          |
+| Shortened runtime home (long home path) | `~/.asb/msb`                                     | `rm -rf ~/.asb/msb`                                             |
 | Host state (projects, locks, upgrades) | `~/.local/state/agents-sandbox`                  | `rm -rf ~/.local/state/agents-sandbox`                          |
 | Cache                                  | `~/.cache/agents-sandbox`                        | `rm -rf ~/.cache/agents-sandbox`                                |
 | Your configuration and secrets         | `~/.config/agents-sandbox`                       | `rm -rf ~/.config/agents-sandbox`                               |
@@ -26,7 +27,9 @@ binary goes last, because the earlier steps use it.
 | The binary                             | where you installed it, or Homebrew              | see [Remove the binary](#remove-the-binary)                    |
 
 When `XDG_DATA_HOME`, `XDG_STATE_HOME`, `XDG_CACHE_HOME`, or `XDG_CONFIG_HOME` is set to an absolute path, the matching
-directory is `agents-sandbox` under that path instead. This applies on macOS too.
+directory is `agents-sandbox` under that path instead. This applies on macOS too. When your home directory path is long
+enough that the default runtime home is too long for sandbox sockets and `XDG_DATA_HOME` is unset, the runtime home is
+the shortened `~/.asb/msb`; `agents-sandbox doctor` names the home in use.
 
 ## Stop every sandbox
 
@@ -65,6 +68,7 @@ image. The state directory records which sandbox and volume belong to which proj
 
 ```console
 rm -rf ~/.local/share/agents-sandbox
+rm -rf ~/.asb/msb
 rm -rf ~/.local/state/agents-sandbox
 rm -rf ~/.cache/agents-sandbox
 ```
