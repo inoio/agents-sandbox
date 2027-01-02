@@ -958,7 +958,7 @@ func TestWriteBackSettingMarksAnUnreviewedLineAskedWithItsReason(t *testing.T) {
 
 	require.True(t, setting.Unreviewed)
 	require.True(t, setting.Asked)
-	require.Equal(t, "the agent wrote it; agents-sandbox has not reviewed it", setting.ConsentDescription)
+	require.Equal(t, "the agent wrote it", setting.ConsentDescription)
 	require.Equal(t, "a table with 1 entry", setting.Shown)
 }
 

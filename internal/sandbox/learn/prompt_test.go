@@ -561,25 +561,28 @@ func TestExitPromptInteractiveLaterSummarizesObservation(t *testing.T) {
 	}
 }
 
-// TestPrintSummaryReportsDeniedDestinations pins the summary line and the
-// separate denied note.
+// TestPrintSummaryReportsDeniedDestinations pins the summary line, the line
+// naming where the settings live, and the separate denied note.
 func TestPrintSummaryReportsDeniedDestinations(t *testing.T) {
 	ui := &termiotest.Mock{}
 	printSummary(ui, Summary{
 		ServicesReached: 2,
 		KeysUsed:        1,
 		Denied:          []string{"blocked.example", "denied.example"},
-	})
+	}, "/home/u/.config/agents-sandbox/repo")
 
-	if len(ui.InfoCalls) != 2 {
-		t.Fatalf("InfoCalls = %v, want the summary and the denied note", ui.InfoCalls)
+	if len(ui.InfoCalls) != 3 {
+		t.Fatalf("InfoCalls = %v, want the summary, the settings line, and the denied note", ui.InfoCalls)
 	}
 	if !strings.Contains(ui.InfoCalls[0], "2 services reached, 1 keys used") {
 		t.Errorf("summary line = %q, want the counts", ui.InfoCalls[0])
 	}
-	if !strings.Contains(ui.InfoCalls[1], "Denied destinations") ||
-		!strings.Contains(ui.InfoCalls[1], "blocked.example, denied.example") {
-		t.Errorf("denied note = %q, want the comma-joined denied hosts", ui.InfoCalls[1])
+	if ui.InfoCalls[1] != "Settings are stored in /home/u/.config/agents-sandbox/repo" {
+		t.Errorf("settings line = %q, want the per-slug config dir", ui.InfoCalls[1])
+	}
+	if !strings.Contains(ui.InfoCalls[2], "Denied destinations") ||
+		!strings.Contains(ui.InfoCalls[2], "blocked.example, denied.example") {
+		t.Errorf("denied note = %q, want the comma-joined denied hosts", ui.InfoCalls[2])
 	}
 }
 
@@ -1218,10 +1221,10 @@ func TestPrintSummaryWarnsWithAReportedFinding(t *testing.T) {
 		Finding: analyser.Finding{Evidence: analyser.Evidence{Summary: "applied"}},
 	}
 
-	printSummary(ui, Summary{Results: []learnapply.ApplyResult{applied, reported}})
+	printSummary(ui, Summary{Results: []learnapply.ApplyResult{applied, reported}}, "/settings/dir")
 
-	if len(ui.InfoCalls) != 1 {
-		t.Fatalf("InfoCalls = %v, want the summary line only", ui.InfoCalls)
+	if len(ui.InfoCalls) != 2 {
+		t.Fatalf("InfoCalls = %v, want the summary and the settings line", ui.InfoCalls)
 	}
 	want := []string{"An API key is stored in plain text. Declare it as an env secret."}
 	if strings.Join(ui.WarnCalls, "|") != strings.Join(want, "|") {
@@ -1232,7 +1235,11 @@ func TestPrintSummaryWarnsWithAReportedFinding(t *testing.T) {
 func TestPrintSummaryWarnsWithTheUndeterminedSources(t *testing.T) {
 	ui := &termiotest.Mock{}
 	//exhaustruct:ignore // only the undetermined sources matter
-	printSummary(ui, Summary{Undetermined: []string{".kimi-code/credentials/*.json", "opencode2:opencode2-sqlite"}})
+	printSummary(
+		ui,
+		Summary{Undetermined: []string{".kimi-code/credentials/*.json", "opencode2:opencode2-sqlite"}},
+		"/settings/dir",
+	)
 
 	want := "Learn mode could not fully read ~/.kimi-code/credentials/*.json, ~/.local/share/opencode/opencode.db in " +
 		"the sandbox home (an unreadable store, or a directory too large to list), so it may have missed what the " +
@@ -1245,7 +1252,7 @@ func TestPrintSummaryWarnsWithTheUndeterminedSources(t *testing.T) {
 func TestPrintSummaryIsSilentWithoutUndeterminedSources(t *testing.T) {
 	ui := &termiotest.Mock{}
 	//exhaustruct:ignore // an empty summary
-	printSummary(ui, Summary{})
+	printSummary(ui, Summary{}, "/settings/dir")
 	if len(ui.WarnCalls) != 0 {
 		t.Errorf("WarnCalls = %q, want none", ui.WarnCalls)
 	}
@@ -1578,6 +1585,9 @@ func TestFinishKeepsOrClearsTheSessionByChoiceAndOutcome(t *testing.T) {
 
 			infos := strings.Join(ui.InfoCalls, "\n")
 			require.Contains(t, infos, "learned:", "the summary")
+			require.Contains(t,
+				infos, "Settings are stored in "+configpaths.Get().UserSlugConfigDir(key.Slug),
+				"the line naming where the settings live")
 			require.Contains(t, infos, test.message)
 			require.Equal(t, test.choice == exitDiscard, strings.Contains(infos, "Discarded"))
 			if test.kept {

@@ -246,14 +246,17 @@ func (r *Run) Finish(ctx context.Context, in FinishInput) error {
 	if err != nil {
 		return err
 	}
+	// printSummary names the per-slug config dir the analysis's writes target,
+	// which is where the saved settings live.
+	settingsDir := in.Paths.UserSlugConfigDir(in.Slug)
 	if r.sessionRecorded && (choice == exitLater || ApplyFailed(summary.Results) ||
 		learnapply.LeftUnaccepted(summary.Results)) {
-		printSummary(in.UI, summary)
+		printSummary(in.UI, summary, settingsDir)
 		return r.keepForLater(in, artefactPath, summary.Results)
 	}
 
 	consumed := r.consumeSession(in, artefactPath)
-	printSummary(in.UI, summary)
+	printSummary(in.UI, summary, settingsDir)
 	if choice == exitDiscard && consumed {
 		in.UI.Infof("Discarded this learning session.")
 	}
@@ -349,15 +352,17 @@ func ApplyFailed(results []learnapply.ApplyResult) bool {
 	return false
 }
 
-// printSummary reports what the after-run learned, with the denied destinations
-// as a separate note, the report-only findings (PrintReported), and the sources
-// it could not determine (PrintUndetermined).
-func printSummary(ui termio.Logger, summary Summary) {
+// printSummary reports what the after-run learned, names the per-slug config
+// dir the settings live in, shows the denied destinations as a separate note,
+// the report-only findings (PrintReported), and the sources it could not
+// determine (PrintUndetermined).
+func printSummary(ui termio.Logger, summary Summary, settingsDir string) {
 	ui.Infof(
 		"agents-sandbox learned: %d services reached, %d keys used.",
 		summary.ServicesReached,
 		summary.KeysUsed,
 	)
+	ui.Infof("Settings are stored in %s", settingsDir)
 	if len(summary.Denied) > 0 {
 		ui.Infof("Denied destinations (never auto-allowed): %s", strings.Join(summary.Denied, ", "))
 	}

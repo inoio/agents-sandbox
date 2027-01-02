@@ -168,16 +168,38 @@ A setting that runs a program runs in the sandbox without asking you, with acces
   v) Show values - unreviewed ones may contain a password or token
   n) Import nothing - leave the config on your host`, ui.questions[0])
 	require.Contains(t, ui.questions[1], "`spinnerTips` (/home/u/.claude/settings.json, line 14): "+
-		"agents-sandbox has not reviewed this setting.\nLeft out: if it restricts the agent, that restriction is "+
-		"then missing in the sandbox.")
+		"agents-sandbox has not reviewed this setting.")
+	require.NotContains(t, ui.questions[1], "if it restricts the agent",
+		"the undecided caution is not repeated in the question")
 	require.Equal(t, []string{"permissions.defaultMode", "apiKeyHelper", "statusLine", "spinnerTips"},
 		namesOf(offer, answer.LeftOut))
 	require.False(t, answer.ImportNothing)
 	require.Equal(t, []string{
 		"first-run setup: taking over permissions.allow: the agent does this without asking",
 		"first-run setup: leaving out spinnerTips: if it restricts the agent, that restriction is then missing in the sandbox",
-		"first-run setup: taking over fooPolicy: not reviewed",
+		"first-run setup: taking over fooPolicy",
 	}, ui.WarnCalls)
+}
+
+// TestImportSummaryDropsOnlyTheUndecidedCautionFromTheQuestion pins that the
+// question keeps a specific left-out warning: only the generic undecided
+// caution is dropped from the per-setting question.
+func TestImportSummaryDropsOnlyTheUndecidedCautionFromTheQuestion(t *testing.T) {
+	t.Parallel()
+	ui := scripted("a", "t")
+	offer := claudeOffer(t, `{"model":"opus","fooPolicy":{"a":1}}`)
+	review := offer.Review
+	offer.Review = func(leftOut []int, approvals []transfer.PlainTextOccurrence) transfer.ImportReview {
+		result := review(leftOut, approvals)
+		result.Settings[1].LeftOutWarning = "the restriction is then missing in the sandbox"
+		return result
+	}
+
+	chooseImportSettings(ui, offer)
+
+	// questions[0] shows the summary; questions[1] is the per-setting question.
+	require.Contains(t, ui.questions[1],
+		"\nLeft out: the restriction is then missing in the sandbox.")
 }
 
 func TestImportSummaryAsksNothingMoreWhenEverythingIsRecommended(t *testing.T) {
@@ -234,7 +256,11 @@ func TestImportSummaryShowsValuesOnRequest(t *testing.T) {
 	require.Contains(t, ui.questions[1], "Values:\n    1  model = \"opus\"\n    2  fooPolicy = {\"a\": 1}")
 	require.NotContains(t, ui.questions[1], "Values:\nValues")
 	require.NotContains(t, ui.questions[2], `{"a": 1}`)
-	require.Contains(t, ui.questions[3], "\n{\"a\": 1}\n")
+	// After v the user is looking at the value: no repeated name, question
+	// text, or warnings, and one empty line between the value and the choices.
+	require.NotContains(t, ui.questions[3], "fooPolicy")
+	require.NotContains(t, ui.questions[3], "agents-sandbox has not reviewed this setting")
+	require.Contains(t, ui.questions[3], "\n{\"a\": 1}\n\n  t) Take over")
 }
 
 func TestImportSummaryOffersToLeaveOutManyUndecidedSettings(t *testing.T) {
@@ -1029,7 +1055,7 @@ func TestImportSummaryTakesOverWhatTheQuestionIsAnsweredWith(t *testing.T) {
 	answer := chooseImportSettings(ui, claudeOffer(t, `{"fooPolicy":true}`))
 
 	require.Empty(t, answer.LeftOut)
-	require.Equal(t, []string{"first-run setup: taking over fooPolicy: not reviewed"}, ui.WarnCalls)
+	require.Equal(t, []string{"first-run setup: taking over fooPolicy"}, ui.WarnCalls)
 }
 
 func TestReportLeftOutSettingsHintsAtTheSetupOnlyOutsideIt(t *testing.T) {

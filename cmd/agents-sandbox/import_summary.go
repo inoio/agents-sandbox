@@ -774,21 +774,29 @@ func (s *importSummary) askSetting(ui termio.Prompter, index int) error {
 	if setting.Line > 0 {
 		where += ", line " + strconv.Itoa(setting.Line)
 	}
-	warning := setting.LeftOutWarning
-	if warning != "" {
-		warning = "\nLeft out: " + warning + "."
+	warning := ""
+	if setting.LeftOutWarning != "" && setting.LeftOutWarning != transfer.LeftOutMaybeMissing {
+		warning = "\nLeft out: " + setting.LeftOutWarning + "."
 	}
 	if setting.Warning != "" {
 		warning = "\nWarning: it " + setting.Warning + "."
 	}
 	question := fmt.Sprintf("`%s` (%s): agents-sandbox has not reviewed this setting.%s", setting.Name, where, warning)
+	choices := []termio.Choice{
+		{Key: settingTake, Label: "Take over", Description: "copy it into the sandbox"},
+		{Key: settingLeave, Label: "Leave out", Description: "it stays on your host"},
+		{Key: summaryShowValues, Label: "Show value", Description: "it may contain a password or token"},
+	}
 	shown := ""
 	for {
-		answer, err := ui.Select(question+shown, []termio.Choice{
-			{Key: settingTake, Label: "Take over", Description: "copy it into the sandbox"},
-			{Key: settingLeave, Label: "Leave out", Description: "it stays on your host"},
-			{Key: summaryShowValues, Label: "Show value", Description: "it may contain a password or token"},
-		}, "")
+		// After Show value the user is looking at the value only: the question
+		// and its warnings stay at the first ask, and one empty line separates
+		// the value from the choices.
+		prompt := question
+		if shown != "" {
+			prompt = "\n" + shown + "\n"
+		}
+		answer, err := ui.Select(prompt, choices, "")
 		if err != nil {
 			return err
 		}
@@ -797,7 +805,7 @@ func (s *importSummary) askSetting(ui termio.Prompter, index int) error {
 			s.selection.Choose(index, stateTake)
 			return nil
 		case summaryShowValues:
-			shown = "\n" + setting.Value
+			shown = setting.Value
 		default:
 			s.selection.Choose(index, stateLeave)
 			return nil
@@ -807,6 +815,7 @@ func (s *importSummary) askSetting(ui termio.Prompter, index int) error {
 
 // repeatChoices names once more each choice that loosens, runs something, takes
 // an unreviewed setting, or drops a restriction, before anything is written.
+// An unreviewed setting with nothing else to say needs no reason named.
 func (s *importSummary) repeatChoices(ui importSummaryUI) {
 	for _, index := range s.selection.Numbered() {
 		setting := s.review.Settings[index]
@@ -818,7 +827,12 @@ func (s *importSummary) repeatChoices(ui importSummaryUI) {
 		}
 		if setting.Effect == transfer.EffectLoosens || setting.Effect == transfer.EffectRunsProgram ||
 			len(setting.Consent) > 0 || setting.Warning != "" {
-			ui.Warnf("first-run setup: taking over %s: %s", setting.Name, s.reason(index, s.selection.State(index)))
+			reason := s.reason(index, s.selection.State(index))
+			if reason == "not reviewed" {
+				ui.Warnf("first-run setup: taking over %s", setting.Name)
+				continue
+			}
+			ui.Warnf("first-run setup: taking over %s: %s", setting.Name, reason)
 		}
 	}
 }

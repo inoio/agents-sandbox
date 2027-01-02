@@ -818,8 +818,8 @@ certificate; if a private CA intercepts your host's egress, see the
 [Observation channel]({% link configuration/networking.md %}#observation-channel) settings.
 
 Set up your agent as you normally would — sign in to a provider, add an API key, reach a private endpoint — and use it.
-When you exit at an interactive terminal, agents-sandbox reports what it learned. If it recorded a learning session, it
-offers four choices:
+When you exit at an interactive terminal, agents-sandbox reports what it learned, including a line that names the
+per-slug config dir the settings are saved in. If it recorded a learning session, it offers four choices:
 
 | Choice | What it does |
 | --- | --- |
