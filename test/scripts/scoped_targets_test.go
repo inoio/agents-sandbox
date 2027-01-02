@@ -116,6 +116,27 @@ func TestScopedTargetRecipes(t *testing.T) {
 	}
 }
 
+// TestDevtoolHarnessTestRunsTheAggregateRuns pins that the aggregate devtool
+// harness target covers every per-target test pattern in one go test call.
+func TestDevtoolHarnessTestRunsTheAggregateRuns(t *testing.T) {
+	t.Parallel()
+	out, err := checkRunMake(t, "-n", "-C", repositoryRoot(t), "devtool-harness-test")
+	if err != nil {
+		t.Fatalf("make -n devtool-harness-test: %v\n%s", err, out)
+	}
+	rendered := string(out)
+	for _, want := range []string{
+		"-trimpath",
+		"-tags microsandbox_ffi_path",
+		"./test/scripts/",
+		"-run 'BackportAudit|ChangedFiles|ChangedPackages|ChangedTargets|CheckDocs|DocsExamples|OpenBackport|EnqueuePr|TestReviewGate|TestPrReview|TestCoderabbitAllowance|TestRequestCoderabbit|TestWaitForChecks|TestWaitForGreptile|TestWaitForReview'",
+	} {
+		if !strings.Contains(rendered, want) {
+			t.Errorf("devtool-harness-test recipe missing %q:\n%s", want, rendered)
+		}
+	}
+}
+
 // TestScopedTargetsFilterIntegrationOnlyPackages drives the real Makefile
 // recipes against a fixture repository: an integration-only package must be
 // filtered out of test-changed and coverage-patch-changed by their build tags,
