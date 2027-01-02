@@ -128,7 +128,7 @@ automatic transfer does not. When the copy replaces a credential at its location
 document: member and element order survive, but comments and the original formatting do not.
 
 With `experimental.strict-config-transfer` set to `true` (off by default), the opencode2 copy follows a reviewed
-transfer policy (checked against opencode2 v2.2.5). The setting covers the first-run copy and the configuration saved
+transfer policy (checked against opencode2 v2.7.0). The setting covers the first-run copy and the configuration saved
 after a learning session. claude-code and [codex](#codex-config) have policies of their own. pi imports a reviewed list
 too, but saves nothing, because its reviewed save has not landed; the after-run reports a session's changed pi setting
 instead. Every other agent uses the default copy in both cases. `opencode.json` and
@@ -148,7 +148,9 @@ header or key value carrying the `{identity:<id>}` placeholder, refuse all the s
 
 The reviewed permission action names include the ones opencode2 v2.7.0 adds (`artifact_publish`, `handoff`,
 `generate_image`, `generate_video`, `machine_forward`, `opencode_api`, `opencode_list_mcp_events`, the
-`opencode_session_*` actions and `opencode_watch_mcp_event`) in both `permissions` and `permission`. `automations: false`
+`opencode_session_*` actions and `opencode_watch_mcp_event`) in both `permissions` and `permission`.
+`artifact_publish` and `handoff` are granted only when an `allow` rule names the action: without a rule naming
+them, opencode2's default grants neither, and the import says so on their line. `automations: false`
 switches automations off and is taken over; `automations: true` runs prompts, shell commands or code on timers or MCP
 events and is left out unless you switch it on in the import summary, and a learning session never saves a change to
 `automations`.
@@ -941,7 +943,7 @@ so every clone of it shares the same settings. It proposes:
   The saved config applies to future sandboxes for the repo, including other clones.
   A setting your project's agent config sets is left out, because the project
   config overrides it, and so is a change in opencode2's other config files, such as `opencode.json`. A
-  change to OpenCode 2's `share` or `lsp` is named and left out because v2.2.5 ignores those settings. A setting the
+  change to OpenCode 2's `share` or `lsp` is named and left out because opencode2 ignores those settings. A setting the
   session removed is not removed from your config, but a list is saved as one value, so a list the
   session shortened is saved shorter. A change that saving would remove an entry your config already holds, anywhere
   inside the table, is not offered and is named in a warning. If agents-sandbox could not record the starting point,

@@ -488,7 +488,7 @@ provisioned native path the policy compares refuses. A model of a provider the t
 
 The current v2 schema at `v2.opencode.ai/config.json` (mutable, no release id) declares `identities.<name>` as an
 `oidc` or `command` identity. A `command` identity runs a program that prints a token; an `oidc` identity holds a
-`client_secret`. Neither is in the reviewed v2.2.5 schema source (`packages/schema/src/config.ts` at tag v2.2.5). Both
+`client_secret`. Neither is in the v2.2.5 schema source (`packages/schema/src/config.ts` at tag v2.2.5). Both
 refuse as credential helpers (`excluded-path`, with `CredentialHelper`): the seed never offers them and the write-back
 never saves them, leaving a changed one out and refusing when a saved pattern covers it. A `command` identity states the
 `runs a program` effect; an `oidc` identity is undecided. The v2.2.5 behavior of `identities` could not be verified
@@ -506,33 +506,34 @@ an MCP credential header behind a kept scheme prefix as `mcp-header-unsupported`
 `provider` table migrates to `providers` field by field with no step for `identity`, the v1 provider schema does not
 declare the key, and decoding ignores excess properties (`packages/core/src/v1/config/migrate.ts`,
 `packages/core/src/config/normalize.ts` at tag v2.7.0), so a legacy identity is dropped without a diagnostic. The
-reviewed version stays v2.2.5; the other 2.7.0 changes in scope are the permission action names, the `automations`
+reviewed version is v2.7.0; the 2.7.0 changes in scope are the permission action names, the `automations`
 row below, and the project overlay below.
 
 ### OpenCode 2 permission actions and automations
 
-v2.7.0 (source checked at tag v2.7.0) adds permission action names to the reviewed vocabulary:
-`artifact_publish`, `handoff`, `generate_image` (renamed from v2.2.5's `experimental_image_generate`),
-`generate_video`, `machine_forward`, `opencode_api`, `opencode_list_mcp_events`,
-`opencode_session_create`, `opencode_session_interrupt`, `opencode_session_move`,
-`opencode_session_prompt`, `opencode_session_rename`, and `opencode_watch_mcp_event`. The policy admits
-them like the v2.2.5 actions, in `permissions` and the v1 `permission` map alike; the 2.7.0
-`policies`-only actions (`websearch.use`, `experimental.tool.auto`, `experimental.permission.save`,
-`experimental.server.pair`) stay outside.
-
-Two points of these rows do not match v2.7.0, and the reviewed version stays v2.2.5 until they do.
-`provider.use`, `tool.use` and `skill.use` are admitted, but they are `policies` actions
+The reviewed release is opencode2 v2.7.0 (source checked at tag v2.7.0). Its permission vocabulary in `permissions`
+and the v1 `permission` map alike adds the action names `artifact_publish`, `handoff`, `generate_image` (renamed
+from v2.2.5's `experimental_image_generate`), `generate_video`, `machine_forward`, `opencode_api`,
+`opencode_list_mcp_events`, `opencode_session_create`, `opencode_session_interrupt`, `opencode_session_move`,
+`opencode_session_prompt`, `opencode_session_rename`, and `opencode_watch_mcp_event`. The policy admits them like
+the v2.2.5 actions. `provider.use`, `tool.use`, and `skill.use` are `policies` actions
 (`packages/schema/src/config/policy.ts`) that no permission check asks for, so a `permissions` rule naming one does
-nothing whatever the import summary says. `artifact_publish` and `handoff` are granted only by an `allow` rule naming
-them (`explicitActions` in `packages/core/src/permission/policy.ts`), so the summary's default "opencode2 allows it"
-is wrong for them.
+nothing whatever the import says: the policy leaves them outside like the other
+`policies`-only actions (`websearch.use`, `experimental.tool.auto`, `experimental.permission.save`,
+`experimental.server.pair`).
+
+`artifact_publish` and `handoff` are granted only by an `allow` rule naming the action
+(`explicitActions` in `packages/core/src/permission/policy.ts`), so opencode2's blanket default never grants them. The
+import states that instead of what opencode2 allows by default: a rule naming one of them carries a default that says
+the action is granted only when an allow rule names it, and a rule list naming actions of both kinds names both
+facts.
 
 v2.7.0's top-level `automations` boolean defaults to true and runs prompts, shell commands or code
 on timers or MCP events (`packages/schema/src/config.ts`, `packages/core/src/automation.ts`). The
 reviewed row admits a boolean and holds it fixed on write-back: `false` restricts ("switches
 automations off") and is recommended for taking over, so a host that disabled automations keeps them
 off in the sandbox; `true` has the `runs a program` effect and is only imported when the user
-explicitly switches it on in the import summary. The reviewed version stays v2.2.5.
+explicitly switches it on in the import summary.
 
 ### OpenCode 2 project overlay
 
@@ -657,11 +658,10 @@ restricts, loosens or runs a program, each but the first with a short reason. Th
   telemetry helper, and opencode2's `identities` entries and the `identity` settings that name one are credential
   helpers; a `command` identity runs a program.
 - Plugins and hooks keep their own questions, whatever the advice for the setting is.
-- Checked against codex rust-v0.180.0, opencode2 v2.2.5 (where `share` and `lsp` are read and do nothing; its schema
-  source does not declare `identities`, which appears only in the mutable current v2 schema), opencode2 v2.7.0 for the
-  permission action names and `automations` row, and claude-code's settings reference and SchemaStore schema (mutable,
-  current on 2026-12-30, without a pinned 2.1.358 schema copy).
-- The opencode2 write-back leaves changed `share` and `lsp` values out and names them; the v2.2.5 release ignores them.
+- Checked against codex rust-v0.180.0, opencode2 v2.7.0 (where `share` and `lsp` are read and do nothing), and
+  claude-code's settings reference and SchemaStore schema (mutable, current on 2026-12-30, without a pinned
+  2.1.358 schema copy).
+- The opencode2 write-back leaves changed `share` and `lsp` values out and names them; opencode2 ignores them.
   A changed `automations` refuses the whole save, like the other fixed opencode2 rows.
 
 ### Parts of a config

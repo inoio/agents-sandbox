@@ -316,14 +316,15 @@ func TestOpencode2PermissionRules(t *testing.T) {
 	}
 }
 
-// The four permission action names v2.7.0 adds only to its `policies` setting
-// stay outside the reviewed permission vocabulary: a `permissions` rule naming
-// one refuses, whichever effect it carries, and the v1 `permission` map keeps
-// it where the unknown keys live.
+// The permission actions that only opencode2's `policies` setting knows stay
+// outside the reviewed permission vocabulary: a `permissions` rule naming one
+// refuses, whichever effect it carries, and the v1 `permission` map keeps it
+// where the unknown keys live.
 func TestOpencode2PoliciesOnlyPermissionActionsStayOutside(t *testing.T) {
 	t.Parallel()
 	for _, action := range []string{
-		"websearch.use", "experimental.tool.auto", "experimental.permission.save", "experimental.server.pair",
+		"provider.use", "tool.use", "skill.use", "websearch.use", "experimental.tool.auto",
+		"experimental.permission.save", "experimental.server.pair",
 	} {
 		for _, effect := range []string{"allow", claudePermissionDeny} {
 			rule := `{"action":"` + action + `","resource":"*","effect":"` + effect + `"}`
@@ -498,7 +499,7 @@ func TestOpencode2FileSet(t *testing.T) {
 		})
 		require.Equal(t, []TransferReason{ReasonUnsupportedFile}, reasons(result.Refusals), name)
 	}
-	require.Equal(t, "v2.2.5", policy.HarnessVersion())
+	require.Equal(t, "v2.7.0", policy.HarnessVersion())
 	require.Equal(t, "opencode2", policy.Name())
 }
 

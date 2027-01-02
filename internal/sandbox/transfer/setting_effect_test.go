@@ -439,21 +439,95 @@ func TestClaudeCodePermissionModesStateTheirEffect(t *testing.T) {
 	}
 }
 
+// wordNode is a string value carrying the scalar.
+func wordNode(scalar string) *configdecode.TransferValue {
+	return &configdecode.TransferValue{Kind: configdecode.TransferString, Scalar: scalar}
+}
+
+// v2RuleNode is a permissions rule object holding the members the caller names,
+// so a rule the walk refuses in the shape is given to the effects directly.
+func v2RuleNode(members ...configdecode.TransferMember) *configdecode.TransferValue {
+	return &configdecode.TransferValue{Kind: configdecode.TransferObject, Members: members}
+}
+
 func TestOpencode2PermissionEffectsStateTheirEffect(t *testing.T) {
 	t.Parallel()
 	expected := map[string]EffectKind{"allow": EffectLoosens, "ask": EffectRestricts, "deny": EffectRestricts}
 	table := policyTables()[opencode2PolicyName]
 	empty := &configdecode.TransferDocument{Root: &configdecode.TransferValue{Kind: configdecode.TransferObject}}
 	for _, value := range opencode2Effects {
-		node := &configdecode.TransferValue{Kind: configdecode.TransferString, Scalar: value}
-		for _, keyPath := range [][]string{
-			{"permissions", "effect"}, {"permission", "bash"}, {"permission", "bash", "git *"},
+		effectNode := wordNode(value)
+		rule := v2RuleNode(
+			configdecode.TransferMember{Key: keyAction, Value: wordNode("shell")},
+			configdecode.TransferMember{Key: keyResource, Value: wordNode("*")},
+			configdecode.TransferMember{Key: keyEffect, Value: effectNode},
+		)
+		for _, decided := range []struct {
+			keyPath []string
+			node    *configdecode.TransferValue
+		}{
+			{[]string{"permissions"}, rule},
+			{[]string{"permission", "bash"}, effectNode},
+			{[]string{"permission", "bash", "git *"}, effectNode},
 		} {
-			got := table.effectOf(keyPath, node, empty)
+			got := table.effectOf(decided.keyPath, decided.node, empty)
 
-			require.Equal(t, expected[value], got.kind, "%s %s", keyPath, value)
+			require.Equal(t, expected[value], got.kind, "%s %s", decided.keyPath, value)
 			require.Equal(t, AdviseTakeOver, got.recommendation(), "your own rules are taken over")
 			require.NotEmpty(t, got.reason)
+		}
+	}
+}
+
+// The effects of rules the walk refuses stay neutral, so a refusal alone
+// describes them: a rule without an action is harmless, and an effect missing
+// from the walk's tree is undecided. Shapes the rules never give an effect
+// stay harmless too.
+func TestOpencode2RefusedRuleShapesKeepNeutralEffects(t *testing.T) {
+	t.Parallel()
+	table := policyTables()[opencode2PolicyName]
+	empty := &configdecode.TransferDocument{Root: &configdecode.TransferValue{Kind: configdecode.TransferObject}}
+	for name, test := range map[string]struct {
+		node   *configdecode.TransferValue
+		answer settingEffect
+	}{
+		"a rule without an action": {
+			v2RuleNode(
+				configdecode.TransferMember{Key: keyResource, Value: wordNode("*")},
+				configdecode.TransferMember{Key: keyEffect, Value: wordNode(claudePermissionDeny)},
+			),
+			harmless,
+		},
+		"a rule whose action is no word": {
+			v2RuleNode(
+				configdecode.TransferMember{Key: keyAction, Value: &configdecode.TransferValue{Kind: configdecode.TransferObject}},
+				configdecode.TransferMember{Key: keyEffect, Value: wordNode(claudePermissionAsk)},
+			),
+			harmless,
+		},
+		"a rule without an effect": {
+			v2RuleNode(
+				configdecode.TransferMember{Key: keyAction, Value: wordNode("shell")},
+				configdecode.TransferMember{Key: keyResource, Value: wordNode("*")},
+			),
+			undecided,
+		},
+		"an empty rule list": {
+			&configdecode.TransferValue{Kind: configdecode.TransferArray},
+			harmless,
+		},
+		"a rule list holding an unreadable rule": {
+			&configdecode.TransferValue{Kind: configdecode.TransferArray, Elements: []*configdecode.TransferValue{
+				v2RuleNode(configdecode.TransferMember{Key: keyResource, Value: wordNode("*")}),
+			}},
+			harmless,
+		},
+		"a primitive value": {wordNode("x"), harmless},
+	} {
+		got := table.effectOf([]string{"permissions"}, test.node, empty)
+
+		if diff := cmp.Diff(test.answer, got, cmp.AllowUnexported(settingEffect{})); diff != "" {
+			t.Errorf("%s (-want +got):\n%s", name, diff)
 		}
 	}
 }
