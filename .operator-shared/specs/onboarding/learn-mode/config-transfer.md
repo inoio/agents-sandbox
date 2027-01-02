@@ -1013,8 +1013,8 @@ host setup" when the only host config is a server in either scope; the source ha
 only, so Claude Code's state writes to the rest of the file do not change it. No state file, or no servers, leaves the
 offer silent and the report empty.
 
-Each server is taken over or left out in the import summary, one line per server, with its scope and its command or
-URL. Admitted members are `type`, `command`, `args`, `env`, `url`, `headers`; a server with any other member
+Each server is taken over or left out in the import summary, one line per server, with its scope and its command or URL.
+Admitted members are `type`, `command`, `args`, `env`, `url`, `headers`; a server with any other member
 (`headersHelper`, `oauth`, unknown ones) is left out and named. `type` is one of `stdio`, `http`, `streamable-http`,
 `sse`, `ws`, and a server needs a `command` or a `url`. A `command` runs a program and is never preselected; the
 `seed_programs.go` program and Node checks apply. A remote `url` follows the shared `remoteMCPHost` rule with codex:
@@ -1022,12 +1022,15 @@ URL. Admitted members are `type`, `command`, `args`, `env`, `url`, `headers`; a 
 A literal credential in `env`, `url` or `args` leaves the server out, with a message naming `env.secret.yaml` and
 `${NAME}`: no host scopes it. Whole `${NAME}` references in `env` stay and resolve from the sandbox environment and are
 no secret dependency; any `${VAR:-default}`, `{env:NAME}` or other reference in `env`, and any `${NAME}` or other
-reference in `url`, `command` or `args`, leaves the server out. A header travels only when its name is on the reviewed
-plain-header list (`readback.IsPlainPiHeaderName`) and its value holds no credential or reference; any other header — a
-credential or reference, or a name off the plain list such as `X-Honeycomb-Team` or `X-Pat` — needs a secret and leaves
-the server out with the reason naming `env.secret.yaml` and `${NAME}`. Literal credentials of the projection join the
-[screened values](#screened-values), also for a server left out, read from the projection only; a left-out server stays
-on the host and is named with its reason.
+reference in `url`, `command` or `args`, leaves the server out. A header on the reviewed plain-header list
+(`readback.IsPlainPiHeaderName`) travels as written and leaves the server out when its value holds a credential or
+reference. Every other header holds a credential whatever its name says, and follows the [MCP header token
+rules](#opencode-2-mcp-header-tokens) with `remoteMCPHost` as the host rule: a literal is stored under the same
+`MCP_<SERVER>_…` name and the copy holds `${NAME}`; a whole `${NAME}` needs a declaration or the secret offer, with any
+placeholder, since claude-code expands it from its environment; `{env:NAME}` and `${VAR:-default}` leave the server out.
+A server left out stores no secret. Literal credentials of the projection join the [screened values](#screened-values),
+also for a server left out, read from the projection only; a left-out server stays on the host and is named with its
+reason.
 
 Without a terminal (`ChooseSettings` nil) the projection's servers are left out and reported as `NotRead` while
 `settings.json` still imports; no empty `mcp.json` is installed. The strict write-back reads neither `~/.claude.json`
