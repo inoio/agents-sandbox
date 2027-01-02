@@ -254,7 +254,10 @@ func TestPiModelSeedRefusesAProviderWhoseIdBonksTheGrammar(t *testing.T) {
 	}
 	t.Run("a hyphenated id reviews", func(t *testing.T) {
 		t.Parallel()
-		result := piModelSeed(t, `{"providers":{"my-corp_2":{"api":"openai-completions"}}}`)
+		result := piModelSeed(
+			t,
+			`{"providers":{"my-corp_2":{"baseUrl":"https://llm.example.net/v1","api":"openai-completions"}}}`,
+		)
 		require.Empty(t, result.Refusals, piRefusalTexts(result))
 	})
 }
@@ -651,6 +654,251 @@ func TestPiKeyRowRefusesCredentialsOnLocalRoutes(t *testing.T) {
 	})
 }
 
+// piEntryDocument is the document of one reviewed provider entry, whose value
+// is the test's subject.
+func piEntryDocument(entry string) string {
+	return `{"providers":{"acme":` + entry + `}}`
+}
+
+// TestPiModelRowsRefuseAnEntryPiComposesNothingFrom pins the composition rule
+// that keeps pi's startup warning out of the sandbox: an entry the copy hands
+// pi next to nothing it reads — pi composes a provider only beside its baseUrl,
+// headers, compat, a non-empty model-override map, its chat models, a non-empty
+// apiKey, the OAuth login, or an authHeader — refuses, so the import leaves it
+// out instead of writing a file pi warns about.
+func TestPiModelRowsRefuseAnEntryPiComposesNothingFrom(t *testing.T) {
+	t.Parallel()
+
+	t.Run("an api alone composes nothing", func(t *testing.T) {
+		t.Parallel()
+		result := piModelSeed(t, piEntryDocument(`{"api":"openai-completions"}`))
+
+		require.Equal(t, []string{"providers.acme: value-outside-domain: " + piEntryNothingToCompose},
+			piRefusalTexts(result))
+		require.Empty(t, result.Content)
+	})
+
+	t.Run("a name alone composes nothing", func(t *testing.T) {
+		t.Parallel()
+		result := piModelSeed(t, piEntryDocument(`{"name":"Acme"}`))
+
+		require.Equal(t, []string{"providers.acme: value-outside-domain: " + piEntryNothingToCompose},
+			piRefusalTexts(result))
+		require.Empty(t, result.Content)
+	})
+
+	t.Run("an empty entry composes nothing", func(t *testing.T) {
+		t.Parallel()
+		result := piModelSeed(t, piEntryDocument(`{}`))
+
+		require.Equal(t, []string{"providers.acme: value-outside-domain: " + piEntryNothingToCompose},
+			piRefusalTexts(result))
+		require.Empty(t, result.Content)
+	})
+
+	t.Run("a header table composes the entry", func(t *testing.T) {
+		t.Parallel()
+		result := piModelSeed(t, piEntryDocument(`{"headers":{"X-Title":"journeys"}}`))
+
+		require.Empty(t, piRefusalTexts(result), piRefusalTexts(result))
+		require.Contains(t, string(result.Content), `"X-Title": "journeys"`)
+	})
+
+	t.Run("an authHeader field alone composes the entry", func(t *testing.T) {
+		t.Parallel()
+		result := piModelSeed(t, piEntryDocument(`{"authHeader":false}`))
+
+		require.Empty(t, piRefusalTexts(result), piRefusalTexts(result))
+		require.Contains(t, string(result.Content), `"authHeader": false`)
+	})
+
+	t.Run("a header table beside an empty models list composes the entry", func(t *testing.T) {
+		t.Parallel()
+		result := piModelSeed(t, piEntryDocument(`{"headers":{"X-Title":"journeys"},"models":[]}`))
+
+		require.Empty(t, piRefusalTexts(result), piRefusalTexts(result))
+		require.Contains(t, string(result.Content), `"X-Title": "journeys"`)
+	})
+
+	t.Run("an empty override map composes nothing", func(t *testing.T) {
+		t.Parallel()
+		result := piModelSeed(t, piEntryDocument(`{"modelOverrides":{}}`))
+
+		require.Equal(t, []string{"providers.acme: value-outside-domain: " + piEntryNothingToCompose},
+			piRefusalTexts(result))
+		require.Empty(t, result.Content)
+	})
+
+	t.Run("a non-empty override map composes the entry", func(t *testing.T) {
+		t.Parallel()
+		result := piModelSeed(t, piEntryDocument(`{"modelOverrides":{"m":{"name":"M"}}}`))
+
+		require.Empty(t, piRefusalTexts(result), piRefusalTexts(result))
+		require.Contains(t, string(result.Content), `"modelOverrides"`)
+	})
+}
+
+// TestPiModelRowsRefuseChatModelsPiCannotCompose pins the composition of an
+// entry's chat models: a chat model of a provider pi does not build in, and one
+// that pi builds in whose catalog cannot resolve both its api and its endpoint
+// (typesafe lists no models, azure's spell no endpoint), resolves both from the
+// entry or the provider; pi throws the whole composition and warns about
+// models.json, so such a model refuses the entry. Both sizes stay positive.
+func TestPiModelRowsRefuseChatModelsPiCannotCompose(t *testing.T) {
+	t.Parallel()
+
+	t.Run("a chat model of a custom id needs an endpoint and an api", func(t *testing.T) {
+		t.Parallel()
+		result := piModelSeed(t, piEntryDocument(`{"api":"openai-completions","models":[{"id":"acme-chat"}]}`))
+
+		require.Equal(t, []string{"providers.acme: value-outside-domain: " + piEntryUncomposeableModels},
+			piRefusalTexts(result))
+		require.Empty(t, result.Content)
+	})
+
+	t.Run("a chat model that names no api beside the endpoint", func(t *testing.T) {
+		t.Parallel()
+		// The endpoint alone composes nothing for a custom id: pi resolves its
+		// api from the entry or the model, and neither carries one.
+		result := piModelSeed(
+			t,
+			piEntryDocument(`{"baseUrl":"https://llm.example.net/v1","models":[{"id":"acme-chat"}]}`),
+		)
+
+		require.Equal(t, []string{"providers.acme: value-outside-domain: " + piEntryUncomposeableModels},
+			piRefusalTexts(result))
+		require.Empty(t, result.Content)
+	})
+
+	t.Run("an api beside an empty models list still composes nothing", func(t *testing.T) {
+		t.Parallel()
+		// An api is not among the members pi composes the entry beside, and the
+		// empty models list adds none.
+		result := piModelSeed(t, piEntryDocument(`{"api":"openai-completions","models":[]}`))
+
+		require.Equal(t, []string{"providers.acme: value-outside-domain: " + piEntryNothingToCompose},
+			piRefusalTexts(result))
+		require.Empty(t, result.Content)
+	})
+
+	t.Run("a chat model with its own api beside the endpoint composes", func(t *testing.T) {
+		t.Parallel()
+		result := piModelSeed(t, piEntryDocument(
+			`{"baseUrl":"https://llm.example.net/v1","models":[{"id":"acme-chat","api":"openai-completions"}]}`))
+
+		require.Empty(t, piRefusalTexts(result), piRefusalTexts(result))
+		require.Contains(t, string(result.Content), `"id": "acme-chat"`)
+	})
+
+	t.Run("azure's catalog spells no endpoint", func(t *testing.T) {
+		t.Parallel()
+		result := piModelSeed(t, `{"providers":{"azure":{"models":[{"id":"acme-chat","api":"openai-completions"}]}}}`)
+
+		require.Equal(t, []string{"providers.azure: value-outside-domain: " + piEntryUncomposeableModels},
+			piRefusalTexts(result))
+		require.Empty(t, result.Content)
+	})
+
+	t.Run("typesafe's catalog holds no chat models", func(t *testing.T) {
+		t.Parallel()
+		result := piModelSeed(
+			t,
+			`{"providers":{"typesafe":{"api":"openai-completions","models":[{"id":"acme-chat"}]}}}`,
+		)
+
+		require.Equal(t, []string{"providers.typesafe: value-outside-domain: " + piEntryUncomposeableModels},
+			piRefusalTexts(result))
+		require.Empty(t, result.Content)
+	})
+
+	t.Run("a built-in id's chat model composes from its catalog", func(t *testing.T) {
+		t.Parallel()
+		result := piModelSeed(t, `{"providers":{"anthropic":{"models":[{"id":"acme-chat"}]}}}`)
+
+		require.Empty(t, piRefusalTexts(result), piRefusalTexts(result))
+		require.Contains(t, string(result.Content), `"id": "acme-chat"`)
+	})
+
+	t.Run("a non-positive contextWindow cannot compose", func(t *testing.T) {
+		t.Parallel()
+		result := piModelSeed(t, piEntryDocument(`{"baseUrl":"https://llm.example.net/v1",
+"models":[{"id":"acme-chat","contextWindow":0}]}`))
+
+		require.Equal(t, []string{"providers.acme: value-outside-domain: " + piEntryUnsizedModel},
+			piRefusalTexts(result))
+		require.Empty(t, result.Content)
+	})
+
+	t.Run("a non-positive maxTokens cannot compose", func(t *testing.T) {
+		t.Parallel()
+		result := piModelSeed(t, `{"providers":{"acme":{"baseUrl":"https://llm.example.net/v1",
+"api":"openai-completions","models":[{"id":"acme-chat","maxTokens":-1}]}}}`)
+
+		require.Equal(t, []string{"providers.acme: value-outside-domain: " + piEntryUnsizedModel},
+			piRefusalTexts(result))
+		require.Empty(t, result.Content)
+	})
+
+	t.Run("a positive size smaller than one composes", func(t *testing.T) {
+		t.Parallel()
+		result := piModelSeed(t, piEntryDocument(
+			`{"baseUrl":"https://llm.example.net/v1","api":"openai-completions",
+"models":[{"id":"acme-chat","contextWindow":0.5}]}`))
+
+		require.Empty(t, piRefusalTexts(result), piRefusalTexts(result))
+		require.Contains(t, string(result.Content), `"id": "acme-chat"`)
+	})
+}
+
+// TestPiModelSeedLeavesAProviderEntryPiCannotLoadOut pins the leave-out of a
+// whole entry the copy hands pi nothing it composes from: the reviewed loopback
+// endpoint and its key leave out with their own refusals, the remainder of the
+// entry then leaves out with what pi composes nothing of, and the import
+// writes pi none of it beside the providers table pi's schema requires.
+func TestPiModelSeedLeavesAProviderEntryPiCannotLoadOut(t *testing.T) {
+	t.Parallel()
+
+	files := []UnitFile{{Path: piModelsPath, Content: []byte(`{
+"providers":{"ollama-host":{"name":"Ollama local","baseUrl":"http://localhost:11434/v1",
+"api":"openai-completions","apiKey":"sk-host-lab-key-9881","models":[{"id":"qwen3:8b"}]}}}`)}}
+	complete := review(t, piTransferPolicy(), files)
+	baseURL := settingNamed(t, complete, "providers.ollama-host.baseUrl")
+	apiKey := settingNamed(t, complete, "providers.ollama-host.apiKey")
+	require.NotNil(t, complete.Settings[baseURL].Refusal, "the loopback URL refuses in any case")
+	require.NotNil(t, complete.Settings[apiKey].Refusal)
+
+	// what is left of the entry composes nothing: pi would warn about the file,
+	// so every remaining part joins the leave-out whatever the user chose.
+	leftOut := []int{baseURL, apiKey}
+	for grown := true; grown; {
+		grown = false
+		reviewed := review(t, piTransferPolicy(), files, leftOut...)
+		for index, setting := range reviewed.Settings {
+			if setting.Invalid != nil && !slices.Contains(leftOut, index) {
+				leftOut = append(leftOut, index)
+				grown = true
+			}
+		}
+	}
+	api := settingNamed(t, complete, "providers.ollama-host.api")
+	models := settingNamed(t, complete, "providers.ollama-host.models")
+	name := settingNamed(t, complete, "providers.ollama-host.name")
+	require.Contains(t, leftOut, api)
+	require.Contains(t, leftOut, models)
+	require.Contains(t, leftOut, name)
+
+	withOut := review(t, piTransferPolicy(), files, leftOut...)
+	require.Empty(t, withOut.Refusals)
+	walk := WalkUnit(UnitWalkRequest{
+		Policy: piTransferPolicy(), Direction: TransferSeed, Files: files, Shared: seedShared(),
+		LeftOut: withOut.LeftOutPaths,
+	})
+	member := walk.Copied()[0]
+	require.Empty(t, member.Result.Refusals, piRefusalTexts(member.Result))
+	require.JSONEq(t, `{"providers":{}}`, string(member.Result.Content),
+		"pi's schema requires the providers table, which the empty copy keeps")
+}
+
 // TestPiModelCredentialsOnTheBuiltinDefaultsAreUnlimited pins a built-in id
 // with only its key: the entry keeps pi's own default endpoint and stores one
 // unlimited msb secret for it.
@@ -665,6 +913,43 @@ func TestPiModelCredentialsOnTheBuiltinDefaultsAreUnlimited(t *testing.T) {
 	require.Equal(t, "ANTHROPIC_API_KEY", credential.EnvVar)
 	require.Equal(t, []string{"api.anthropic.com"}, credential.Hosts)
 	require.Nil(t, credential.HeaderFields)
+}
+
+// TestPiHoldsStringValueCountsOnlyNonEmptyStringMembers pins the value truth pi
+// composes a provider setting beside: only a member that is a string whose
+// decoded value is not empty holds one, never a number, boolean, or null
+// spelled in its place.
+func TestPiHoldsStringValueCountsOnlyNonEmptyStringMembers(t *testing.T) {
+	t.Parallel()
+	content := []byte(`{"spelled":"openai-completions","empty":"","count":5,"flag":true,"nothing":null}`)
+	document, err := configdecode.ParseTransfer(configdecode.FormatJSON, content, len(content))
+	require.NoError(t, err)
+
+	for name, want := range map[string]bool{
+		"spelled": true, "empty": false, "count": false, "flag": false, "nothing": false, "absent": false,
+	} {
+		require.Equal(t, want, piHoldsStringValue(document.Root, name), "case member %q", name)
+	}
+}
+
+// TestPiModelsFileDecideKeepsTheProvidersTablePiSchemaRequires pins the file
+// decide when the import leaves pi nothing of its provider file: the copy keeps
+// the empty providers table pi's schema requires, never locating the member
+// whose key it adds.
+func TestPiModelsFileDecideKeepsTheProvidersTablePiSchemaRequires(t *testing.T) {
+	t.Parallel()
+	content := []byte(`{}`)
+	document, err := configdecode.ParseTransfer(configdecode.FormatJSON, content, len(content))
+	require.NoError(t, err)
+
+	require.Empty(t, piPolicy{}.fileDecide(piModelsPath, document))
+	require.Empty(t, cmp.Diff(
+		[]configdecode.TransferMember{{
+			Key: piUnitProviderKey, KeyOffset: -1,
+			Value: &configdecode.TransferValue{Kind: configdecode.TransferObject},
+		}},
+		document.Root.Members,
+	))
 }
 
 // TestPiRowsRefuseWrongKindsAndBounds pins the kinds and bounds pi's provider
@@ -725,22 +1010,27 @@ func TestPiRowsRefuseWrongKindsAndBounds(t *testing.T) {
 			document: `{"providers":{"corp":{"models":[{"id":"m","thinkingLevelMap":{"high":5}}]}}}`,
 			refusals: []string{"providers.corp.models.thinkingLevelMap.high: value-outside-domain"},
 		},
-		"a null level value hides the level and travels": {
-			document: `{"providers":{"corp":{"models":[{"id":"m","thinkingLevelMap":{"high":null}}]}}}`,
-			refusals: []string{},
-		},
 		"a wrong kind of model count": {
 			document: `{"providers":{"corp":{"models":[{"id":"m","contextWindow":"x"}]}}}`,
 			refusals: []string{"providers.corp.models.contextWindow: value-outside-domain"},
 		},
+		"a null level value hides the level and travels": {
+			document: `{"providers":{"corp":{"baseUrl":"https://llm.example.net/v1","api":"openai-completions",` +
+				`"models":[{"id":"m","thinkingLevelMap":{"high":null}}]}}}`,
+			refusals: []string{},
+		},
+		"a non-positive maxTokens refuses the entry": {
+			document: `{"providers":{"corp":{"baseUrl":"https://llm.example.net/v1","api":"openai-completions",` +
+				`"models":[{"id":"m","maxTokens":0,"contextWindow":9007199254740992}]}}}`,
+			refusals: []string{"providers.corp: value-outside-domain: " + piEntryUnsizedModel},
+		},
 		"chat-model metadata numbers carry no reviewed range": {
-			document: `{"providers":{"corp":{"models":[{"id":"m","maxTokens":0,` +
-				`"contextWindow":9007199254740992,"promptCache":{"short":0},` +
+			document: `{"providers":{"corp":{"baseUrl":"https://llm.example.net/v1","api":"openai-completions",` +
+				`"models":[{"id":"m","contextWindow":9007199254740992,"promptCache":{"short":0},` +
 				`"inputLimits":{"maxRequestBytes":0,"images":{"maxPerMessage":0,"maxPerRequest":0,` +
 				`"resize":{"maxWidth":0,"maxHeight":0,"maxBytes":0,"jpegQuality":101}}}}]}}}`,
 			refusals: []string{},
-		},
-		"a wrong kind of resized limit": {
+		}, "a wrong kind of resized limit": {
 			document: `{"providers":{"corp":{"models":[{"id":"m",` +
 				`"inputLimits":{"maxRequestBytes":"x"}}]}}}`,
 			refusals: []string{"providers.corp.models.inputLimits.maxRequestBytes: value-outside-domain"},
@@ -1303,8 +1593,9 @@ func piHeaderKeyDocument(headers, apiKey string) string {
 func TestPiModelSeedKeepsTheHeadersThatCarryNoCredential(t *testing.T) {
 	t.Parallel()
 	const headers = `{"X-Title":"journeys","HTTP-Referer":"https://example.net","anthropic-beta":"tools-2024"}`
-	document := `{"providers":{"corp":{"baseUrl":"https://llm.example.net/v1","headers":` + headers + `,` +
-		`"models":[{"id":"m","headers":` + headers + `}],"modelOverrides":{"m":{"headers":` + headers + `}}}}}`
+	document := `{"providers":{"corp":{"baseUrl":"https://llm.example.net/v1","api":"openai-completions",` +
+		`"headers":` + headers + `,"models":[{"id":"m","headers":` + headers + `}],` +
+		`"modelOverrides":{"m":{"headers":` + headers + `}}}}}`
 
 	result := piModelSeed(t, document)
 

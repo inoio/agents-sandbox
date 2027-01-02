@@ -200,7 +200,10 @@ func TestClaudeWriteBackAsksConsentOnlyWhenTheDefaultModeLoosens(t *testing.T) {
 	require.Empty(t, besideDontAsk.Consents)
 
 	bypass := claudeWriteBack(t, `{}`, `{"permissions":{"defaultMode":"bypassPermissions"}}`)
-	require.NotEmpty(t, bypass.Refusals, "bypassPermissions is the user tier's")
+	require.Empty(t, bypass.Refusals)
+	require.Equal(t, []Consent{
+		{Kind: ConsentPermissionMode, Provider: "", Host: "", EnvVar: "", Integration: "bypassPermissions"},
+	}, bypass.Consents, "bypassPermissions is asked, not refused")
 }
 
 func TestClaudeWriteBackHoldsTheEnvTable(t *testing.T) {
