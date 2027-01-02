@@ -4,12 +4,12 @@ package transfer
 // gomutants:disable-regexp ^\s*return\s(nil,\spiEndpointRemote,\sfalse|piEndpointRemote)$ RETURN_ZERO reason="piEndpointRemote is the zero piEndpointKind, so RETURN_ZERO compiles to the identical value"
 
 import (
+	"encoding/json"
 	"net"
 	"net/url"
 	"path"
 	"regexp"
 	"slices"
-	"strconv"
 	"strings"
 
 	"github.com/inoio/agents-sandbox/internal/configdecode"
@@ -334,7 +334,7 @@ func piModelsCompose(id string, node *configdecode.TransferValue, models *config
 			if size := lookupChild(model, name); size != nil {
 				// A spelled JSON number parses; a failure leaves the +Inf the
 				// composer reads, which is positive.
-				if value, _ := strconv.ParseFloat(size.Scalar, 64); value <= 0 {
+				if value, _ := json.Number(size.Scalar).Float64(); value <= 0 {
 					return piEntryUnsizedModel
 				}
 			}
@@ -957,18 +957,17 @@ func (piPolicy) fileDecide(filePath string, document *configdecode.TransferDocum
 	}
 	var refusals []TransferRefusal
 	providers := lookupMember(document, piUnitProviderKey)
-	if providers != nil && providers.Kind == configdecode.TransferObject {
+	if providers != nil {
 		for _, entry := range providers.Members {
 			decision, refused := piEntryCannotLoad(entry.Key, entry.Value)
-			if !refused {
-				continue
+			if refused {
+				// The offset is the entry's own one, so the location names or hides
+				// the id the way the members' refusals do.
+				refusals = append(refusals, TransferRefusal{
+					Reason: decision.Reason, Location: nil, Offset: entry.Value.Offset, Meaning: decision.Meaning,
+					Collision: nil, Lacks: nil, path: []string{piUnitProviderKey, entry.Key}, keys: nil,
+				})
 			}
-			// The offset is the entry's own one, so the location names or hides
-			// the id the way the members' refusals do.
-			refusals = append(refusals, TransferRefusal{
-				Reason: decision.Reason, Location: nil, Offset: entry.Value.Offset, Meaning: decision.Meaning,
-				Collision: nil, Lacks: nil, path: []string{piUnitProviderKey, entry.Key}, keys: nil,
-			})
 		}
 	}
 	if providers == nil {

@@ -4,6 +4,7 @@ import (
 	"slices"
 	"testing"
 
+	"github.com/google/go-cmp/cmp"
 	"github.com/stretchr/testify/require"
 
 	"github.com/inoio/agents-sandbox/internal/configpaths"
@@ -104,6 +105,27 @@ func TestRecordTakesNothingFromASettingItDidNotList(t *testing.T) {
 
 	require.Empty(t, collected.headerSecrets)
 	require.Empty(t, collected.raw)
+}
+
+// TestWalkRefusalTextsKeepsTheRefusalARecomputedSettingLoses pins per setting
+// the texts the record falls back to when a left-out setting recomputed beside
+// what remains has lost the refusal its own pass had: the pass refusal's
+// explanation, an invalidity's, and empty for a setting that carried none.
+func TestWalkRefusalTextsKeepsTheRefusalARecomputedSettingLoses(t *testing.T) {
+	t.Parallel()
+	review := transfer.ImportReview{
+		Settings: []transfer.ImportSetting{
+			{Name: "held", Refusal: &transfer.TransferRefusal{Meaning: "held out by the walk in any case"}},
+			{Name: "beside", Invalid: &transfer.TransferRefusal{Meaning: "left invalid beside what remains"}},
+			{Name: "open"},
+		},
+		LeftOutPaths: nil, Refusals: nil,
+	}
+
+	require.Empty(t, cmp.Diff(
+		[]string{"held out by the walk in any case", "left invalid beside what remains", ""},
+		walkRefusalTexts(review),
+	))
 }
 
 func TestRefusalWithoutAskingNamesNoSettingThatCannotBeTaken(t *testing.T) {

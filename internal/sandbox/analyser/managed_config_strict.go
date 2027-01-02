@@ -528,10 +528,9 @@ func (f ManagedConfigFacts) warnDroppedChanges(
 	}
 	var dropped []string
 	for _, member := range policy.UnitFiles() {
-		if !f.changed(member) || refused[member] {
-			continue
+		if f.changed(member) && !refused[member] {
+			dropped = append(dropped, member)
 		}
-		dropped = append(dropped, member)
 	}
 	if len(dropped) == 0 {
 		return

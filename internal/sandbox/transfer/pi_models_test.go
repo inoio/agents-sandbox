@@ -838,6 +838,16 @@ func TestPiModelRowsRefuseChatModelsPiCannotCompose(t *testing.T) {
 			piRefusalTexts(result))
 		require.Empty(t, result.Content)
 	})
+
+	t.Run("a positive size smaller than one composes", func(t *testing.T) {
+		t.Parallel()
+		result := piModelSeed(t, piEntryDocument(
+			`{"baseUrl":"https://llm.example.net/v1","api":"openai-completions",
+"models":[{"id":"acme-chat","contextWindow":0.5}]}`))
+
+		require.Empty(t, piRefusalTexts(result), piRefusalTexts(result))
+		require.Contains(t, string(result.Content), `"id": "acme-chat"`)
+	})
 }
 
 // TestPiModelSeedLeavesAProviderEntryPiCannotLoadOut pins the leave-out of a
@@ -905,7 +915,44 @@ func TestPiModelCredentialsOnTheBuiltinDefaultsAreUnlimited(t *testing.T) {
 	require.Nil(t, credential.HeaderFields)
 }
 
-// TestPiRowsRefuseWrongKindsAndBounds pins the kinds and bounds pi's provider
+// TestPiHoldsStringValueCountsOnlyNonEmptyStringMembers pins the value truth pi
+// composes a provider setting beside: only a member that is a string whose
+// decoded value is not empty holds one, never a number, boolean, or null
+// spelled in its place.
+func TestPiHoldsStringValueCountsOnlyNonEmptyStringMembers(t *testing.T) {
+	t.Parallel()
+	content := []byte(`{"spelled":"openai-completions","empty":"","count":5,"flag":true,"nothing":null}`)
+	document, err := configdecode.ParseTransfer(configdecode.FormatJSON, content, len(content))
+	require.NoError(t, err)
+
+	for name, want := range map[string]bool{
+		"spelled": true, "empty": false, "count": false, "flag": false, "nothing": false, "absent": false,
+	} {
+		require.Equal(t, want, piHoldsStringValue(document.Root, name), "case member %q", name)
+	}
+}
+
+// TestPiModelsFileDecideKeepsTheProvidersTablePiSchemaRequires pins the file
+// decide when the import leaves pi nothing of its provider file: the copy keeps
+// the empty providers table pi's schema requires, never locating the member
+// whose key it adds.
+func TestPiModelsFileDecideKeepsTheProvidersTablePiSchemaRequires(t *testing.T) {
+	t.Parallel()
+	content := []byte(`{}`)
+	document, err := configdecode.ParseTransfer(configdecode.FormatJSON, content, len(content))
+	require.NoError(t, err)
+
+	require.Empty(t, piPolicy{}.fileDecide(piModelsPath, document))
+	require.Empty(t, cmp.Diff(
+		[]configdecode.TransferMember{{
+			Key: piUnitProviderKey, KeyOffset: -1,
+			Value: &configdecode.TransferValue{Kind: configdecode.TransferObject},
+		}},
+		document.Root.Members,
+	))
+}
+
+// TestPiModelRowsRefuseWrongKindsAndBounds pins the kinds and bounds pi's provider
 // rows refuse: every wrong kind, number, bound, and unknown field, and the
 // refusals two rows name beside one another.
 func TestPiRowsRefuseWrongKindsAndBounds(t *testing.T) {
