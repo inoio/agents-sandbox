@@ -17,6 +17,13 @@ const modifyFindingKey = "m"
 
 const egressExceptionsPrompt = "Numbers of the hosts to leave out (space- or comma-separated, Enter for none)"
 
+// egressReachabilityNote is the lock dialog's standing note: what the lock
+// means and how more destinations get learned. The `--network public` flag
+// replaces the lock's profile for that run only, so a learn session started
+// with it observes and proposes destinations the lock would otherwise block.
+const egressReachabilityNote = "Only these destinations will be reachable. Several providers can be learned by using them in one learn session; " +
+	"to learn another provider later, run a learn session with `--network public`."
+
 // maxEgressExceptionAnswers bounds the re-reads of an invalid answer.
 const maxEgressExceptionAnswers = 5
 
@@ -94,7 +101,7 @@ func egressLockPrompt(evidence analyser.Evidence, lines, notes []string) string 
 	}
 	prompt = append(prompt, lines...)
 	prompt = append(prompt, notes...)
-	prompt = append(prompt, "", "Apply this change?")
+	prompt = append(prompt, egressReachabilityNote, "", "Apply this change?")
 	return strings.Join(prompt, "\n")
 }
 
