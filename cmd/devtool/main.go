@@ -200,9 +200,11 @@ its other failures propagate; 2 on a usage error or a non-repository --repo.
 `
 
 const (
-	helpShort = "-h"
-	helpLong  = "--help"
-	repoFlag  = "--repo"
+	helpShort      = "-h"
+	helpLong       = "--help"
+	repoFlag       = "--repo"
+	baseFlag       = "--base"
+	defaultBaseRef = "origin/main"
 )
 
 const backportAuditHelp = `devtool backport-audit - report fixes merged to the default branch but not ported to the latest release line.
@@ -729,7 +731,7 @@ const (
 func defaultChangedOptions() changedOptions {
 	return changedOptions{
 		repo:       "",
-		base:       "origin/main",
+		base:       defaultBaseRef,
 		mode:       "",
 		makeRoot:   "",
 		tags:       nil,
@@ -778,8 +780,8 @@ func parseChangedOption(
 			return changedOptionFailure
 		}
 		options.repo = value
-	case "--base":
-		value, ok := takeChangedOptionValue(program, "--base", "ref", args, index, stderr)
+	case baseFlag:
+		value, ok := takeChangedOptionValue(program, baseFlag, "ref", args, index, stderr)
 		if !ok {
 			return changedOptionFailure
 		}

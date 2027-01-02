@@ -412,6 +412,22 @@ var commands = []command{
 			)
 		},
 	},
+	{
+		name:                    "coverage-patch",
+		helpLine:                "  coverage-patch            Report uncovered added Go lines from a coverage profile.",
+		cancellationAware:       false,
+		cancelsChildrenOnSignal: true,
+		run: func(execution commandContext) int {
+			return runCoveragePatch(
+				execution.ctx,
+				execution.args,
+				execution.stdout,
+				execution.stderr,
+				execution.getenv,
+				workingDirectory,
+			)
+		},
+	},
 }
 
 const (
