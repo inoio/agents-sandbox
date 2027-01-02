@@ -395,9 +395,13 @@ func (c inputCollector) addTree(root string) error {
 }
 
 // isSecretHomeSource reports whether source names one of the scope's secret
-// files, comparing path identity rather than spelling so a symlink or cleaned
-// alias to env.secret is still represented digest-only.
+// files or any project layer's env.secret / env.secret.yaml, comparing path
+// identity rather than spelling so a symlink or cleaned alias to a secret file
+// is still represented digest-only.
 func isSecretHomeSource(source string, secretFiles ...string) bool {
+	if isProjectSecretFile(source) || isProjectSecretFile(resolvedPath(source)) {
+		return true
+	}
 	for _, secret := range secretFiles {
 		if sameSourcePath(source, secret) {
 			return true
@@ -410,6 +414,21 @@ func isSecretHomeSource(source string, secretFiles ...string) bool {
 		}
 	}
 	return false
+}
+
+// isProjectSecretFile reports whether path is named like a project config
+// layer's secret file, so sibling projects under a group root stay digest-only
+// without enumerating every project directory.
+func isProjectSecretFile(path string) bool {
+	if path == "" {
+		return false
+	}
+	cleaned := filepath.Clean(path)
+	name := filepath.Base(cleaned)
+	if name != configpaths.EnvSecretFileName && name != configpaths.EnvSecretFileName+".yaml" {
+		return false
+	}
+	return filepath.Base(filepath.Dir(cleaned)) == configpaths.ProjectConfigDir
 }
 
 // resolvedTreeRoot resolves root when root itself is a symlink to a directory,

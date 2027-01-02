@@ -17,7 +17,7 @@ import (
 // ComputeGroup reads the project-group inputs consumed in this slice — its
 // launcher config file and home: manifest, env, env.secret, env.secret.yaml,
 // every file under each registered agent's config dir tree, and each
-// guest-writable home: source inside the group dir or workspace root — and
+// guest-writable home: source inside the group root or workspace root — and
 // returns their projection. Secret values are never included in the projection,
 // only their names and substitution structure. Missing dirs contribute nothing;
 // a missing group config dir yields an empty projection.
@@ -56,14 +56,15 @@ func ComputeGroup(groupDir, workspaceRoot string) (Projection, error) {
 			return Projection{}, err
 		}
 	}
+	groupRoot := filepath.Dir(scope.Dir)
 	var groupHomeSources []string
 	var groupWorkspaceSources []string
 	groupHomeLocations := make(map[string]projectguard.ExactFileRoot)
 	for _, target := range slices.Sorted(maps.Keys(manifest)) {
 		source := homeconfig.ResolveManifestSource(target, manifest[target].Source, scope.Dir)
-		inGroup := guestWritable(source, scope.Dir)
+		inGroupRoot := guestWritable(source, groupRoot)
 		inWorkspace := guestWritable(source, workspaceRoot)
-		if !inGroup && !inWorkspace {
+		if !inGroupRoot && !inWorkspace {
 			continue
 		}
 		if _, captured := groupHomeLocations[source]; !captured {
@@ -73,7 +74,7 @@ func ComputeGroup(groupDir, workspaceRoot string) (Projection, error) {
 			return Projection{}, err
 		}
 		groupHomeSources = append(groupHomeSources, source)
-		if !inGroup && inWorkspace {
+		if !inGroupRoot && inWorkspace {
 			groupWorkspaceSources = append(groupWorkspaceSources, source)
 		}
 	}
@@ -92,8 +93,8 @@ func ComputeGroup(groupDir, workspaceRoot string) (Projection, error) {
 // SplitGroup separates the group projection into the shared part keyed by the
 // canonical group config dir and the workspace-only part keyed by both the
 // group dir and the current workspace root. Workspace-only inputs are the home:
-// sources guest-writable through the workspace root but not the group config
-// dir, so approving one project does not overwrite another's approval.
+// sources guest-writable through the workspace root but not the group root, so
+// approving one project does not overwrite another's approval.
 func (p Projection) SplitGroup() (Projection, Projection) {
 	workspacePaths := make(map[string]bool, len(p.groupWorkspaceSources))
 	for _, source := range p.groupWorkspaceSources {

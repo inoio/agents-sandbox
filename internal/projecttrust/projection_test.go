@@ -1036,18 +1036,18 @@ func TestVisitedResolutionPathsSharesOneSymlinkHopBudget(t *testing.T) {
 		require.NoError(t, os.Symlink(target, filepath.Join(dir, fmt.Sprintf("l%d", level))))
 	}
 
-	original := lstatPath
-	calls := 0
-	lstatPath = func(path string) (fs.FileInfo, error) {
-		calls++
+	original := readlinkPath
+	followedLinks := 0
+	readlinkPath = func(path string) (string, error) {
+		followedLinks++
 		return original(path)
 	}
-	t.Cleanup(func() { lstatPath = original })
+	t.Cleanup(func() { readlinkPath = original })
 
 	entry := filepath.Join(dir, "l10")
 	paths := visitedResolutionPaths(entry)
 	require.Contains(t, paths, entry)
-	require.LessOrEqual(t, calls, 200, "symlink walk expanded beyond the shared hop budget")
+	require.LessOrEqual(t, followedLinks, maxSymlinkDepth, "symlink walk expanded beyond the shared hop budget")
 }
 
 // TestGuestWritableCountsHopsBeforeASymlinkLoop pins that a source resolution
@@ -1117,6 +1117,16 @@ func TestVisitedResolutionPathsHandlesRelativeAndMissingPaths(t *testing.T) {
 	t.Chdir(gone)
 	require.NoError(t, os.Remove(gone))
 	require.Contains(t, visitedResolutionPaths("relative"), "relative")
+}
+
+// TestApplyRemainingComponentsWalksDotParentAndNamedComponents pins that the
+// remaining components after a missing one skip empty and dot components, walk
+// a parent component up from the path so far, and append named components.
+func TestApplyRemainingComponentsWalksDotParentAndNamedComponents(t *testing.T) {
+	dir := t.TempDir()
+	base := filepath.Join(dir, "a", "b")
+	got := applyRemainingComponents(base, []string{"", ".", "..", "c", "d"})
+	require.Equal(t, filepath.Join(dir, "a", "c", "d"), got)
 }
 
 // TestResolveSymlinksReportsTooManyLevels pins that the recursive fallback is

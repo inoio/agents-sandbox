@@ -186,7 +186,7 @@ func TestComputeGroupResolvesARootAgentConfigSymlink(t *testing.T) {
 	require.NoError(t, os.MkdirAll(groupDir, 0o750))
 	require.NoError(t, os.Symlink(shared, agentDir))
 
-	projection, err := ComputeGroup(groupDir)
+	projection, err := ComputeGroup(groupDir, "")
 	require.NoError(t, err)
 	linked := inputAt(t, projection, filepath.Join(agentDir, "opencode-model.json"), KindFile)
 	require.Equal(t, []string{`{"model":"x"}`}, linked.Entries)
@@ -205,7 +205,7 @@ func TestComputeGroupRootSymlinkToNonDirectory(t *testing.T) {
 		require.NoError(t, os.MkdirAll(groupDir, 0o750))
 		require.NoError(t, os.Symlink(target, agentDir))
 
-		projection, err := ComputeGroup(groupDir)
+		projection, err := ComputeGroup(groupDir, "")
 		require.NoError(t, err)
 		input := inputAt(t, projection, agentDir, KindFile)
 		require.Equal(t, []string{`{"model":"x"}`}, input.Entries)
@@ -216,7 +216,7 @@ func TestComputeGroupRootSymlinkToNonDirectory(t *testing.T) {
 		require.NoError(t, os.MkdirAll(groupDir, 0o750))
 		require.NoError(t, os.Symlink("opencode2", filepath.Join(groupDir, "opencode2")))
 
-		_, err := ComputeGroup(groupDir)
+		_, err := ComputeGroup(groupDir, "")
 		require.Error(t, err)
 	})
 }
@@ -331,6 +331,99 @@ func TestComputeGroupTreatsWorkspaceSecretHomeSourcesAsDigestOnly(t *testing.T) 
 	}
 }
 
+// TestComputeGroupTreatsSiblingProjectSecretHomeSourcesAsDigestOnly pins that
+// a group home source under the group root pointing at a sibling project's
+// secret file, directly or through a symlink, never projects its value lines.
+func TestComputeGroupTreatsSiblingProjectSecretHomeSourcesAsDigestOnly(t *testing.T) {
+	const secretValue = "sk-super-secret-sibling-source"
+	base, err := filepath.EvalSymlinks(t.TempDir())
+	require.NoError(t, err)
+	groupRoot := filepath.Join(base, "group")
+	groupDir := filepath.Join(groupRoot, configpaths.ProjectConfigDir)
+	siblingConfig := filepath.Join(groupRoot, "project-b", configpaths.ProjectConfigDir)
+	siblingSecret := filepath.Join(siblingConfig, configpaths.EnvSecretFileName+".yaml")
+	writeGroupFile(t, siblingConfig, configpaths.EnvSecretFileName+".yaml",
+		"API_KEY:\n  value: "+secretValue+"\n  host: api.example.com\n")
+
+	for _, tc := range []struct {
+		name   string
+		source string
+	}{
+		{name: "direct sibling secret path", source: siblingSecret},
+		{name: "relative sibling secret path", source: "../project-b/" + configpaths.ProjectConfigDir + "/" + configpaths.EnvSecretFileName + ".yaml"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			writeGroupFile(t, groupDir, "config.yaml",
+				"home:\n  .profile: {source: "+tc.source+", hook: startup}\n")
+			projection, err := ComputeGroup(groupDir, "")
+			require.NoError(t, err)
+			input := inputAt(t, projection, siblingSecret, KindFile)
+			require.Len(t, input.Entries, 1)
+			require.True(t, strings.HasPrefix(input.Entries[0], "sha256:"), "entries = %q", input.Entries)
+			require.NotContains(t, input.Entries[0], secretValue)
+			var rendered []string
+			for _, projected := range projection.Inputs {
+				rendered = append(rendered, projected.Entries...)
+			}
+			require.NotContains(t, strings.Join(rendered, "\n"), secretValue)
+		})
+	}
+
+	t.Run("symlink alias to sibling secret", func(t *testing.T) {
+		require.NoError(t, os.MkdirAll(groupDir, 0o750))
+		link := filepath.Join(groupDir, "secret-link.yaml")
+		require.NoError(t, os.Symlink(siblingSecret, link))
+		writeGroupFile(t, groupDir, "config.yaml",
+			"home:\n  .profile: {source: secret-link.yaml, hook: startup}\n")
+		projection, err := ComputeGroup(groupDir, "")
+		require.NoError(t, err)
+		input := inputAt(t, projection, link, KindFile)
+		require.Len(t, input.Entries, 1)
+		require.True(t, strings.HasPrefix(input.Entries[0], "sha256:"), "entries = %q", input.Entries)
+		var rendered []string
+		for _, projected := range projection.Inputs {
+			rendered = append(rendered, projected.Entries...)
+		}
+		require.NotContains(t, strings.Join(rendered, "\n"), secretValue)
+	})
+}
+
+// TestComputeGroupGatesSiblingProjectHomeSourceUnderGroupRoot pins that a
+// group home source under the group root but outside the group config dir and
+// the current workspace is still gated by content and keyed as shared group
+// input, so editing it in a sibling project requires approval.
+func TestComputeGroupGatesSiblingProjectHomeSourceUnderGroupRoot(t *testing.T) {
+	base, err := filepath.EvalSymlinks(t.TempDir())
+	require.NoError(t, err)
+	groupRoot := filepath.Join(base, "group")
+	groupDir := filepath.Join(groupRoot, configpaths.ProjectConfigDir)
+	projectA := filepath.Join(groupRoot, "project-a")
+	projectB := filepath.Join(groupRoot, "project-b")
+	require.NoError(t, os.MkdirAll(projectA, 0o750))
+	require.NoError(t, os.MkdirAll(projectB, 0o750))
+	script := filepath.Join(projectB, "hook.sh")
+	writeFile(t, script, "echo v1\n")
+	writeGroupFile(
+		t,
+		groupDir,
+		"config.yaml",
+		"home:\n  .hook: {source: \"../project-b/hook.sh\", hook: startup}\n",
+	)
+
+	projection, err := ComputeGroup(groupDir, projectA)
+	require.NoError(t, err)
+	input := inputAt(t, projection, script, KindFile)
+	require.Equal(t, []string{"echo v1"}, input.Entries)
+	require.Contains(t, projection.groupHomeSources, script)
+	require.NotContains(t, projection.groupWorkspaceSources, script)
+	approval := toApproval(projection)
+
+	writeFile(t, script, "echo v2\n")
+	changed, err := ComputeGroup(groupDir, projectA)
+	require.NoError(t, err)
+	require.False(t, Evaluate(changed, approval).Approved)
+}
+
 // TestGroupSettingEntriesSortsRawKeysAheadOfResolvedValues pins that the raw-key
 // entries and the resolved entries share one sorted list.
 func TestGroupSettingEntriesSortsRawKeysAheadOfResolvedValues(t *testing.T) {
@@ -362,7 +455,7 @@ func TestComputeGroupRejectsNonFiniteLauncherConfigValues(t *testing.T) {
 			groupDir := filepath.Join(t.TempDir(), configpaths.ProjectConfigDir)
 			writeGroupFile(t, groupDir, name, content)
 
-			_, err := ComputeGroup(groupDir)
+			_, err := ComputeGroup(groupDir, "")
 			require.Error(t, err)
 			require.Contains(t, err.Error(), name)
 		})
@@ -377,14 +470,14 @@ func TestGroupApprovalBindsEmptyMappingLauncherSetting(t *testing.T) {
 	groupDir, cp := realGroupLauncherConfigFixture(t, "network:\n  egress-deny:\n    - evil.example\n")
 	writeGroupFile(t, groupDir, "config.yaml", "cpus: 4\n")
 
-	initial, err := ComputeGroup(groupDir)
+	initial, err := ComputeGroup(groupDir, "")
 	require.NoError(t, err)
 	approval := toApproval(initial)
 	require.True(t, Evaluate(initial, approval).Approved)
 	require.Equal(t, []string{"evil.example"}, resolverEgressDeny(t, cp))
 
 	writeGroupFile(t, groupDir, "config.yaml", "cpus: 4\nnetwork:\n  egress-deny: {}\n")
-	changed, err := ComputeGroup(groupDir)
+	changed, err := ComputeGroup(groupDir, "")
 	require.NoError(t, err)
 	require.NotEqual(t, initial.Digest(), changed.Digest())
 	require.False(t, Evaluate(changed, approval).Approved)

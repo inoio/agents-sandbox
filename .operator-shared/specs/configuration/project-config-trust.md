@@ -46,7 +46,7 @@ host-side gate on the project layer.
 - Project-group scopes have a separate per-group content approval using the same projection/evaluation engine,
   recorded in `RootState.group_trust` and never in `RootState.project_trust`. Shared group inputs are keyed by the
   canonical group config dir; workspace-only `home:` source inputs (guest-writable through the current workspace
-  root but not the group config dir) are keyed by both the canonical group config dir and the workspace root, so
+  root but not the group root) are keyed by both the canonical group config dir and the workspace root, so
   approving one project does not overwrite another project's workspace-dependent approval. The projection binds the
   group's first existing launcher config file
   (`config.{yaml,yml,json,jsonc,json5}`, read once as both a `KindLauncherConfig` input and a
@@ -58,16 +58,20 @@ host-side gate on the project layer.
     target, including hook fields (`hook` phase, `order`, `root`, `detached`, `keep-login`). A malformed `home:`
     section fails `ComputeGroup`: applying commands refuse, while non-applying commands warn and ignore the group
     under the existing policy.
-  - **Workspace-root source gating:** each source is resolved by `homeconfig.ResolveManifestSource` against the
+  - **Group-root source gating:** each source is resolved by `homeconfig.ResolveManifestSource` against the
     group's own config dir. A source whose spelled path, resolved path, or any intermediate path visited while
-    resolving its symlinks lies inside the group config dir **or inside the current workspace root** is
-    guest-writable and contributes a `KindFile` content input — including a hook script's source bytes, whose
-    shebang read is gated with the content. A source whose resolution visits neither root is trusted host config:
-    its path and effect are bound by the manifest entry, but its content is not part of group approval.
+    resolving its symlinks lies inside the group root (`filepath.Dir(groupConfigDir)`, covering the group config
+    dir and every sibling project under it) **or inside the current workspace root** is guest-writable and
+    contributes a `KindFile` content input — including a hook script's source bytes, whose shebang read is gated
+    with the content. Sources under the group root are approved under the shared group key because every project
+    sees the same file. A source whose resolution visits neither the group root nor the workspace root is trusted
+    host config: its path and effect are bound by the manifest entry, but its content is not part of group
+    approval.
   - **Guest-writable source edge cases:** a missing or unreadable guest-writable source is approved as absent and
     adds no content input, so provisioning skips it and it cannot appear later in the same command. A source that
-    is one of the group's or the workspace project layer's secret files is represented digest-only, never by value
-    lines; changing a copied secret's value therefore changes the approved digest and asks again.
+    names any project layer's `env.secret` or `env.secret.yaml` — the group's, the current workspace's, or a
+    sibling project's — is represented digest-only, never by value lines; changing a copied secret's value
+    therefore changes the approved digest and asks again.
 
   The guard covers every launcher config candidate, the three env/secret files, and each guest-writable home
   source as exact file roots (matching only the named path, not children, even for a skipped directory), plus one exact subtree root per `<group>/<agent-config-dir>` — not the whole group

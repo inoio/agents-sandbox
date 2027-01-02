@@ -773,11 +773,11 @@ func TestGateApprovesGroupHomeManifestAndReapprovesOnChange(t *testing.T) {
 	requireGroupFileUnchanged(t, workspaceSource, "re-approval gate workspace source", finalWorkspaceSourceBytes)
 }
 
-// TestGateKeepsWorkspaceOnlyGroupHomeApprovalsPerWorkspace pins that approving
-// a group's workspace-only home source in one workspace does not overwrite the
-// approval recorded for another workspace: approving from project A, then
-// project B, then running from project A again needs no prompt.
-func TestGateKeepsWorkspaceOnlyGroupHomeApprovalsPerWorkspace(t *testing.T) {
+// TestGateApprovesSiblingGroupHomeSourceSharedAndReapprovesOnEdit pins that a
+// home source in a sibling project under the group root is gated and approved
+// under the shared group key: approving from project A also approves it for
+// project B, and editing the script in project B asks again in project A.
+func TestGateApprovesSiblingGroupHomeSourceSharedAndReapprovesOnEdit(t *testing.T) {
 	homeDir := t.TempDir()
 	for _, name := range []string{"XDG_CONFIG_HOME", "XDG_CACHE_HOME", "XDG_STATE_HOME", "XDG_DATA_HOME"} {
 		t.Setenv(name, t.TempDir())
@@ -797,14 +797,10 @@ func TestGateKeepsWorkspaceOnlyGroupHomeApprovalsPerWorkspace(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	sourceA := filepath.Join(projectA, "a.txt")
-	sourceB := filepath.Join(projectB, "b.txt")
-	testutil.WriteFile(t, projectA, "a.txt", "a-v1\n")
-	testutil.WriteFile(t, projectB, "b.txt", "b-v1\n")
+	testutil.WriteFile(t, projectB, "hook.sh", "b-v1\n")
 	testutil.WriteYAML(t, groupConfig, "config.yaml", map[string]any{
 		"home": map[string]any{
-			".a-home": sourceA,
-			".b-home": sourceB,
+			".b-home": "../projB/hook.sh",
 		},
 	})
 	configpathstest.WithRealConfigPaths(t)
@@ -828,26 +824,25 @@ func TestGateKeepsWorkspaceOnlyGroupHomeApprovalsPerWorkspace(t *testing.T) {
 	if err := f.gate(t, cmdRun); err != nil {
 		t.Fatalf("gate in project A: %v", err)
 	}
-	if len(prompts) != 1 || !strings.Contains(prompts[0], "a-v1") {
-		t.Fatalf("project A prompts = %d %q, want one naming a-v1", len(prompts), prompts)
+	if len(prompts) != 1 || !strings.Contains(prompts[0], "b-v1") {
+		t.Fatalf("project A prompts = %d %q, want one naming b-v1", len(prompts), prompts)
 	}
 
 	runFrom(projectB)
 	if err := f.gate(t, cmdRun); err != nil {
 		t.Fatalf("gate in project B: %v", err)
 	}
-	if len(prompts) != 2 || !strings.Contains(prompts[1], "b-v1") {
-		t.Fatalf("project B prompts = %d %q, want one naming b-v1", len(prompts), prompts)
+	if len(prompts) != 1 {
+		t.Fatalf("project B prompted for the shared sibling source: %d %q", len(prompts), prompts)
 	}
 
+	testutil.WriteFile(t, projectB, "hook.sh", "b-v2\n")
 	runFrom(projectA)
-	ui.IsInteractiveResult = false
-	ui.SelectFn = func(string, []termio.Choice, string) (string, error) {
-		t.Fatal("prompted for an already approved workspace")
-		return "", nil
-	}
 	if err := f.gate(t, cmdRun); err != nil {
-		t.Fatalf("second gate in project A: %v", err)
+		t.Fatalf("gate in project A after sibling edit: %v", err)
+	}
+	if len(prompts) != 2 || !strings.Contains(prompts[1], "b-v2") {
+		t.Fatalf("project A prompts = %d %q, want a new one naming b-v2", len(prompts), prompts)
 	}
 	if !slices.Contains(groupDirsInEffect(), groupConfig) {
 		t.Errorf("approved group not in effect in project A: %v", groupDirsInEffect())

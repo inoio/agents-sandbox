@@ -822,6 +822,61 @@ func TestReadFileRefusesARelinkedExactFileRootBorrowingAnotherApproval(t *testin
 	}
 }
 
+// TestReadFileRefusesARelinkedParentOfAnApprovedAbsentExactFileRoot pins that
+// an approved-absent exact root records its parent-resolved path key even when
+// the file or its parent is missing at capture, so replacing the parent with a
+// link to another approved source's directory is refused rather than serving
+// that source's approved bytes.
+func TestReadFileRefusesARelinkedParentOfAnApprovedAbsentExactFileRoot(t *testing.T) {
+	for _, tc := range []struct {
+		name          string
+		parentPresent bool
+	}{
+		{name: "parent present", parentPresent: true},
+		{name: "parent missing", parentPresent: false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			base, err := filepath.EvalSymlinks(t.TempDir())
+			require.NoError(t, err)
+			aDir := filepath.Join(base, "a")
+			bDir := filepath.Join(base, "b")
+			if tc.parentPresent {
+				require.NoError(t, os.MkdirAll(aDir, 0o750))
+			}
+			require.NoError(t, os.MkdirAll(bDir, 0o750))
+			aPayload := filepath.Join(aDir, "payload")
+			bPayload := filepath.Join(bDir, "payload")
+			write(t, bPayload, "approved b\n")
+			reads := map[string]Approval{
+				aPayload: {Absent: true},
+				bPayload: ApprovalOf([]byte("approved b\n")),
+			}
+			capturedA := CaptureExactFileRoot(aPayload)
+			capturedB := CaptureExactFileRoot(bPayload)
+			t.Cleanup(InstallWithGroupDirs(
+				nil,
+				[]string{aPayload, bPayload},
+				nil,
+				[]ExactFileRoot{capturedA, capturedB},
+				reads,
+			))
+
+			if tc.parentPresent {
+				require.NoError(t, os.RemoveAll(aDir))
+			}
+			require.NoError(t, os.Symlink(bDir, aDir))
+
+			data, err := ReadFile(aPayload, os.ReadFile)
+			require.ErrorIs(t, err, ErrNotApproved)
+			require.Contains(t, err.Error(), "changed location")
+			if data != nil {
+				t.Errorf("ReadFile(relinked approved-absent exact root) = %q, want no data", data)
+			}
+			require.ErrorIs(t, Violation(), ErrNotApproved)
+		})
+	}
+}
+
 // TestReadFileVerifiesAPathSpelledAcrossASymlinkParentComponent pins that a
 // path whose parent component follows a symlink is normalized to the file the
 // kernel opens, so its approval, exact-file root, and captured location all

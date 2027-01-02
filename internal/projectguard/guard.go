@@ -42,7 +42,7 @@ type guard struct {
 	// installed, so a relinked root is refused even when its new target is
 	// approved for another scope.
 	locations      []rootLocation
-	exactLocations []rootLocation
+	exactLocations []exactRootLocation
 	// groups record the identity of each approved group directory, including
 	// directories with no input yet, so replacing an empty group with a link
 	// to another approved group is refused before a later read can borrow the
@@ -78,13 +78,14 @@ func CaptureGroupDir(dir string) GroupDir {
 type ExactFileRoot struct {
 	path     string
 	location rootLocation
+	key      string
 }
 
 // CaptureExactFileRoot records path's identity now, for
 // InstallWithGroupDirs. Capture it while computing the source's projection,
 // before approval can be followed by a replacement.
 func CaptureExactFileRoot(path string) ExactFileRoot {
-	return ExactFileRoot{path: identitySpelling(path), location: locationOf(path)}
+	return ExactFileRoot{path: identitySpelling(path), location: locationOf(path), key: absolute(path)}
 }
 
 var (
@@ -157,23 +158,29 @@ func InstallWithGroupDirs(
 	for _, root := range roots {
 		expanded = append(expanded, rootForms(root)...)
 	}
-	capturedExact := make(map[string]rootLocation, len(exactFileLocations))
+	capturedExact := make(map[string]ExactFileRoot, len(exactFileLocations))
 	for _, root := range exactFileLocations {
 		if root.path != "" {
-			capturedExact[identitySpelling(root.path)] = root.location
+			capturedExact[identitySpelling(root.path)] = root
 		}
 	}
 	var expandedExact []string
-	var exactLocations []rootLocation
+	var exactLocations []exactRootLocation
 	for _, root := range exactFileRoots {
 		forms := exactFileRootForms(root)
 		captured, hasCaptured := capturedExact[identitySpelling(root)]
 		for _, form := range forms {
 			expandedExact = append(expandedExact, form)
 			if hasCaptured {
-				exactLocations = append(exactLocations, captured)
+				exactLocations = append(exactLocations, exactRootLocation{
+					location: captured.location,
+					key:      captured.key,
+				})
 			} else {
-				exactLocations = append(exactLocations, locationOf(form))
+				exactLocations = append(exactLocations, exactRootLocation{
+					location: locationOf(form),
+					key:      absolute(form),
+				})
 			}
 		}
 	}
@@ -358,7 +365,10 @@ func (g *guard) relocated(lexicalPath, path string) bool {
 	}
 	if index := g.exactRootIndex(path); index >= 0 {
 		want := g.exactLocations[index]
-		if want.known && locationOf(path) != want {
+		if want.key != absolute(path) {
+			return true
+		}
+		if want.location.known && locationOf(path) != want.location {
 			return true
 		}
 	}
@@ -387,6 +397,14 @@ type rootLocation struct {
 	known    bool
 	resolved string
 	dev, ino uint64
+}
+
+// exactRootLocation pairs an exact-file root's captured location with its
+// parent-resolved path key, which stays defined when the file or its parent
+// was missing at capture.
+type exactRootLocation struct {
+	location rootLocation
+	key      string
 }
 
 func locationOf(root string) rootLocation {

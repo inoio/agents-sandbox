@@ -262,8 +262,9 @@ interrupted `ready` hook. Run `agents-sandbox stop` and start it again to rerun 
 
 Project-group `home:` entries and hooks follow the same rules, with their relative sources resolved against the
 declaring group directory. The group's `home:` manifest and the guest-writable sources it copies (a source whose
-spelled path, resolved path, or any intermediate path it resolves through is inside the group config dir or the
-workspace directory) are approved per group under [Shared project groups]({% link configuration/launcher.md %}#shared-project-groups):
+spelled path, resolved path, or any intermediate path it resolves through is inside the group directory, including
+its `.agents-sandbox/` and every sibling project under it, or the workspace directory) are approved per group under
+[Shared project groups]({% link configuration/launcher.md %}#shared-project-groups):
 an unapproved group's home mappings and hooks are omitted (previews and non-applying commands warn about the group,
 applying commands ask or refuse without a terminal). The launcher never writes a project group's config or
 home-source files automatically; `config provision --target` explicitly materializes the approved home files and

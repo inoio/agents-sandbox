@@ -152,14 +152,15 @@ Group scopes are approved by content per group directory, separately from projec
 applying command under a group (`run`, `shell`, `build`, `image build`) lists its shared inputs and asks you to
 approve them; a change to the group's launcher config file or its `home:` manifest entries, a change to a
 guest-writable home source it copies (a source whose spelled path, resolved path, or any intermediate path it
-resolves through is inside the group config directory (`<group>/.agents-sandbox/`) or the workspace directory,
-including a hook script's content), a change to its `env` values, a change to its secret names, hosts, header
+resolves through is inside the group directory (`<group>/`, including its `.agents-sandbox/` and every sibling
+project under it) or the workspace directory, including a hook script's content), a change to its `env` values,
+a change to its secret names, hosts, header
 fields, or dangerous flags, or any added, removed, or changed file under its agent config directories asks again,
 while a secret `value` change does not — unless that secret file is itself copied by a group `home:` entry, where
 the approved file digest changes and asks again (a non-interactive applying command then refuses). Shared group
 inputs are approved per canonical group directory; a home source that is guest-writable only through the current
 workspace directory is approved per group directory and workspace, so approving one project does not clear another
-project's approval. A home source outside the group config and workspace directories is trusted host config and its
+project's approval. A home source outside the group and workspace directories is trusted host config and its
 content is not part of group approval. Approved inputs are read only as
 approved: a command refuses if the group launcher config file, an agent config file, or a guest-writable home source
 is added, changed, or removed while it runs, rather than reading unapproved content. A group with no projected
