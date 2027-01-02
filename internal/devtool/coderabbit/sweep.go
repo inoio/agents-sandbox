@@ -48,6 +48,7 @@ type sweepPullRequest struct {
 	Number       int        `json:"number"`
 	IsDraft      bool       `json:"isDraft"`
 	HeadRefOid   string     `json:"headRefOid"`
+	HeadRefName  string     `json:"headRefName"`
 	BaseRefName  string     `json:"baseRefName"`
 	Author       gh.User    `json:"author"`
 	Labels       []gh.Label `json:"labels"`
@@ -55,11 +56,12 @@ type sweepPullRequest struct {
 }
 
 type sweepCandidate struct {
-	number       int
-	head         string
-	ready        bool
-	changedFiles int
-	headEpoch    int64
+	number         int
+	head           string
+	ready          bool
+	commentTrigger bool
+	changedFiles   int
+	headEpoch      int64
 }
 
 type sweepCheck struct {
@@ -163,7 +165,7 @@ func (r *sweepRun) runPass() int {
 	r.sortEligible()
 	if r.options.List {
 		for _, candidate := range r.eligible {
-			if candidate.ready {
+			if candidate.commentTrigger {
 				r.messagef("PR #%d: would comment @coderabbitai review", candidate.number)
 			} else {
 				r.messagef("PR #%d: would label review-ready", candidate.number)
@@ -287,7 +289,7 @@ func (r *sweepRun) discoverCandidates() int {
 	output, err := r.deps.GH.Run(
 		r.ctx,
 		"pr", "list", "--state", "open", "--limit", strconv.Itoa(sweepOpenLimit),
-		"--json", "number,isDraft,headRefOid,baseRefName,author,labels,changedFiles",
+		"--json", "number,isDraft,headRefOid,headRefName,baseRefName,author,labels,changedFiles",
 	)
 	if err != nil {
 		return r.fail("could not list open PRs: " + firstLine(commandErrorText(err)))
@@ -299,23 +301,35 @@ func (r *sweepRun) discoverCandidates() int {
 	if len(pullRequests) >= sweepOpenLimit {
 		return r.fail("open PRs reach the 1000-row limit")
 	}
+	openHeadBranches := make(map[string]struct{}, len(pullRequests))
+	for _, pullRequest := range pullRequests {
+		if pullRequest.HeadRefName != "" {
+			openHeadBranches[pullRequest.HeadRefName] = struct{}{}
+		}
+	}
 	r.candidates = r.candidates[:0]
 	for _, pullRequest := range pullRequests {
-		if !r.isCandidate(pullRequest) {
+		if !r.isCandidate(pullRequest, openHeadBranches) {
 			continue
 		}
+		ready := hasLabel(pullRequest.Labels, reviewReadyLabel)
 		r.candidates = append(r.candidates, sweepCandidate{
-			number:       pullRequest.Number,
-			head:         pullRequest.HeadRefOid,
-			ready:        hasLabel(pullRequest.Labels, reviewReadyLabel),
-			changedFiles: pullRequest.ChangedFiles,
-			headEpoch:    0,
+			number:         pullRequest.Number,
+			head:           pullRequest.HeadRefOid,
+			ready:          ready,
+			commentTrigger: ready || !sweepBaseAllowsLabel(pullRequest.BaseRefName),
+			changedFiles:   pullRequest.ChangedFiles,
+			headEpoch:      0,
 		})
 	}
 	return 0
 }
 
-func (r *sweepRun) isCandidate(pullRequest sweepPullRequest) bool {
+func sweepBaseAllowsLabel(base string) bool {
+	return base == "main" || strings.HasPrefix(base, "release/")
+}
+
+func (r *sweepRun) isCandidate(pullRequest sweepPullRequest, openHeadBranches map[string]struct{}) bool {
 	if pullRequest.IsDraft {
 		return false
 	}
@@ -323,8 +337,10 @@ func (r *sweepRun) isCandidate(pullRequest sweepPullRequest) bool {
 	if author != r.login || sweepBotAuthorPattern.MatchString(author) {
 		return false
 	}
-	if pullRequest.BaseRefName != "main" && !strings.HasPrefix(pullRequest.BaseRefName, "release/") {
-		return false
+	if !sweepBaseAllowsLabel(pullRequest.BaseRefName) {
+		if _, isStackMember := openHeadBranches[pullRequest.BaseRefName]; !isStackMember {
+			return false
+		}
 	}
 	if hasLabel(pullRequest.Labels, sweepReviewChurnLabel) {
 		return false
@@ -748,7 +764,7 @@ func (r *sweepRun) triggerSelected(selected sweepCandidate) int {
 		r.messagef("nothing: PR #%d is already landing or not open", selected.number)
 		return 0
 	}
-	if selected.ready {
+	if selected.commentTrigger {
 		return r.commentOrPreview(selected)
 	}
 	return r.labelOrPreview(selected)
