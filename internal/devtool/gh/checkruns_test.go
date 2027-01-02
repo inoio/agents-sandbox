@@ -85,6 +85,44 @@ func TestCheckRunsDecodesNullableStartedAt(t *testing.T) {
 	}
 }
 
+func TestCommitCheckRunsPaginatesAndDecodesApp(t *testing.T) {
+	const commit = "0123456789abcdef0123456789abcdef01234567"
+	var calls []string
+	runner := RunnerFunc(func(_ context.Context, args ...string) (string, error) {
+		calls = append(calls, strings.Join(args, " "))
+		switch {
+		case strings.HasSuffix(args[1], "&page=1"):
+			var runs []string
+			for id := int64(1); id <= 100; id++ {
+				runs = append(runs, checkRunJSON(id, "2026-12-29T15:21:59Z"))
+			}
+			return `{"total_count":101,"check_runs":[` + strings.Join(runs, ",") + `]}`, nil
+		case strings.HasSuffix(args[1], "&page=2"):
+			return `{"total_count":101,"check_runs":[` +
+				`{"id":101,"name":"lint","status":"completed","conclusion":"success",` +
+				`"started_at":"2026-12-29T15:22:00Z","app":{"id":15368,"slug":"github-actions"}}]}`, nil
+		default:
+			t.Fatalf("unexpected path: %s", args[1])
+			return "", nil
+		}
+	})
+
+	runs, err := CommitCheckRuns(context.Background(), runner, commit)
+	if err != nil {
+		t.Fatalf("CommitCheckRuns: %v", err)
+	}
+	if len(runs) != 101 || runs[100].App.ID != 15368 || runs[100].App.Slug != "github-actions" {
+		t.Fatalf("runs = %d, last app = %+v; want 101 runs with app id and slug", len(runs), runs[100].App)
+	}
+	wantPrefix := fmt.Sprintf(
+		"api repos/{owner}/{repo}/commits/%s/check-runs?filter=all&per_page=100&page=",
+		commit,
+	)
+	if len(calls) != 2 || calls[0] != wantPrefix+"1" || calls[1] != wantPrefix+"2" {
+		t.Fatalf("calls = %v, want pages 1 and 2 at %s", calls, wantPrefix)
+	}
+}
+
 func TestCheckRunsReadError(t *testing.T) {
 	wantErr := errors.New("gh: rate limited")
 	runner := RunnerFunc(func(_ context.Context, _ ...string) (string, error) {

@@ -42,7 +42,7 @@ func TestNarrowRoleSurfaces(t *testing.T) {
 		Analyse,
 	)
 	assertAssignable[func(context.Context, PromptUI, state.Key, bool) bool](OfferUnfinished)
-	assertAssignable[func(termio.Logger, Summary)](printSummary)
+	assertAssignable[func(termio.Logger, Summary, string)](printSummary)
 	assertAssignable[func(termio.Logger, state.Key, state.LearnSession) bool](discardUnfinished)
 	assertAssignable[func(interactiveUI) bool](interactive)
 	assertAssignable[func(exitPromptUI, string, bool) (string, error)](chosenExit)

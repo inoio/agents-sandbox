@@ -1236,6 +1236,9 @@ func describeConsents(consents []transfer.Consent) string {
 			) + ")"
 		case transfer.ConsentSecurity:
 			what = "the security setting " + consent.Integration
+			if consent.Effect != "" {
+				what += " (" + consent.Effect + ")"
+			}
 		case transfer.ConsentModelMove:
 			what = "moving the model from " + consent.Integration + " to " + consent.Provider +
 				"; prompts and code then go to " + consent.Provider
@@ -1268,10 +1271,7 @@ func boundedConsentCommand(text string) string {
 
 // permissionModeMeaning says what the agent does without asking in a mode.
 func permissionModeMeaning(mode string) string {
-	if mode == "dontAsk" {
-		return "the agent denies what it would ask for and runs what your allow rules permit"
-	}
-	return "the agent edits files without asking"
+	return transfer.ClaudeDefaultModeMeaning(mode)
 }
 
 // fileExists reports whether path names an existing file system entry.

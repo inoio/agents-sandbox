@@ -22,7 +22,7 @@ transformations and non-semantic comment removal. There is no silent provider-on
 Learn mode is default-off: it runs through the `experimental.learn-mode` setting
 (`AGENTS_SANDBOX_EXPERIMENTAL_LEARN_MODE`) or `run --learn` ([activation](../learn-mode.md)). Inside it, the strict boundary is **opt-in**: `experimental.strict-config-transfer`
 (`AGENTS_SANDBOX_EXPERIMENTAL_STRICT_CONFIG_TRANSFER`, default off) routes an agent that has a reviewed
-policy (opencode2, claude-code, codex) through it; off, and for every agent without a policy, the heuristic sanitizer stays the
+policy (opencode2, claude-code, codex, pi) through it; off, and for every agent without a policy, the heuristic sanitizer stays the
 transfer, so the "no heuristic fallback" target holds only for an opted-in agent. The switch covers both the host
 seed and the after-run write-back, `config learn` included. Codex write-back saves changed plain settings, the
 reviewed security settings named in its [config contract](#codex-configtoml), and a new provider with its key and
@@ -84,6 +84,10 @@ model, a model moved to another provider, provider entries, keys and targets, an
 additions below still ask. The remaining
 compared settings stay fixed against
 the launcher-provisioned effect. Uncompared rows cannot redirect data, run code, or widen access.
+
+A loosening a session made is asked on write-back: its own line, default No, naming the effect, never answered by
+`Save all`. A save is refused only for what one line cannot be judged by: programs, literal credentials, and a changed
+endpoint or key of an existing provider. Telemetry switches get no exception.
 
 Write-back uses the import's shared numbered selection for each eligible changed part of the managed config. It lists
 the setting name, the escaped redacted value of the leaves the write will hold when that value and name can be shown
@@ -187,12 +191,14 @@ structural and secrecy checks.
   change that can (provider entries and keys, `model`, `small_model`, `websearch.provider`) needs the consent
   below. An addition a consent covers is admitted. A new provider is absent from both the baseline and the
   current launch config; for claude-code any of its key, auth token or base URL there makes it existing, and a
-  second credential refuses. All three harnesses save a new provider with its key; a changed endpoint or key of
-  an existing provider refuses. Choosing a subset of parts does not bypass these whole-unit refusals.
+  second credential refuses. Every policy with a write-back saves a new provider with its key; a changed endpoint or key of
+  an existing provider refuses. For pi the new provider's entry is a change of its own `models.json`, so the save names it
+  per file beside the settings and its selector over it is the asked change; a provider entry the seed imported is one
+  the baseline already holds. Choosing a subset of parts does not bypass these whole-unit refusals.
 - **Unreviewed settings.** A path no row reviews and no user pattern covers does not refuse the write-back unless a fixed
   endpoint comparison covers it. It is set
   aside at its topmost path without reading what is below it, so its content is never copied unless the user chooses its line; the managed file keeps
-  its own until then. A table that only held such settings goes with them. A changed or added unreviewed setting is offered as its own asked line in the save selection (above), selected whole when the user chooses it, off by default and never taken by `Save all`. Choosing its line never removes a table entry the current config holds: a change that saving would lose one, at any depth, is not offered, and a list is saved as one value, so a list the session shortened is saved shorter. A literal credential inside it, including under a nested credential-like key, cannot be chosen; a credential helper or a setting whose policy effect runs a program cannot be chosen either, and a helper under an unreviewed path is detected without being saved. An unreviewed line is offered only while the config still holds it as the baseline does and the patch would keep it: a setting changed since the baseline, an empty object over a saved non-empty one, and one the write would drop are reported and not offered. An unreviewed setting that is not offered, such as a policy-left-out row, a known program, a credential helper, codex's unreviewed `approval_policy`, or one whose name or complete redacted value cannot be shown safely, is named in a warning; a segment that is no plain name, reads as a secret, or holds a credential of the unit shows as `<key N>`. The rest of a compared group that holds one (`mcp`) stays fixed, and removing one there
+  its own until then. A table that only held such settings goes with them. A changed or added unreviewed setting is offered as its own asked line in the save selection (above), selected whole when the user chooses it, off by default and never taken by `Save all`. Choosing its line never removes a table entry the current config holds: a change that saving would lose one, at any depth, is not offered, and a list is saved as one value, so a list the session shortened is saved shorter. A literal credential inside it, including under a nested credential-like key, cannot be chosen; a credential helper or a setting whose policy effect runs a program cannot be chosen either, and a helper under an unreviewed path is detected without being saved. An unreviewed line is offered only while the config still holds it as the baseline does and the patch would keep it: a setting changed since the baseline, an empty object over a saved non-empty one, and one the write would drop are reported and not offered. An unreviewed setting that is not offered, such as a policy-left-out row, a known program, a credential helper, codex's unreviewed `approval_policy` values other than `never`, or one whose name or complete redacted value cannot be shown safely, is named in a warning; a segment that is no plain name, reads as a secret, or holds a credential of the unit shows as `<key N>`. The rest of a compared group that holds one (`mcp`) stays fixed, and removing one there
   still refuses, since the digest baseline cannot tell it from a reviewed one. A path the policy refuses still refuses
   the unit, and so does a changed path a user pattern covers. A credential helper is never saved: the write-back leaves
   it out like an unreviewed setting, and a list holding one whole, so an unchanged one blocks no save. Under a user
@@ -441,6 +447,44 @@ upper-case hex of the exact (server name, header name) pair so folding server or
 keeps the name its declaration or offer names. A server with `oauth.clientSecret`, `oauth.authServerMetadataUrl`, or
 `auth.provider` is left out (the secret goes to a metadata-selected or provider-credential endpoint); stdio servers'
 `command`, `args`, `cwd`, and `env` are fixed left out with the `runs a program` reason. `$schema` drops.
+
+### pi write-back
+
+pi is a write-back policy from #1461 whose unit is the `ConfigUnit` above and whose managed file is `settings.json`,
+so the save writes reviewed `settings.json` rows alone and keeps `models.json` and `mcp.json` in
+`UnitFiles`. The session's candidate walks the unit through the shared boundary; the baseline drops what pi records
+about its own use (the state keys read-back shares) at both ends, so a state-only rewrite of the merged file writes
+nothing. pi reads providers and MCP servers from its provider and MCP files alone, so a `providers` or `mcpServers`
+table the session's `settings.json` holds that differs from the baseline's refuses the save (`writeback-changed`)
+ahead of its rows: such a table walked out of the merged document would also keep the changed key and header checks
+of those files' rows from deciding, and a table the baseline already holds as `settings.json`
+carries it keeps its row walk.
+The rows carry the save shapes above:
+reviewed preferences save themselves preselected, and so do an added restriction (`images.blockImages: true`) and a
+`defaultTools` change that holds the baseline's list and appends only `-` entries after it, or a fresh list that
+holds only removals where the baseline records none — pi resolves a list by replacing the set it starts with with
+its plain names and applying `+name` and `-name` in order, so such a list keeps what pi starts from and removes the
+named tools; every other difference asks as one consent: a plain or `+name` entry the baseline's list does not
+hold — it rewrites either the narrow set the import installed or widens what pi runs, in a held list or a fresh
+one — a reordering the fold answers differently, `["+bash","-bash"]` re-spelled to `["-bash","+bash"]`, and
+removals appended against the baseline's empty list, which pi resolves to its own empty start and which re-grounds
+pi to its default (`read`, `bash`, `edit`, `write`) instead of narrowing it, so the session's `["read"]` cannot
+become `["read","bash","edit","write"]` and no `+grep` enters a fresh list unasked; any change at `defaultProjectTrust` and `enableAnalytics`, a removal of a
+restriction, and a changed endpoint, key or header of a provider or MCP server entry the baseline holds refuse the
+unit (`writeback-changed`) unless a consent admits it, and a project-trust word nobody reviewed beside the
+baseline-held value refuses too, since pi reads an unknown project-trust word as its default, ask; switching image
+blocking off asks individually, beside a selector — `defaultProvider`, a `defaultModel` pair, a qualified `enabledModels`
+entry, a provider-qualified `modelThinkingLevels` key, the provider entry the baseline lacks, or the credential the
+baseline holds no key for — changed to a provider whose provider-file entry the baseline holds none of: the consent
+names the provider without a host, because pi's endpoint comes from its provider file, and a header credential's
+consent names the derived secret and its host. An uncompared list row whose
+element pi matches wider than one provider (`enabledModels`) offers its whole value as one asked line; a value whose
+key or value cannot be shown safely is named in the left-out warning instead. `extensions`, the settings pi fixed out
+on import, and `skills` naming host paths are left out of every save as their own policy left-out, and the settings
+nobody reviewed are offered as asked lines unchanged. Every other change of `models.json` and `mcp.json` — a
+provider's display name, `api` or `authHeader`, a server's flag — is a change of its file, so
+`withoutOtherMembers` names it per file with the *only settings in `settings.json` are saved* warning and it does not
+block the reviewed settings.
 
 ### Model names and endpoint paths
 
@@ -805,7 +849,9 @@ One summary per unit, on the strict host seed only, after the secret, hook and p
   new file at the locked walk refuses the unit.
 - **Without `ChooseSettings`.** The CLI's setup menu needs a terminal, so only another caller omits it. The unit
   installs only when every listed setting is recommended for taking over; otherwise the
-  refusal names the others and `--setup`.
+  refusal names the others and `--setup`. A setting whose refusal is marked `NotRead` (one the harness does not read, or
+  a claude-code projected state-file MCP server, which only the summary's choice can take over) is left out and reported
+  instead of refusing the unit.
 - **Dry runs.** The dry run before the secret, hook and plugin questions answers the summary with everything that can be
   taken over and approves every plain-text collision, so a setting is not dropped merely because nobody was asked.
 
@@ -854,8 +900,8 @@ baseline and carried. Its rows were checked against the claude-code 2.1.358 rele
   `cleanupPeriodDays` (0-3650), `permissions.allow|ask|deny` (printable strings up to 200 runes) and
   `permissions.defaultMode` in `default`, `acceptEdits`, `plan`, `dontAsk`, `auto`, `bypassPermissions`, and `$schema`
   with SchemaStore's claude-code URL. `auto` and `bypassPermissions` loosen, so the summary leaves them out. The
-  write-back admits the same modes, so an imported one does not block a later save, and refuses a session that brings
-  in `auto` or `bypassPermissions` (`importOnlySettings`).
+  write-back admits the same modes, and a session's change to either is asked with its effect named, default No, never
+  answered by `Save all`; an imported one does not block a later save.
 - **What claude-code saves itself.** `editorMode` (`normal`, `vim`), `tui` (`default`, `fullscreen`), `effortLevel`
   (`low` to `xhigh`), `modelSettings.<model>.effortLevel` and `.autoCompactWindow` (100000 or more, or `auto`),
   `preferredNotifChannel` (`auto`, `terminal_bell`, `iterm2`, `iterm2_with_bell`, `kitty`, `ghostty`,
@@ -886,9 +932,10 @@ baseline and carried. Its rows were checked against the claude-code 2.1.358 rele
   never-offered, never-saved treatment) and
   `env.ANTHROPIC_CUSTOM_HEADERS` refuse the
   setting (`excluded-path`), whatever a consent or saved pattern says; the [import summary](#import-summary) leaves it out.
-  The `mcpServers` table refuses too (`value-outside-domain`), with the meaning
-  `claude-code does not read servers from settings.json`: the import never offers the table's servers and lists them as
-  not imported, and no program check or node proposal reaches them. The write-back still leaves a session's table to the
+  The `mcpServers` table of settings.json refuses too (`value-outside-domain`), with the meaning
+  `claude-code does not read servers from settings.json`: the import never offers that table's servers from settings.json
+  and lists them as not imported, and no program check or node proposal reaches them; the state file's servers are
+  imported by the [MCP server contract](#claude-code-mcp-servers) instead. The write-back still leaves a session's table to the
   user tier, so the table is not refused there for being unread; the pattern and baseline checks apply as for any unreviewed setting. `hooks`, `statusLine` and every other path, the `env` table's other entries
   included, are unreviewed: each is taken over or left out in the import summary. A permission rule that assigns a long token (`NAME=<20+ characters>`)
   and a model name that is one long hex or base64 run are refused as secrets in disguise.
@@ -981,8 +1028,8 @@ baseline and carried. Its rows were checked against the claude-code 2.1.358 rele
   `ANTHROPIC_BASE_URL` compare exactly, so a redirected endpoint or a typed key never carries; `permissions.defaultMode`
   may change but not disappear (`CompareHeld`). A rule list is a flat array of strings, in the seed and the write-back
   alike. Every other reviewed setting is free. Consent is individual: each rule added to `allow` (`ConsentPermission`)
-  and a `defaultMode` other than `plan` that differs from the baseline (`ConsentPermissionMode`; an absent baseline
-  mode counts as `default`); the finding names them and asks
+  and a `defaultMode` other than `plan` that differs from the baseline (`ConsentPermissionMode`, worded by the mode's
+  effect in `claudeDefaultModeEffects`; an absent baseline mode counts as `default`); the finding names them and asks
   as a whole, defaulting to Skip. A new provider — no key, token or base URL in the baseline or current launch
   config — is asked as one part with its key, endpoint and model; a second credential refuses, and when any of the
   three already exists, changing one refuses the whole save. An `env` credential that holds the entry's own
@@ -996,6 +1043,51 @@ baseline and carried. Its rows were checked against the claude-code 2.1.358 rele
 - Under the strict seed `managedConfigPresent` ignores env-secret files for claude-code too, as for opencode2.
 - The strict seed reaches `settings.json` through the unit even though the heuristic seed and the read-back withhold it
   (`readback.unclassifiedConfigFiles`); the withholding stands for every other path.
+
+### claude-code MCP servers
+
+The strict claude-code host seed imports the user- and local-scope MCP servers of `~/.claude.json`, the file a host
+`CLAUDE_CONFIG_DIR` moves. The file is read with a plain host read that follows the path and is bounded by
+`configread.MaxBytes`; a relative `CLAUDE_CONFIG_DIR` resolves against the directory agents-sandbox was launched in, as
+Claude Code does. A missing file reads as nothing; an unreadable, over-bound or non-JSON file imports no server and is
+reported without content. The decode is the standard library's strict JSON into the top-level `mcpServers` table and
+`projects[<root>].mcpServers`, where `<root>` is the checkout bound as `/workspace`; local wins per server name. Only
+those two tables leave the file: no other project's entry is read into the projection, and nothing else of the file is
+copied, logged, shown or hashed. `~/.claude.json` is never a read-back or write-back path and is not a `ConfigUnit`
+file; the projection is a synthetic document the policy accepts beside `settings.json` in the same strict walk and
+summary.
+
+The projection is `{"mcpServers": {...}}`, reviewed by the claude-code strict policy and installed at
+`<per-slug scope>/claude/mcp.json`; provisioning merges `mcp.json` from the launcher scopes into the VM's
+`~/.claude.json` user-scope servers. An existing managed `mcp.json` is never overwritten. The menu offers "Learn from my
+host setup" when the only host config is a server in either scope; the source hash covers the canonical projection
+only, so Claude Code's state writes to the rest of the file do not change it. No state file, or no servers, leaves the
+offer silent and the report empty.
+
+Each server is taken over or left out in the import summary, one line per server, with its scope and its command or URL.
+Admitted members are `type`, `command`, `args`, `env`, `url`, `headers`; a server with any other member
+(`headersHelper`, `oauth`, unknown ones) is left out and named. `type` is one of `stdio`, `http`, `streamable-http`,
+`sse`, `ws`, and a server needs a `command` or a `url`. A `command` runs a program and is never preselected; the
+`seed_programs.go` program and Node checks apply. A remote `url` follows the shared `remoteMCPHost` rule with codex:
+`https`, a literal DNS host, no userinfo, query, fragment or dollar expansion; claude-code leaves references in it out.
+A literal credential in `env`, `url` or `args` leaves the server out, with a message naming `env.secret.yaml` and
+`${NAME}`: no host scopes it. Whole `${NAME}` references in `env` stay and resolve from the sandbox environment and are
+no secret dependency; any `${VAR:-default}`, `{env:NAME}` or other reference in `env`, and any `${NAME}` or other
+reference in `url`, `command` or `args`, leaves the server out. A header on the reviewed plain-header list
+(`readback.IsPlainPiHeaderName`) travels as written and leaves the server out when its value holds a credential or
+reference. Every other header holds a credential whatever its name says, and follows the [MCP header token
+rules](#opencode-2-mcp-header-tokens) with `remoteMCPHost` as the host rule: a literal is stored under the same
+`MCP_<SERVER>_…` name and the copy holds `${NAME}`; a whole `${NAME}` needs a declaration or the secret offer, with any
+placeholder, since claude-code expands it from its environment; `{env:NAME}` and `${VAR:-default}` leave the server out.
+A server left out stores no secret. Literal credentials of the projection join the [screened values](#screened-values),
+also for a server left out, read from the projection only; a left-out server stays on the host and is named with its
+reason.
+
+Without a terminal (`ChooseSettings` nil) the projection's servers are left out and reported as `NotRead` while
+`settings.json` still imports; no empty `mcp.json` is installed. The strict write-back reads neither `~/.claude.json`
+nor `mcp.json`; the `mcpServers` table of `settings.json` stays refused as
+[above](#claude-code-settingsjson). Without `strict-config-transfer`, step 1's not-imported note stays and no server is
+imported.
 
 ### codex `config.toml`
 
@@ -1075,10 +1167,9 @@ rust-v0.180.0. Profile files (`<name>.config.toml`) are not copied.
 - **Write-back.** The strict policy saves changed `model`, `review_model`, reasoning settings, `model_verbosity`,
   `hide_agent_reasoning`, `show_raw_agent_reasoning`, `file_opener`, the reviewed `tui.*` settings,
   `features.shell_tool`, and the reviewed security values: `sandbox_mode` with its three values,
-  `approval_policy = "on-request"`, and `web_search` with its reviewed values. Those three settings are one save part
-  and every changed value is an asked line, off by default, since they change each other's meaning.
-  `approval_policy = "never"` stays unreviewed: an added value is named and left out, with it the other changes of
-  that part, and replacing a reviewed value with it refuses the whole save. `approval_policy = "untrusted"` and non-string `approval_policy` values, including a
+  `approval_policy = "on-request"` or `"never"`, and `web_search` with its reviewed values. Those three settings are one save part
+  and every changed value is an asked line, off by default, since they change each other's meaning; the line for
+  `approval_policy = "never"` says that codex then runs commands without asking. `approval_policy = "untrusted"` and non-string `approval_policy` values, including a
   `granular` table, refuse. Removing `sandbox_mode`, `approval_policy` or `web_search` refuses the whole save. Size
   limits and other reviewed `features` are named and left out. A setting's removal is not written. Every other
   reviewed setting is fixed: changing or removing `model_provider`, a `model_providers` entry, or another fixed row
@@ -1089,8 +1180,8 @@ rust-v0.180.0. Profile files (`<name>.config.toml`) are not copied.
   id absent from the baseline and the current launch config — is asked
   as one part holding its `model_providers.<id>` entry, `model_provider` and model; a literal token becomes the
   secret its `env_key` names, and the write-back carries the token's path and the renamed `env_key` path through
-  patch and checks. Unreviewed settings are offered as asked lines like other harnesses; `approval_policy = "never"`
-  stays unreviewed and is named and left out; Codex-owned `[projects]`, `[notice]`,
+  patch and checks. Unreviewed settings are offered as asked lines like other harnesses; other unreviewed
+  `approval_policy` values are named and left out; Codex-owned `[projects]`, `[notice]`,
   `tui.model_availability_nux`, `tui.screen_reader_detection_done`, and the whole `[hooks]` table are removed from both baseline and candidate, while the
   managed file keeps its own state. A saved model or review
   model also requires its launch-time `model_provider` and configured provider entry, if any, to remain as the baseline

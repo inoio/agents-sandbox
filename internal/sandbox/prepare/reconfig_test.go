@@ -414,6 +414,84 @@ func TestResolveReconfigDecisionRecreatesOnContentIDSwitch(t *testing.T) {
 	assertRebuildReason(t, f.ui, imageChangeLabel)
 }
 
+// TestResolveReconfigDecisionNamesTheChangedImageDigest pins that a later run
+// which only changed the runner-image digest under the same reference names
+// the old and new digest in the rebuild warning.
+func TestResolveReconfigDecisionNamesTheChangedImageDigest(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+
+	const slug = "testproj"
+	ref := naming.RunnerImageRef(slug, "opencode2")
+	f := newReconfigFixtureForImage(t, ref, launcherLiveMounts(1024, 16384, "vol"), nil)
+	persisted := matchingHomeState(network.Policy{})
+	persisted.ImageDigest = "sha256:old"
+	info := image.ImageInfo{
+		Ref:      ref,
+		Identity: naming.ImageIdentity{Slug: slug, Agent: "opencode2"},
+		Digest:   "sha256:new",
+	}
+
+	decision, err := readAndResolveReconfigDecision(
+		context.Background(),
+		f.client,
+		f.volumes,
+		state.Key{Slug: slug, Agent: "opencode2"},
+		options.RunOptions{Agent: "opencode2"},
+		info,
+		f.homeVol,
+		persisted,
+		f.cfs,
+		f.ui,
+	)
+	if err != nil {
+		t.Fatalf("resolveReconfigDecision: %v", err)
+	}
+	if !decision.Recreate {
+		t.Fatal("expected a recreate when the image digest changes")
+	}
+	assertRebuildReason(t, f.ui, "image: sha256:old → sha256:new")
+}
+
+// TestResolveReconfigDecisionClampsTheNamedMemoryToTheHostMaximum pins that the
+// memory named in the rebuild warning is what the recreated VM boots with: a
+// request above the host's maximum is shown clamped to it.
+func TestResolveReconfigDecisionClampsTheNamedMemoryToTheHostMaximum(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	restore := hostfigures.OverrideTotalMemoryGiBForTest(func() int { return 16 })
+	t.Cleanup(restore)
+
+	handle := &msbtest.MockSandboxHandle{
+		Cfg: &msb.SandboxConfig{
+			Image: "img:tag", CPUs: 4, MemoryMiB: 4096, MaxMemoryMiB: 8192,
+		},
+		Mounts: launcherLiveMounts(1024, 16384, "vol"),
+	}
+	handle.ConnectSb = &msbtest.MockSandbox{}
+	client := &msbtest.MockMsbClient{}
+	client.GetSandboxFn = func(context.Context, string) (msb.SandboxHandle, error) {
+		return handle, nil
+	}
+	msbtest.WithMsbMock(t, client)
+	ui := termiotest.NewTestMock(t)
+	f := reconfigFixture{
+		client:  client,
+		volumes: volume.NewManager(docker.Get()),
+		ui:      &ui,
+		cfs:     loadOpencodeConfigFiles(t, &ui),
+		homeVol: "vol",
+	}
+	opts := options.RunOptions{Agent: "opencode2", Memory: "32G"}
+
+	recreate, err := f.decide(t, opts, matchingHomeState(opts.Network))
+	if err != nil {
+		t.Fatalf("resolveReconfigDecision: %v", err)
+	}
+	if !recreate {
+		t.Fatal("expected a recreate for a memory raise above the boot maximum")
+	}
+	assertRebuildReason(t, f.ui, "memory above boot maximum: 4096M → 16384M")
+}
+
 // TestResolveReconfigDecisionReusesVMOnSameContentIdentity pins the tolerance
 // side: a live VM persisted under the name spelling of the desired identity is
 // reused, so the content-addressing change alone never recreates an existing VM.

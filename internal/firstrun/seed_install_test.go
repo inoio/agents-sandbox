@@ -636,3 +636,78 @@ func TestInstallPreconditionsRefuseAnInvalidGroupSecretFile(t *testing.T) {
 
 	require.False(t, run.installPreconditionsHold(policy, nil))
 }
+
+func TestExistingCopiesSkipsUnsupportedAndProjectionlessClaudeMCP(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	paths := claudeMCPPaths{ConfigPaths: configpaths.Get(), root: "/home/you/work/widget"}
+	policy, ok := transfer.PolicyFor("claude-code")
+	require.True(t, ok)
+
+	t.Run("an unsupported entry before a supported one", func(t *testing.T) {
+		targetDir := t.TempDir()
+		writeHostFile(t, targetDir, "notes.txt", "plain")
+		writeHostFile(t, targetDir, "settings.json", `{}`)
+		run := seedRun{agentName: claudeCodeName, targetDir: targetDir}
+
+		require.Equal(t, []string{filepath.Join(targetDir, "settings.json")}, run.existingCopies(policy))
+	})
+
+	t.Run("another agent keeps its mcp.json", func(t *testing.T) {
+		targetDir := t.TempDir()
+		writeHostFile(t, targetDir, claudeMCPFile, `{}`)
+		run := seedRun{agentName: "opencode2", strict: true, targetDir: targetDir, paths: paths}
+
+		require.Equal(t, []string{filepath.Join(targetDir, claudeMCPFile)}, run.existingCopies(policy))
+	})
+
+	t.Run("a skipped projectionless mcp.json does not stop later entries", func(t *testing.T) {
+		targetDir := t.TempDir()
+		writeHostFile(t, targetDir, claudeMCPFile, `{}`)
+		writeHostFile(t, targetDir, "settings.json", `{}`)
+		run := seedRun{
+			agentName: claudeCodeName, strict: true, paths: paths,
+			hostHome: t.TempDir(), targetDir: targetDir,
+		}
+
+		require.Equal(t, []string{filepath.Join(targetDir, "settings.json")}, run.existingCopies(policy))
+	})
+}
+
+func TestClaudeMCPProjectionPresentRequiresEveryGuardAndAServer(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	paths := claudeMCPPaths{ConfigPaths: configpaths.Get(), root: "/home/you/work/widget"}
+	hostHome := t.TempDir()
+	writeClaudeState(t, hostHome, `{"mcpServers":{"docs":{"command":"npx"}}}`)
+
+	t.Run("every guard holds", func(t *testing.T) {
+		run := seedRun{
+			agentName: claudeCodeName, strict: true, paths: paths, hostHome: hostHome,
+		}
+		require.True(t, run.claudeMCPProjectionPresent())
+	})
+	t.Run("another agent", func(t *testing.T) {
+		run := seedRun{agentName: "opencode2", strict: true, paths: paths, hostHome: hostHome}
+		require.False(t, run.claudeMCPProjectionPresent())
+	})
+	t.Run("not strict", func(t *testing.T) {
+		run := seedRun{agentName: claudeCodeName, strict: false, paths: paths, hostHome: hostHome}
+		require.False(t, run.claudeMCPProjectionPresent())
+	})
+	t.Run("no paths", func(t *testing.T) {
+		run := seedRun{agentName: claudeCodeName, strict: true, paths: nil, hostHome: hostHome}
+		require.False(t, run.claudeMCPProjectionPresent())
+	})
+	t.Run("no host home", func(t *testing.T) {
+		cwd := t.TempDir()
+		t.Chdir(cwd)
+		writeClaudeState(t, cwd, `{"mcpServers":{"docs":{"command":"npx"}}}`)
+		run := seedRun{agentName: claudeCodeName, strict: true, paths: paths, hostHome: ""}
+		require.False(t, run.claudeMCPProjectionPresent())
+	})
+	t.Run("no projected server", func(t *testing.T) {
+		run := seedRun{
+			agentName: claudeCodeName, strict: true, paths: paths, hostHome: t.TempDir(),
+		}
+		require.False(t, run.claudeMCPProjectionPresent())
+	})
+}

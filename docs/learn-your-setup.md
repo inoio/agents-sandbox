@@ -79,14 +79,15 @@ value. Fix what it names and run `agents-sandbox run --setup` again;
 The import and everything a learning session saves go to your per-slug user config
 (`~/.config/agents-sandbox/<repo-slug>/`), shared by every clone of the repository. The import stores a credential it
 recognises as a secret in the per-slug `env.secret.yaml`, and the config holds a reference to it rather than the
-value. Logins are not imported — sign in inside the sandbox.
+value. Logins are not imported — sign in inside the sandbox. When a host import succeeds without a key, the setup
+output says before the session starts that no key was imported and codex may ask for a sign-in.
 
 | Agent | The import copies | A learning session saves |
 | --- | --- | --- |
 | opencode2 | `opencode.json` and `opencode.jsonc` together or not at all; `config.json` is ignored | The settings the session changed in `opencode.jsonc`; a key the session added or changed becomes a secret |
-| Claude Code | The reviewed rows of `~/.claude/settings.json`; the hooks you choose; an `ANTHROPIC_API_KEY` or `ANTHROPIC_AUTH_TOKEN` becomes a secret | The settings the session changed in `settings.json` |
+| Claude Code | The reviewed rows of `~/.claude/settings.json`; the MCP servers of `~/.claude.json`, their header tokens as secrets; the hooks you choose; an `ANTHROPIC_API_KEY` or `ANTHROPIC_AUTH_TOKEN` becomes a secret | The settings the session changed in `settings.json` |
 | Codex | `~/.codex/config.toml` whole or not at all; the hooks you choose from it and from `~/.codex/hooks.json` | What the session changed in the model and reasoning settings, `file_opener`, the reviewed TUI settings, and `features.shell_tool`; the security settings you switch on; and a new provider with its key |
-| pi | The reviewed rows of `~/.pi/agent/settings.json` and the reviewed providers of `~/.pi/agent/models.json` | Nothing: the reviewed save for pi has not landed, so a session's changed pi setting is reported instead. What pi records about itself (its changelog version, its `deviceId` and `trackingId`) is not a change |
+| pi | The reviewed rows of `~/.pi/agent/settings.json`, the reviewed providers of `~/.pi/agent/models.json`, and the reviewed remote servers of `~/.pi/agent/mcp.json` | The settings the session changed in `settings.json`: the reviewed preferences and any added restriction, with a tools change that does not spell the baseline's tool list asked about first, and a selector changed to a provider the session introduced, asked about too; a changed provider endpoint, key or server URL refuses the whole save, and every other change in those two files is named per file and left out. A `providers` or `mcpServers` table the session wrote into `settings.json`, which pi reads from its other two files alone, refuses the save when it differs from what agents-sandbox provisioned. What pi records about itself (its changelog version, its `deviceId` and `trackingId`) is not a change |
 | Every other agent | The default copy of the config files the agent's merge reads | A managed copy of each config file the session created or changed |
 
 The reviewed rows apply when `experimental.strict-config-transfer` is `true`. With it off, and for every other agent,
@@ -129,9 +130,9 @@ document: member and element order survive, but comments and the original format
 
 With `experimental.strict-config-transfer` set to `true` (off by default), the opencode2 copy follows a reviewed
 transfer policy (checked against opencode2 v2.7.0). The setting covers the first-run copy and the configuration saved
-after a learning session. claude-code and [codex](#codex-config) have policies of their own. pi imports a reviewed list
-too, but saves nothing, because its reviewed save has not landed; the after-run reports a session's changed pi setting
-instead. Every other agent uses the default copy in both cases. `opencode.json` and
+after a learning session. claude-code and [codex](#codex-config) have policies of their own, and so does pi: its
+save covers the settings of `~/.pi/agent/settings.json` and asks before it introduces a provider the session's
+provider file does not already carry. Every other agent uses the default copy in both cases. `opencode.json` and
 `opencode.jsonc` are copied together or not at all. `config.json` is not copied: opencode2 no longer reads it (verified
 on v2.6.6), so the import ignores it even when it is malformed. Any other `opencode*` file is reported and not copied.
 
@@ -165,7 +166,8 @@ For claude-code the setting covers the first-run copy of `~/.claude/settings.jso
 changes in it (see [What it proposes](#what-it-proposes)). The copy admits `model`, `theme`, `verbose`, `includeCoAuthoredBy`,
 `cleanupPeriodDays`, `$schema` with the SchemaStore address, the `permissions` rule lists (`allow`, `ask`, `deny`) and
 the `permissions.defaultMode` values `default`, `acceptEdits`, `plan` and `dontAsk`. `auto` and `bypassPermissions` are
-listed with what they do and left out unless you switch them on; a learning session never saves a change to either. An `ANTHROPIC_API_KEY` or `ANTHROPIC_AUTH_TOKEN` in the `env` table becomes a
+listed with what they do and left out unless you switch them on; a learning session asks about a change to either,
+naming the effect, with the line under **Leave out**. An `ANTHROPIC_API_KEY` or `ANTHROPIC_AUTH_TOKEN` in the `env` table becomes a
 secret scoped to the endpoint's host and to the one header claude-code sends it in; the file then holds the
 `${NAME}` placeholder. The host is `api.anthropic.com`, or the host of your `ANTHROPIC_BASE_URL` when that is a plain
 `https` URL (a lowercase DNS name, no port, userinfo or query). A base URL on another host, such as a gateway's, or
@@ -183,10 +185,30 @@ taken over and saved: `editorMode`, `tui`, `effortLevel`, the effort level and a
 `promptSuggestionEnabled`, `respectGitignore`, `awaySummaryEnabled`, `idleCompaction`, `precomputeCompactionEnabled` or
 `spinnerTipsEnabled`.
 `hooks`, `statusLine` and any other entry are yours to decide in the
-[import summary](#choosing-what-to-import) — except the `mcpServers` table: Claude Code does not read servers from
-settings.json, so the import never offers it and lists it as not imported. The reviewed rows were checked against
-claude-code 2.1.358 (the mutable settings reference and SchemaStore schema checked 2026-12-30; no immutable 2.1.358
-schema snapshot is published).
+[import summary](#choosing-what-to-import) — except the `mcpServers` table of `settings.json`: Claude Code does not read
+servers from settings.json, so the import never offers it and lists it as not imported. The reviewed rows were checked
+against claude-code 2.1.358 (the mutable settings reference and SchemaStore schema checked 2026-12-30; no immutable
+2.1.358 schema snapshot is published).
+
+The same switch imports the user-scope MCP servers of `~/.claude.json` (under `CLAUDE_CONFIG_DIR` when set; a relative
+value resolves against the directory you start agents-sandbox in) and the local-scope servers of this checkout, local
+winning per name. Only those two server tables leave the file. The import takes over each server as a summary line with
+its scope and its command or URL, and writes the chosen servers to `claude/mcp.json` in the per-slug config, which the
+launcher merges into the VM's `~/.claude.json`. A server with `type`, `command`, `args`, `env`, `url` or `headers` is
+reviewed; a server with any other member such as `headersHelper` or `oauth` is left out and named. A command runs a
+program and is not preselected. A remote `url` must be `https` with a literal DNS host, no userinfo, query or fragment.
+A literal credential in `env`, `url` or `args` leaves the server out, as does a reference in `url`, `command`, `args` or
+a `${VAR:-default}` or `{env:NAME}` in `env`; a whole `${NAME}` in `env` stays and resolves from the sandbox
+environment. A reviewed plain header (`Accept`, `X-Title`, and the few like them) is copied as it is; one whose value is
+a credential or reference leaves the server out. Every other header counts as a credential: a token, optionally after
+`Bearer`, `Basic` or `Token`, becomes a secret such as `MCP_<SERVER>_TOKEN`, scoped to the server's host and that
+header, and the copy holds `${NAME}`. A `${NAME}` you already use needs a secret of that name in `env.secret.yaml`; the
+import offers to create it from your host environment. This needs an `https` URL with a DNS name on port 443; otherwise,
+and for any other header value, the server is left out with the reason. A file that is unreadable, over its size bound
+or not JSON imports no server and is named without its content. An existing `claude/mcp.json` is never overwritten.
+Without a terminal the `settings.json` settings still import and the state-file servers are left out and listed as not
+imported. The menu also offers "Learn from my host setup" when the only host config is such a server, and the recorded
+decision's hash covers only the projected servers, so Claude Code's other state writes do not re-open the menu.
 
 ### Choosing what to import
 
@@ -278,15 +300,15 @@ listed under is the directory to copy the host skill into, and for a local plugi
 into. A line that already says how to add its part stands for that instruction, and the footer's edit applies where a
 line names none. A long list is cut off per file. The list is not saved to a file.
 
-claude-code: the list also covers the MCP servers of `~/.claude.json`, the file a host `CLAUDE_CONFIG_DIR` moves; a
-relative one resolves against the directory you start agents-sandbox in. One line names each server Claude Code holds
-there in user scope, and the ones it holds for this checkout in local scope; a name that looks like a secret is
-withheld, and such a server's line names no server. To add one in the sandbox, run
+claude-code: with `experimental.strict-config-transfer` on, the import takes over the MCP servers of `~/.claude.json`
+(or under `CLAUDE_CONFIG_DIR` when set) and writes them to the per-slug `claude/mcp.json`; servers left out there, and
+with the strict switch off every server of that file, are listed here. With the strict switch off one line names each
+server Claude Code holds there in user scope and the ones it holds for this checkout in local scope; a name that looks
+like a secret is withheld, and such a server's line names no server. To add one in the sandbox, run
 `claude mcp add --scope user --transport http <name> <url>` there, or put it in a launcher `claude/mcp.json` (see
 [Claude Code MCP servers]({% link configuration/agent.md %}#claude-code-mcp-servers)).
-Only the server names are read out of the file; a file agents-sandbox cannot read — unreadable, over its size
-bound, or not JSON — adds only a line that says that, with no names, and an import that reports an error adds no
-line.
+With the strict switch on, an unreadable, over-bound or non-JSON file imports no server and adds only a line that says
+it could not be read, with no content and no names. An import that reports an error adds no state-file line.
 
 ### Settings that run a program
 
@@ -515,9 +537,10 @@ With `experimental.strict-config-transfer` on, agents-sandbox saves changed `mod
 `model_reasoning_effort`, `plan_mode_reasoning_effort`, `model_reasoning_summary`, `model_verbosity`,
 `hide_agent_reasoning`, `show_raw_agent_reasoning`, `file_opener`, the reviewed TUI settings (`tui.theme`,
 `tui.animations`, `tui.show_tooltips`, `tui.vim_mode_default`), and `features.shell_tool` from a Codex session, and the
-reviewed security settings: `sandbox_mode` with its three values, `approval_policy = "on-request"`, and `web_search`
-with its reviewed values. The security settings are offered as one choice and start under **Leave out** until you switch
-them on, because they change each other's meaning. For the same reason, if agents-sandbox cannot save one of the changed
+reviewed security settings: `sandbox_mode` with its three values, `approval_policy = "on-request"` or `"never"`, and
+`web_search` with its reviewed values. The security settings are offered as one choice and start under **Leave out** until
+you switch them on, because they change each other's meaning; `approval_policy = "never"` names that codex then runs
+commands without asking, and **Save all** does not take it. For the same reason, if agents-sandbox cannot save one of the changed
 security settings, it saves none of them and names them. It names and leaves out size limits and other reviewed `features`. A
 removed setting is not removed from your managed config.
 
@@ -526,9 +549,8 @@ is asked as one choice with its `model_provider` and model; a literal token beco
 limited to `authorization`, and requires port 443 as on import.
 Every other reviewed setting is fixed. If the session changes or removes an existing `model_provider`, `model_providers`
 entry, or another fixed setting, agents-sandbox saves nothing from that session. Removing `sandbox_mode`, `approval_policy` or
-`web_search` refuses the whole save too, and so does replacing a reviewed value with `approval_policy = "never"`.
-`approval_policy = "never"` stays unreviewed: an added value is named and left out, and `approval_policy = "untrusted"` or
-a non-string `approval_policy`, such as a `granular` table, refuses the save. The `profile` selector and the full
+`web_search` refuses the whole save too, and so does `approval_policy = "untrusted"` or a non-string `approval_policy`,
+such as a `granular` table. Other unrecognized `approval_policy` values are named and left out. The `profile` selector and the full
 `profiles` table are fixed too, so any session change under them refuses the whole save. Profile `openai_base_url` and
 `chatgpt_base_url`, provider `auth`, and MCP or telemetry header helpers also refuse the save. Settings agents-sandbox
 has not reviewed are offered as asked lines in the save selection, like opencode2 and Claude Code; a setting that
@@ -593,6 +615,52 @@ again later, delete the imported `hooks.json`, `config.toml` and `hooks/`, and r
 Deleting the imported files does not remove the hooks from the sandbox: `~/.codex/hooks.json`, `~/.codex/hooks/` and
 codex's trust stay on the home volume, and the hooks keep running. To stop them, also delete `~/.codex/hooks.json` in the
 sandbox, or reset the home volume.
+
+### pi settings
+
+This applies to pi when `experimental.strict-config-transfer` is `true`. The first-run copy follows a policy reviewed
+against pi 1.12.0 (pi 1.12.0's own published schema and sources), file by file for `settings.json`,
+`models.json`, and `mcp.json`, read together:
+
+- Copied from `settings.json` are the preferences pi documents (theme, TUI and output chrome, timeouts, compaction,
+  notices, markdown and codemode switches, and the thinking budgets), the model selectors it starts from, and
+  restrictions: `images.blockImages: true`, `defaultProjectTrust: never`, a `defaultTools` list with `-tool` or
+  `!pattern` removals, and `extensions` entries that only disable or exclude pi's own extensions. What pi records about
+  its own use (`lastChangelogVersion`, the radius intro marker, its extension changelog versions, `deviceId`, and
+  `trackingId`) and the `$schema` link are dropped, and the import says so.
+- A selector names one provider pi builds in and the provider file imports: `defaultProvider`, a qualified `enabledModels`
+  entry and the provider-qualified entries of a `defaultModel` pair or a `modelThinkingLevels` key are taken over or
+  asked about, and a provider outside that set is never copied silently. Unqualified list entries ask, because pi
+  resolves them against every provider it has.
+- The provider file reviews provider entries (`name`, `baseUrl`, `api` over the chat APIs pi runs, `apiKey`, and
+  headers), with the endpoint rules the [provider endpoints](#provider-endpoints) section describes for localhost and
+  host-gateway routes, and the fields pi composes or routes around (`compat`, `oauth`, image model overrides, sampling
+  tables, per-model `baseUrl`, `cost.tiers`) left out with their reason. An `apiKey` or credential header travels as a
+  secret like any other provider key.
+- The MCP file reviews remote HTTP servers with a plain `url` (`type` `http` or `streamable-http`), their `enabled`,
+  `exposure`, `toolExposure`, `description`, `timeout` and `protocol` fields, and their headers; stdio servers are left
+  out with the reason `runs a program`, and so are `oauth.clientSecret`, `auth.provider`, and pi's own auth metadata. A
+  plain server imports; you sign in inside the sandbox.
+- Host-side settings are never copied: `packages`, `httpProxy`, the legacy `apiKeys`, `sessionDir`, the shell
+  settings, `externalEditor`, `npmCommand`, the `prompts` and `themes` trees, and a `skills` array of host paths.
+
+pi's own settings and a learning session's save come from the same list: pi's own records drop from both sides
+before the comparison. The reviewed preferences and any added restriction are preselected; introducing a provider the
+baseline did not hold and switching pi's image blocking off start under **Leave out** until you switch them on, and a
+tools change that does not spell the baseline's tool list — bringing a tool back or switching pi's inactive tools
+on, replacing the narrowed set with a wider one, or reordering the `+name` and `-name` entries pi applies in order —
+asks there too instead of installing the new start set unasked. Appending `-` entries to that list, or to the list
+agents-sandbox recorded none of, saves itself, and against the baseline's empty list such appends ask instead, since
+pi resolves the empty list to no tools and the removals against its default. Losing
+a restriction, widening pi's project trust or analytics, or moving pi's project trust to a word agents-sandbox has
+not reviewed while the save covers its value (pi would read the unknown word as its own default, ask) refuses the
+whole save, and a changed endpoint, key or header of a provider or MCP server the launch baseline holds rejects the
+save too, so no write-back copies a credential you typed in. A `providers` or `mcpServers` table the session wrote
+into `settings.json`, which pi reads from its other two files alone, refuses the save when it differs from what
+agents-sandbox provisioned, so the changed key and header checks of those two files always decide their own rows.
+Every other change in `models.json` or `mcp.json`, such as a
+provider's display name or a server's flag, is named per file with the *only settings in `settings.json` are saved*
+warning and left out, beside the changes that do save.
 
 ### opencode2 MCP servers and plugins
 
@@ -725,7 +793,7 @@ them installed again in the sandbox.
 A file with a line such as `export OPENAI_API_KEY=...` is skipped, and a skill holding one is skipped whole. So is a
 skill with a file other than Markdown that is not text, such as an image, because it cannot be checked for secrets. To
 use a skipped skill, copy it yourself or use
-[drop-in provisioning]({% link configuration/agent.md %}#drop-in-provisioning-opt-in). For opencode2, Claude Code, and Codex, a file or
+[drop-in provisioning]({% link configuration/agent.md %}#drop-in-provisioning-opt-in). For opencode2, Claude Code, Codex, and pi, a file or
 hook script is also left out when it holds the value of a host variable your config names (`{env:NAME}`, `${NAME}`,
 Codex's `env_key` or `bearer_token_env_var`) or of a credential written in the config, and agents-sandbox names the file and the variable. Values
 shorter than eight bytes and variables that hold the path of a directory are not searched. A symlink into your home, such as a dotfiles
@@ -765,7 +833,7 @@ including the final file or skill directory, prevents that copy; agents-sandbox 
 because of the symlink. At a symlink-free destination, it copies a file or skill as a whole only if no managed copy exists in your user
 or project config, and names each one it leaves in place. A copy to a symlink-free destination can replace a file of the
 same path that you or the agent created in the sandbox. Nothing is copied where that would displace a legacy agent config
-directory. For opencode2, Claude Code, and Codex,
+directory. For opencode2, Claude Code, Codex, and pi,
 nothing is copied while a config file of
 yours on the host cannot be read, because it could not be checked for your secrets.
 
@@ -820,8 +888,8 @@ certificate; if a private CA intercepts your host's egress, see the
 [Observation channel]({% link configuration/networking.md %}#observation-channel) settings.
 
 Set up your agent as you normally would — sign in to a provider, add an API key, reach a private endpoint — and use it.
-When you exit at an interactive terminal, agents-sandbox reports what it learned. If it recorded a learning session, it
-offers four choices:
+When you exit at an interactive terminal, agents-sandbox reports what it learned, including a line that names the
+per-slug config dir the settings are saved in. If it recorded a learning session, it offers four choices:
 
 | Choice | What it does |
 | --- | --- |
@@ -885,14 +953,16 @@ so every clone of it shares the same settings. It proposes:
   repository's other agents keep their policy and are not locked to hosts only this agent needs. A
   tunnel whose every TLS handshake failed stays in the set as a conservative fallback, but does not count as verified
   service use. A tunnel still known only by IP is not added. The review lists every destination, and the entries you
-  already allow, before you apply it. Under the strict-hostname mode a hostname rule admits only an intercepted
-  connection, so the lock also sets the agent's `intercept-tls: on` unless interception is already on or `disable-strict`
-  is set. When the agent is signed in (claude-code, codex, opencode2, pi, kimi-code, qwen-code, or grok-build), the
+  already allow, before you apply it. A hostname entry works on plain HTTP, and on HTTPS connections the sandbox
+  decrypts and re-encrypts to verify the host name, so the lock also sets the agent's `intercept-tls: on` unless it
+  is already on or `disable-strict` is set. When the agent is signed in (claude-code, codex, opencode2, pi, kimi-code,
+  qwen-code, or grok-build), the
   lock also keeps the host its sign-in renews its token at, even if this session did not renew it, so the agent does
   not lose access once its token expires. The review marks these as kept for the agent's login. A host your current
   policy does not let through is not added: a warning after the review names it, so you can allow it yourself or sign
   in again later; for a host your `network.egress-deny` blocks, it tells you to narrow that entry, and it names a
-  host your `network.tls-bypass` keeps denied while interception is on. Beside a proposed
+  host your `network.tls-bypass` keeps blocked while the sandbox decrypts and re-encrypts connections. Beside a
+  proposed
   lock, the same warning names a sign-in whose renewal host learn mode does not know, which your policy then lets
   through only if it lists the host;
 - a static secret for each credential it can attribute to a destination. In pi's `models.json` and `mcp.json` and in
@@ -969,6 +1039,24 @@ so every clone of it shares the same settings. It proposes:
   `permissions.defaultMode`, a warning names the setting and the other settings are still saved. Start a new learning
   session to change it. For Codex, a model or review model also stays out when its `model_provider` or configured provider
   entry no longer matches the launch baseline.
+
+  For pi, with the same setting on, the session's `~/.pi/agent/settings.json` is compared with what agents-sandbox
+  provisioned, and the reviewed settings the session changed are saved into the per-slug `settings.json`: pi's own
+  preferences beside whatever restriction the session added, and a selector changed to a provider whose entry the
+  session's `models.json` introduces is asked about first (the question names the provider, not a host, since the
+  endpoint comes from its provider file). Switching pi's inactive tool on and switching its image blocking off are
+  asked about in the same way, and so is a tools change that does not spell the baseline's tool list — bringing a
+  tool back, switching pi's inactive tools on, replacing the narrowed set with a wider one, or reordering the
+  `+name` and `-name` entries pi applies in order — while appending `-` entries to it, or to a list agents-sandbox
+  recorded none of, saves itself. A change that removes a restriction, widens pi's project trust or its analytics, or
+  changes the endpoint, key or header of a provider or MCP server the launch baseline holds refuses the whole save,
+  and so does a `providers` or `mcpServers` table the session wrote into `settings.json` that differs from what
+  agents-sandbox provisioned, since pi reads those tables from its other two files alone.
+  The settings pi refuses on import — `packages`, foreign extensions, the proxy and shell settings, and what pi
+  records about its own use — are named and left out beside a save, and the settings agents-sandbox has not reviewed
+  are offered as their own asked lines. Every other change of `models.json` and `mcp.json`, such as a provider's
+  display name or a server's flag, is named per file with the message *only settings in `settings.json` are saved*
+  and left out, and does not block the reviewed settings.
 
   For opencode2 and Claude Code, a key the session added or changed in the agent's config is stored as a secret only with the selected setting
   that holds it: the selection line covers both, and a refused config or a line left out stores no key. A key of an opencode2 provider entry that the session left as it was provisioned is stored on its own. If an

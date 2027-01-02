@@ -58,6 +58,14 @@ redundant code either: dropping it would ignore an error, so record it as equiva
 - **`INTEGER_INCREMENT` / `INTEGER_DECREMENT` / `ARITHMETIC_BASE` on a defensive `http.Client{Timeout: …}`** cannot be
   observed against a local server that answers immediately, and the value is not a contract. Record it:
   `// gomutants:disable-next-line INTEGER_INCREMENT,INTEGER_DECREMENT,ARITHMETIC_BASE reason="…"`.
+- **A string `+=` onto a field the record literal already filled dies to a prefix assertion.** Unlike the accumulator
+  trap (Traps below), one pass suffices because the receiver starts non-empty — but the assertion must pin the base
+  text: a Contains check matching only the appended notice (`interceptionFinding`'s bypassed-hosts write) passes under
+  `=`.
+- **A sentinel `if x > 0` guard (zero means unknown) carries two boundary mutants that need two distinct cases.**
+  `>`→`>=` (`CONDITIONALS_BOUNDARY`) is observable only at `x == 0`, where the clamp becomes a clamp to zero
+  (`reconfig`'s `HostMaxMemoryMiB`); `0`→`1` (`INTEGER_INCREMENT`) is observable only at `x == 1`, where the real code
+  clamps to one and the mutant skips the clamp. No single case kills both.
 
 ### Traps
 
@@ -448,6 +456,19 @@ redundant code either: dropping it would ignore an error, so record it as equiva
 - **An error re-wrapped with `%w` still satisfies `errors.Is` to its inner sentinel, so an "unwrapped return" contract
   needs a different assertion.** `readSecretFileAt` promises a guard refusal and an absent file are returned unwrapped;
   `errors.Is` accepts the re-wrapped form too, so pin the wrapper's absence (the message no longer starts with `read `).
+- **A zero-value return on a row decision can be equivalent through its caller's rewrite.** `rowTable.decide` turns an
+  `Allow` returned at a `saveLeftOut` row into the same unreviewed left-out decision it leaves a returned `unreviewed()`
+  at (its `case Allow` builds that decision from `unreviewed()` itself), so pi's left-out rows' write-back
+  `unreviewed()` returns cannot change any decided value under `RETURN_ZERO`; record them naming the caller's rewrite,
+  after hand-applying the mutant and confirming the package's tests pass. Pin the branch's visible outcomes — the seed
+  refusal beside a `nil` context and the left-out mark beside a write-back context — so the branch keeps its direct
+  tests and later sweeps report on it.
+- **A walk's own tier-value check repeats a row's refusal, so an equivalent surface test cannot separate them.** The
+  transfer visitor's unreviewed-value handling refuses a reference (`ReasonUnauthorizedReference`) the same way a row's
+  `refuseNonString` does, so pi's project-trust row's `holdsReference` removal survived a seed test asserting that very
+  refusal — under the mutant the walk still refused the leaf, one branch later. Assert the row decision itself (the
+  reference refuses before any baseline lookup, instead of falling to `unreviewed()`), and keep the surface refusal only
+  as documentation.
 
 ### Operational
 

@@ -218,9 +218,9 @@ var strictPiSeedJourney = Journey{
 		And(StepAssertVMHoldsOnlyAPlaceholderFor(piSeedAccessKeyEnvVar, piSeedAccessValue)),
 		When(StepSendPrompt(piSeedPrompt)),
 		Then(StepAssertReplyShown()),
-		// The seed proposes no save: pi's write-back does not exist until the
-		// reviewed save lands, so the user answers the exit prompt with
-		// Discard, which writes nothing.
+		// The seed proposes no save: the session's settings change is pi's own
+		// state, which the baseline and candidate hold state-free, so the user
+		// answers the exit prompt with Discard, which writes nothing.
 		When(StepQuit()),
 		And(StepChooseExit(exitDiscardKey)),
 	},
