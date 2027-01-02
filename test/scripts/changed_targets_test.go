@@ -1097,6 +1097,85 @@ func TestMakefileDevtoolHandoff(t *testing.T) {
 	}
 }
 
+// TestChangedLoopBuildsDevtoolOnce pins that the fast loops build cmd/devtool
+// once into a temp directory and export DEVTOOL to their children, instead of
+// rebuilding the launcher for every devtool-consuming target.
+func TestChangedLoopBuildsDevtoolOnce(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name string
+		args []string
+	}{
+		{"local", []string{"check-local-changes"}},
+		{"branch", []string{"check-branch-changes", "PR=123"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			repo := New(t)
+			launcher, err := os.ReadFile(filepath.Join(repositoryRoot(t), "scripts", "devtool.sh"))
+			if err != nil {
+				t.Fatalf("read devtool launcher: %v", err)
+			}
+			makefile, err := os.ReadFile(filepath.Join(repositoryRoot(t), "Makefile"))
+			if err != nil {
+				t.Fatalf("read Makefile: %v", err)
+			}
+			repo.Write("Makefile", string(makefile))
+			repo.Write("scripts/devtool.sh", string(launcher))
+			repo.Write("ci/check-changelog.sh", "#!/bin/sh\nexit 0\n")
+			for _, relative := range []string{"scripts/devtool.sh", "ci/check-changelog.sh"} {
+				if err := os.Chmod(filepath.Join(repo.Dir(), relative), 0o755); err != nil {
+					t.Fatalf("chmod %s: %v", relative, err)
+				}
+			}
+			repo.Commit("base")
+
+			binDir := t.TempDir()
+			goLog := filepath.Join(t.TempDir(), "go.log")
+			devtoolLog := filepath.Join(t.TempDir(), "devtool.log")
+			goStub := "#!/bin/sh\n" +
+				"set -eu\n" +
+				"printf '%s\\n' \"$*\" >> \"$FAKE_GO_LOG\"\n" +
+				"out=\n" +
+				"while [ \"$#\" -gt 0 ]; do\n" +
+				"  if [ \"$1\" = -o ]; then out=\"$2\"; shift 2; else shift; fi\n" +
+				"done\n" +
+				"if [ -n \"$out\" ]; then\n" +
+				"  mkdir -p \"$(dirname \"$out\")\"\n" +
+				"  printf '%s\\n' '#!/bin/sh' 'printf \"%s\\n\" \"$0\" >> \"$FAKE_DEVTOOL_LOG\"' 'exit 0' > \"$out\"\n" +
+				"  chmod 755 \"$out\"\n" +
+				"fi\n"
+			testutil.WriteExecutable(t, filepath.Join(binDir, "go"), []byte(goStub))
+
+			result := runMakeTarget(t, repo.Dir(), map[string]string{
+				"DEVTOOL":          "",
+				"FAKE_GO_LOG":      goLog,
+				"FAKE_DEVTOOL_LOG": devtoolLog,
+				"PATH":             binDir + string(os.PathListSeparator) + envOption("PATH"),
+			}, tc.args...)
+			assertStatus(t, result, 0)
+
+			var builds []string
+			for _, line := range strings.Split(readText(t, goLog), "\n") {
+				if strings.Contains(line, "build -tags microsandbox_ffi_path") && strings.Contains(line, "./cmd/devtool") {
+					builds = append(builds, line)
+				}
+			}
+			if len(builds) != 1 {
+				t.Fatalf("devtool builds = %d, want 1:\n%s", len(builds), readText(t, goLog))
+			}
+			devtoolLines := strings.Split(strings.TrimSpace(readText(t, devtoolLog)), "\n")
+			if len(devtoolLines) < 2 {
+				t.Fatalf("devtool executions = %d, want at least 2:\n%s", len(devtoolLines), readText(t, devtoolLog))
+			}
+			builtDir := filepath.Dir(devtoolLines[0])
+			if _, err := os.Stat(builtDir); !os.IsNotExist(err) {
+				t.Fatalf("devtool temp dir %s still exists after loop: err=%v", builtDir, err)
+			}
+		})
+	}
+}
+
 // TestChangedLoopsPropagateChangelogPresenceFailure pins that an empty target
 // selection fails when the changelog-presence child fails, instead of printing
 // "no changed files" and exiting zero.
@@ -1344,10 +1423,12 @@ func TestCheckBranchChangesPrintsCoveragePatchReminder(t *testing.T) {
 				runner,
 				[]byte("#!/usr/bin/env bash\nset -euo pipefail\nexit "+testCase.runnerExit+"\n"),
 			)
+			devtool := filepath.Join(dir, "devtool")
+			testutil.WriteExecutable(t, devtool, []byte("#!/bin/sh\nexit 0\n"))
 			result := runMakeTarget(
 				t,
 				dir,
-				map[string]string{"CHECK_RUNNER": runner},
+				map[string]string{"CHECK_RUNNER": runner, "DEVTOOL": devtool},
 				"check-branch-changes",
 				"BASE="+testCase.base,
 			)

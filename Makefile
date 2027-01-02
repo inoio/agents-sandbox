@@ -784,7 +784,14 @@ verify:
 # means the script succeeded and found none. The changelog-presence check always
 # runs beside the selected targets: the presence rule otherwise fires only in CI.
 check-local-changes:
-	@targets="$$(./scripts/devtool.sh changed-targets local)" || { echo "check-local-changes: devtool changed-targets failed" >&2; exit 1; }; \
+	@if [ -z "$${DEVTOOL:-}" ]; then \
+		loop_tmp="$$(mktemp -d "$${TMPDIR:-/tmp}/agents-sandbox-devtool.XXXXXX")" || exit 1; \
+		trap 'rm -rf "$$loop_tmp"' 0; \
+		env -u GOOS -u GOARCH CGO_ENABLED=1 GOFLAGS="-trimpath$${GOFLAGS:+ $$GOFLAGS}" \
+			go build -tags microsandbox_ffi_path -o "$$loop_tmp/devtool" ./cmd/devtool || exit 1; \
+		DEVTOOL="$$loop_tmp/devtool"; export DEVTOOL; \
+	fi; \
+	targets="$$(./scripts/devtool.sh changed-targets local)" || { echo "check-local-changes: devtool changed-targets failed" >&2; exit 1; }; \
 	if [ -z "$$targets" ]; then \
 		$(MAKE) --no-print-directory changelog-presence MODE=local || exit 1; \
 		echo "check-local-changes: no changed files"; exit 0; \
@@ -794,7 +801,14 @@ check-local-changes:
 	$(MAKE) --no-print-directory check-selected TARGETS="$$selected" MODE=local
 
 check-branch-changes:
-	@targets="$$(./scripts/devtool.sh changed-targets branch $(base_option))" || { echo "check-branch-changes: devtool changed-targets failed" >&2; exit 1; }; \
+	@if [ -z "$${DEVTOOL:-}" ]; then \
+		loop_tmp="$$(mktemp -d "$${TMPDIR:-/tmp}/agents-sandbox-devtool.XXXXXX")" || exit 1; \
+		trap 'rm -rf "$$loop_tmp"' 0; \
+		env -u GOOS -u GOARCH CGO_ENABLED=1 GOFLAGS="-trimpath$${GOFLAGS:+ $$GOFLAGS}" \
+			go build -tags microsandbox_ffi_path -o "$$loop_tmp/devtool" ./cmd/devtool || exit 1; \
+		DEVTOOL="$$loop_tmp/devtool"; export DEVTOOL; \
+	fi; \
+	targets="$$(./scripts/devtool.sh changed-targets branch $(base_option))" || { echo "check-branch-changes: devtool changed-targets failed" >&2; exit 1; }; \
 	if [ -z "$$targets" ]; then \
 		$(MAKE) --no-print-directory changelog-presence MODE=branch $(base_assignment) || exit 1; \
 		echo "check-branch-changes: no changed files"; exit 0; \
