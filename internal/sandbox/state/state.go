@@ -176,6 +176,15 @@ type HomeState struct {
 	// Learn records an in-flight or unreviewed learning session, so the
 	// after-run can analyse it later (in this process or via config learn).
 	Learn *LearnSession `yaml:"learn,omitempty"`
+
+	// LearnRecording marks that the VM was created with the learn-mode
+	// observation overlay, so it recorded the session's egress through the
+	// launcher's terminating proxy. It is launcher state, never user config: a
+	// VM creation write sets it for a recording creation and clears it for any
+	// other, and the reconfig decision reads it to present the overlay's
+	// removal as the recording end instead of resting on what the proxy
+	// address looks like.
+	LearnRecording bool `yaml:"learn_recording,omitempty"`
 }
 
 // Offered reports whether v is in the project's explicit don't-offer set, so
@@ -206,11 +215,17 @@ func NewHomeState(homeVolume, digest string) HomeState {
 // (fingerprint-less) state from coexisting with a VM, where it would be
 // mistaken for a change on the next decision (see NetworkChanged and
 // specs/vm/reconfig-decision.md).
+//
+// LearnRecording is the recording marker the set carries: it is written for a
+// VM the launcher created with the learn-mode observation overlay and cleared
+// for any other creation, so a creation write always states the current
+// recording state.
 type Fingerprints struct {
-	Env     EnvState
-	Secret  SecretState
-	Network NetworkState
-	Mount   MountState
+	Env            EnvState
+	Secret         SecretState
+	Network        NetworkState
+	Mount          MountState
+	LearnRecording bool
 }
 
 // Apply copies the fingerprints onto hs and returns the updated state.
@@ -219,6 +234,7 @@ func (f Fingerprints) Apply(hs HomeState) HomeState {
 	hs.SecretState = f.Secret
 	hs.NetworkState = f.Network
 	hs.MountState = f.Mount
+	hs.LearnRecording = f.LearnRecording
 	return hs
 }
 

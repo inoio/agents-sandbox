@@ -336,6 +336,19 @@ or other secret settings changed`).
 A sandbox created by an earlier agents-sandbox version has no record of its previous settings, so its first change
 reads `(previous value not recorded)` and lists only the new entries.
 
+A VM whose creation recorded a learning session (`--learn`) is marked in the stored VM state, and its marked record
+describes only the settings you configured. The first run after such a session rebuilds the VM with one line when
+nothing else differs —
+
+```text
+Rebuilding the project VM (learn mode recording ended)
+```
+
+—and asks the same one line when other clients are attached, because the recording proxy that marked the VM was the
+launcher's own and no configured setting differs. A change beside it (such as the saved `egress-allow` lock) is listed
+with the change list, without the recording proxy; a proxy from `network.proxy` is listed as always. A VM state without the marker
+keeps today's listing.
+
 Agent config files are provisioned into the VM on every run, so a change is picked up by the next daemon start even when
 the current daemon is kept running. Agent-config changes, and environment-only changes for an agent that runs
 a daemon, prompt for a server restart when another client is attached; for a daemonless agent the env change applies

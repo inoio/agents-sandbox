@@ -3,6 +3,7 @@ package reconfig
 import (
 	"context"
 	"errors"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -11,6 +12,7 @@ import (
 	"github.com/inoio/agents-sandbox/internal/sandbox/mounts"
 	"github.com/inoio/agents-sandbox/internal/sandbox/msb"
 	"github.com/inoio/agents-sandbox/internal/sandbox/naming"
+	"github.com/inoio/agents-sandbox/internal/sandbox/network"
 	"github.com/inoio/agents-sandbox/internal/sandbox/options"
 	"github.com/inoio/agents-sandbox/internal/sandbox/ports"
 	"github.com/inoio/agents-sandbox/internal/termio"
@@ -541,6 +543,112 @@ func TestPlanReconfigChangeFlagsDecideRecreateOrRestart(t *testing.T) {
 					plan.Recreate, plan.ModifyEnv, plan.RestartDaemons,
 					tc.wantRecreate, tc.wantModifyEnv, tc.wantRestart,
 				)
+			}
+		})
+	}
+}
+
+// TestPlanReconfigRecordingEnd pins how a network recreate of a VM whose state
+// records for learn mode is present: with the recorded entries describing what
+// this run wants, the fingerprint difference is the launcher's observation
+// overlay alone, so the plan names the recording end and lists no change; any
+// other entry difference, a state without the recording marker, or entries
+// never recorded keeps today's listing.
+func TestPlanReconfigRecordingEnd(t *testing.T) {
+	used := network.Policy{
+		Profiles:    []network.Profile{network.ProfileNone},
+		EgressAllow: []string{"used.example"},
+	}
+	entries := used.Describe()
+
+	cases := []struct {
+		name               string
+		flags              ChangeFlags
+		wantRecreate       bool
+		wantRecordingEnded bool
+		wantListing        []string
+	}{
+		{
+			name: "only the recording ended",
+			flags: ChangeFlags{
+				LearnRecording: true,
+				Network: SettingDiff{
+					Changed: true, AppliedRecorded: true, Applied: entries, Desired: entries,
+				},
+			},
+			wantRecreate: true, wantRecordingEnded: true,
+		},
+		{
+			name: "an entry changed beside the recording end",
+			flags: ChangeFlags{
+				LearnRecording: true,
+				Network: SettingDiff{
+					Changed: true, AppliedRecorded: true, Applied: entries,
+					Desired: append(entries, "egress-allow: telemetry.example"),
+				},
+			},
+			wantRecreate: true,
+			wantListing:  []string{"+ egress-allow: telemetry.example"},
+		},
+		{
+			name: "no recording marker lists as today",
+			flags: ChangeFlags{
+				Network: SettingDiff{
+					Changed: true, AppliedRecorded: true, Applied: entries, Desired: entries,
+				},
+			},
+			wantRecreate: true,
+			wantListing:  []string{"emitted rules changed (no configured entry differs)"},
+		},
+		{
+			name: "entries not recorded lists as today",
+			flags: ChangeFlags{
+				LearnRecording: true,
+				Network: SettingDiff{
+					Changed: true, AppliedRecorded: false, Applied: nil,
+					Desired: entries,
+				},
+			},
+			wantRecreate: true,
+			wantListing:  []string{"(previous value not recorded)", "+ egress-allow: used.example"},
+		},
+		{
+			name: "another recreate change keeps the listing",
+			flags: ChangeFlags{
+				Image:          true,
+				ImageDigestOld: "sha256:old", ImageDigestNew: "sha256:new",
+				LearnRecording: true,
+				Network: SettingDiff{
+					Changed: true, AppliedRecorded: true, Applied: entries, Desired: entries,
+				},
+			},
+			wantRecreate: true,
+			wantListing:  []string{"image:"},
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			cfg := &msb.SandboxConfig{Image: naming.RunnerImageRef(planSlug, "opencode"), CPUs: 4, MemoryMiB: 4096}
+			plan := PlanReconfig(cfg, planImage(), options.RunOptions{}, tc.flags, "")
+			if plan.Recreate != tc.wantRecreate {
+				t.Fatalf("plan.Recreate = %v, want %v (changes %+v)", plan.Recreate, tc.wantRecreate, plan.Changes)
+			}
+			if plan.RecordingEnded != tc.wantRecordingEnded {
+				t.Errorf("plan.RecordingEnded = %v, want %v", plan.RecordingEnded, tc.wantRecordingEnded)
+			}
+			listing := configChangeList(plan.Changes)
+			for _, want := range tc.wantListing {
+				if !strings.Contains(listing, want) {
+					t.Errorf("change list = %q, want it to contain %q", listing, want)
+				}
+			}
+			if tc.wantRecordingEnded && len(tc.wantListing) > 0 {
+				t.Errorf("a recording end lists changes %+v and none", plan.Changes)
+			}
+			for _, change := range plan.Changes {
+				if change.Label == changeLabelNetworkPolicy && tc.wantRecordingEnded {
+					t.Errorf("a recording end listed the network policy change %+v", change)
+				}
 			}
 		})
 	}
@@ -1435,6 +1543,94 @@ func TestResolveReconfigAppliesAloneAndAsksWithAttachedClients(t *testing.T) {
 					ui.WarnCalls,
 					tc.plan.Changes[0].Label,
 				)
+			}
+		})
+	}
+}
+
+// TestResolveReconfigRecordingEnd pins that a recording end is announced with
+// one line instead of a change list, alone and in the question asked while
+// another client is attached, and that a plan whose other changes joined the
+// recreate falls back to the change listing.
+func TestResolveReconfigRecordingEnd(t *testing.T) {
+	recordingEnd := Change{Label: changeLabelNetworkPolicy}
+	for _, tc := range []struct {
+		name         string
+		plan         *Plan
+		otherClients int
+		selectKey    string
+		wantActions  ApplyActions
+		wantErr      bool
+	}{
+		{
+			name:        "alone",
+			plan:        &Plan{Recreate: true, RecordingEnded: true},
+			wantActions: ApplyActions{Recreate: true},
+		},
+		{
+			name:         "attached, keep",
+			plan:         &Plan{Recreate: true, RecordingEnded: true},
+			otherClients: 1, selectKey: keepKey,
+		},
+		{
+			name:         "attached, quit",
+			plan:         &Plan{Recreate: true, RecordingEnded: true},
+			otherClients: 1, selectKey: quitKey, wantErr: true,
+		},
+		{
+			// Another change joined the recreate, so the change list shows
+			// and the prompt is the ordinary one, not the recording end's.
+			name:         "a listed change restores the ordinary prompt",
+			plan:         &Plan{Recreate: true, RecordingEnded: true, Changes: []Change{recordingEnd}},
+			otherClients: 1, selectKey: keepKey,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ui := &termiotest.Mock{}
+			var prompt string
+			ui.SelectFn = func(message string, _ []termio.Choice, _ string) (string, error) {
+				prompt = message
+				return tc.selectKey, nil
+			}
+			actions, err := ResolveReconfig(context.Background(), ui, tc.plan, tc.otherClients, tc.plan.Changes)
+			if (err != nil) != tc.wantErr {
+				t.Fatalf("ResolveReconfig error = %v, wantErr %v (warnings %v)", err, tc.wantErr, ui.WarnCalls)
+			}
+			if actions != tc.wantActions {
+				t.Errorf("ResolveReconfig = %+v, want %+v", actions, tc.wantActions)
+			}
+			if tc.otherClients == 0 {
+				if prompt != "" {
+					t.Errorf("prompt = %q, want none (it applies alone)", prompt)
+				}
+				warnings := strings.Join(ui.WarnCalls, "\n")
+				switch {
+				case tc.plan.RecordingEnded && len(tc.plan.Changes) > 0:
+					if !strings.Contains(warnings, tc.plan.Changes[0].Label) {
+						t.Errorf("warnings = %q, want a change listing when others joined", ui.WarnCalls)
+					}
+				case len(tc.plan.Changes) == 0:
+					if warnings != recordingEndNotice {
+						t.Errorf("warnings = %q, want %q", ui.WarnCalls, recordingEndNotice)
+					}
+				default:
+					if !strings.Contains(warnings, tc.plan.Changes[0].Label) {
+						t.Errorf("warnings = %q, want a change listing", ui.WarnCalls)
+					}
+				}
+				return
+			}
+			if prompt == "" {
+				t.Fatalf("otherClients=%d kept the VM without asking: %+v", tc.otherClients, tc.plan)
+			}
+			wantPrompt := "Rebuilding the project VM (learn mode recording ended)\n" +
+				"Applying requires rebuilding the VM, which would disconnect " +
+				strconv.Itoa(tc.otherClients) + " active session(s)."
+			if tc.plan.RecordingEnded && len(tc.plan.Changes) == 0 && prompt != wantPrompt {
+				t.Errorf("prompt = %q, want %q", prompt, wantPrompt)
+			}
+			if len(tc.plan.Changes) > 0 && !strings.Contains(prompt, tc.plan.Changes[0].Label) {
+				t.Errorf("prompt = %q, want the change list %q", prompt, tc.plan.Changes[0].Label)
 			}
 		})
 	}

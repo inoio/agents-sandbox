@@ -1,6 +1,6 @@
 ---
-description: 'Contract for the per-startup project-VM reconfiguration decision: fingerprint-backed change detection, the recreate, daemon-restart, live-env, and extra-mount tiers, change visibility and attached-client prompts, the pre-mutation PendingLiveModify record and verified-fingerprint commit, the fingerprint-preservation invariant, and the per-project creation lock.'
-read_if: 'Changing readLiveProjectVM/resolveReconfigDecision/applyReconfigHomeAction/PlanReconfig/ResolveReconfig, live env or extra-mount modification (vm.applyLiveModify, ConfigEnv, ConfigMountsStrict, prompts/warnings), HomeState.PendingLiveModify or begin/completePendingLiveModify, the env/secret/network/mount fingerprints or their display entries, nested-virt or size/quota/home recreate triggers, the ensure-vm.lock scope, whether a background image rebuild changes recreate/restart, or diagnosing a spurious VM rebuild, "network policy changed" prompt, or missing startup hooks/dockerd after a daemon-restart plan.'
+description: 'Contract for the per-startup project-VM reconfiguration decision: fingerprint-backed change detection, the recreate, daemon-restart, live-env, and extra-mount tiers, the learn-mode recording end (the `learn_recording` state marker and the one-line rebuild message), change visibility and attached-client prompts, the pre-mutation PendingLiveModify record and verified-fingerprint commit, the fingerprint-preservation invariant, and the per-project creation lock.'
+read_if: 'Changing readLiveProjectVM/resolveReconfigDecision/applyReconfigHomeAction/PlanReconfig/ResolveReconfig, live env or extra-mount modification (vm.applyLiveModify, ConfigEnv, ConfigMountsStrict, prompts/warnings), HomeState.PendingLiveModify or begin/completePendingLiveModify, the env/secret/network/mount fingerprints or their display entries, the learn-mode recording end (`learn_recording`, `RunOptions.NetworkRecording`/`NetworkBase`, the one-line rebuild message), nested-virt or size/quota/home recreate triggers, the ensure-vm.lock scope, whether a background image rebuild changes recreate/restart, or diagnosing a spurious VM rebuild, "network policy changed" prompt, or missing startup hooks/dockerd after a daemon-restart plan.'
 ---
 
 # Project-VM reconfiguration decision
@@ -182,6 +182,30 @@ and the user's own config, env, and flags stay unprompted.
   in every value, so a mount path cannot inject terminal sequences, reorder text, or add fake change lines.
 - Values read from the live VM need no persistence: image and home volume show old → new, published ports their
   binding diff, and an agent-config restart the guest paths that differ.
+
+## Learn-mode recording end (#1836)
+
+A VM created for a learning session is marked in the persisted state (`HomeState.LearnRecording`, schema 12): the
+creation fingerprint writes (`desiredFingerprints`, seeded with the home volume and persisted by `persistConfigHashes`)
+set the marker for a recording creation and clear it for any other. Its network state fingerprints the observation
+overlay the VM is created with (`NetworkRecording` on the run options, set by `session.Run` when the channel is live),
+while the recorded entries describe the user policy the overlay was applied to (`RunOptions.NetworkBase`) — the
+overlay's recording proxy and its CA are launcher-owned and no user setting names them, so the recorded entries are
+what a later run's change list compares against.
+
+With the marker set, a network recreate whose recorded entries match the entries this run wants is **the recording
+end**, not a user-visible change: the plan sets `Recreate` and `RecordingEnded`, adds no change, and stays `RecordingEnded`
+only when no other change joined the recreate (another recreate trigger, live-modify folding, or a forced
+unreadable-config recreate lift it). The resolution then replaces the change list with one line —
+`Rebuilding the project VM (learn mode recording ended)` — alone as a warning and in the keep/quit question asked while
+another client is attached; the plan-time desired side still describes the overlay itself, so a starting learning run
+and a second learning run keep listing the temporary observation settings (the marker is read, never guessed from the
+proxy address). Other changes beside the recording end (a saved `egress-allow` lock, for example) are listed under the
+network policy heading as today, with their entry diff and no proxy line the recorded entries never carried; only when
+the configured entries are equal but something else made the fingerprint differ does the note (`emitted rules
+changed (no configured entry differs)`) name it. A proxy from `network.proxy` is listed as always. A state without the
+marker, or entries never recorded, lists as before; a VM state without the marker keeps working: nothing reads the
+marker's default.
 
 ## Live env and extra-mount modification (#1109)
 

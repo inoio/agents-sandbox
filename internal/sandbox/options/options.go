@@ -141,6 +141,16 @@ type RunOptions struct {
 	// Network is the resolved egress policy for the project VM. An unset profile
 	// is resolved to the public profile.
 	Network network.Policy
+	// NetworkRecording reports that a running learn-mode observation channel
+	// supplies Network for this run, so the VM created from it records the
+	// session's egress. session.Run sets it; it is never resolved from config,
+	// flags, or environment.
+	NetworkRecording bool
+	// NetworkBase is the user policy NetworkRecording's overlay was applied to.
+	// The persisted network state of a recording VM fingerprints the overlay,
+	// whose recording proxy is launcher-owned and never user config, while its
+	// display entries describe NetworkBase.
+	NetworkBase network.Policy
 	// Mounts are additional host directories bind-mounted at absolute guest paths.
 	Mounts mounts.Mounts
 	// AllowPlaceholderFor is the retired secrets.common.allow-placeholder-for

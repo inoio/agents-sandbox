@@ -303,6 +303,12 @@ variable sets it too.
 Unlike the rest of the `network:` block, `observe` is launcher-side: it never reaches the VM, the SDK spec, or the
 network fingerprint, so changing it does not recreate the VM.
 
+The VM a learning session is prepared against carries the observation proxy and trusts the session's CA upstream; the
+proxy address shown in [Resource Config Application]({% link configuration/launcher.md %}#resource-config-application)
+is the launcher's own recording, not a setting you configured. The launcher marks a VM created with that overlay in
+the stored VM state, and a later run without the session rebuilds the VM with one line naming the recording end
+instead of listing the recording proxy; a proxy you set under `network.proxy` is listed as always.
+
 ## Published ports
 
 The `ports:` list publishes VM ports on the host so a service inside the sandbox (a dev server, a database) is

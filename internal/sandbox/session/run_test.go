@@ -610,6 +610,92 @@ func TestRunLearnStartsChannelBeforePrepareAndBaselinesBeforeAttach(t *testing.T
 	}
 }
 
+// TestRunLearnMarksTheRecording pins that an active channel's overlay is marked
+// as the recording the VM will be created with: the launcher records the user
+// policy as the VM's displayed network setting, so the next ordinary run can
+// present the overlay's removal without recognising the proxy. A passive
+// fallback records nothing.
+func TestRunLearnMarksTheRecording(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	key := state.Key{Slug: "learnslug", Agent: "opencode2"}
+	ui := &termiotest.Mock{}
+	sb := &msbtest.MockSandbox{AttachCode: 0, Name_: "test-vm"}
+	sb.ShellOut = map[string]msb.ShellResult{
+		"curl -sf http://127.0.0.1:4096/session/status": msbtest.NewTestResult(
+			true, 0, `{"s1":{"type":"idle","attempt":0}}`, "", nil,
+		),
+	}
+	sb.ExecOut = map[string]msb.ShellResult{
+		"sleep 1h": msbtest.NewTestResult(true, 0, "", "", nil),
+	}
+
+	base := network.Policy{}
+	for _, tc := range []struct {
+		name string
+		// overlay is the policy the fake returns from Overlay: for a passive
+		// Run that is the user policy itself, so the options keep it.
+		overlay             network.Policy
+		passive             bool
+		wantRecording       bool
+		wantBaseFingerprint string
+	}{
+		{
+			name:    "active channel",
+			overlay: network.Policy{InterceptTLS: network.InterceptOn},
+			passive: false, wantRecording: true, wantBaseFingerprint: base.Fingerprint(),
+		},
+		{
+			name:    "passive fallback",
+			overlay: base,
+			passive: true, wantRecording: false, wantBaseFingerprint: "",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var requested options.RunOptions
+			origPrepare := prepareSandbox
+			prepareSandbox = func(_ context.Context, opts options.RunOptions, _ bool, _ prepare.UI) (*prepare.Session, error) {
+				requested = opts
+				return &prepare.Session{Sandbox: sb, Target: "/workspace", Key: key}, nil
+			}
+			t.Cleanup(func() { prepareSandbox = origPrepare })
+
+			origBegin := learnBegin
+			learnBegin = func(network.Policy) (learnSession, error) {
+				return &fakeLearnRun{overlay: tc.overlay, passive: tc.passive}, nil
+			}
+			t.Cleanup(func() { learnBegin = origBegin })
+
+			if err := Run(
+				context.Background(),
+				resolvedRunOptions(t, options.RunOptions{Learn: true, Agent: "opencode2"}),
+				options.ModeSkipVM,
+				ui,
+			); err != nil {
+				t.Fatalf("Run: %v", err)
+			}
+
+			if requested.NetworkRecording != tc.wantRecording {
+				t.Errorf("RunOptions.NetworkRecording = %v, want %v", requested.NetworkRecording, tc.wantRecording)
+			}
+			if requested.Network.Fingerprint() != tc.overlay.Fingerprint() {
+				t.Errorf("RunOptions.Network is not the overlay the run prepared")
+			}
+			if tc.passive {
+				if !requested.NetworkBase.Empty() {
+					t.Errorf("RunOptions.NetworkBase = %+v, want it unset for a passive run", requested.NetworkBase)
+				}
+				return
+			}
+			if requested.NetworkBase.Fingerprint() != base.Fingerprint() {
+				t.Errorf(
+					"RunOptions.NetworkBase fingerprint = %q, want the user policy %q",
+					requested.NetworkBase.Fingerprint(), tc.wantBaseFingerprint,
+				)
+			}
+		})
+	}
+}
+
 // TestRunRecordsTheManagedBaselineBeforeAttach pins the strict write-back's
 // baseline wiring: with the strict transfer on, a run of an agent with a
 // reviewed policy records the files it provisioned right after the session

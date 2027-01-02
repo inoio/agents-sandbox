@@ -8,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/google/go-cmp/cmp"
 	msbSdk "github.com/superradcompany/microsandbox/sdk/go"
 
 	"github.com/inoio/agents-sandbox/internal/agent"
@@ -739,6 +740,84 @@ func TestResolveReconfigDecisionDetectsTmpSizeChangeFromLiveMounts(t *testing.T)
 // the one it drops, read from the entries recorded for the running VM, and a
 // state that predates recorded entries says so instead of inventing a diff. It
 // resolves to a live mount modify with recreate fallback rather than a rebuild.
+// TestResolveReconfigDecisionAnnouncesTheRecordingEnd pins that the ordinary run
+// after a learning session announces the recreate with one line, not a network
+// policy block: the overlay's recording proxy is launcher-owned, so the
+// recorded user entries and this run's policy wind up equal and the marker says
+// the difference is the recording. An entry change beside it (a saved egress
+// lock) keeps the listing, naming only what the user set.
+func TestResolveReconfigDecisionAnnouncesTheRecordingEnd(t *testing.T) {
+	recordedBase := network.Policy{
+		Profiles:    []network.Profile{network.ProfileNone},
+		EgressAllow: []string{"old.example"},
+	}
+	overlay := network.Policy{
+		Profiles:     []network.Profile{network.ProfileNone},
+		EgressAllow:  []string{"old.example"},
+		InterceptTLS: network.InterceptOn,
+	}
+	overlay = overlay.WithUpstreamCACerts("/tmp/learn-ca.pem")
+	overlay.Proxy = network.Proxy{Protocol: network.ProxyHTTPConnect, Address: "127.0.0.1:49991"}
+
+	for _, tc := range []struct {
+		name        string
+		opts        options.RunOptions
+		wantWarn    string
+		wantNotWarn string
+	}{
+		{
+			name:        "only the recording ended",
+			opts:        options.RunOptions{Agent: "opencode2", Network: recordedBase},
+			wantWarn:    "Rebuilding the project VM (learn mode recording ended)",
+			wantNotWarn: "proxy: http-connect://127.0.0.1:49991",
+		},
+		{
+			name: "a saved egress lock lists beside the recording end",
+			opts: options.RunOptions{
+				Agent: "opencode2",
+				Network: network.Policy{
+					Profiles:    []network.Profile{network.ProfileNone},
+					EgressAllow: []string{"new.example", "old.example"},
+				},
+			},
+			wantWarn:    "+ egress-allow: new.example",
+			wantNotWarn: "proxy: http-connect://127.0.0.1:49991",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			configpathstest.WithMockConfigPaths(t)
+			f := newReconfigFixture(t, launcherLiveMounts(0, 0, "vol"), nil)
+			hs := matchingHomeState(overlay)
+			hs.LearnRecording = true
+			hs.NetworkState = state.BuildRecordingNetworkState(overlay, recordedBase)
+
+			recreated, err := f.decide(t, tc.opts, hs)
+			if err != nil {
+				t.Fatalf("resolveReconfigDecision: %v", err)
+			}
+			if !recreated {
+				t.Fatalf(
+					"decision recreate = false, want a recreate for the recording end (warnings %v)",
+					f.ui.WarnCalls,
+				)
+			}
+			warnings := f.ui.WarnCalls
+			if tc.wantWarn == "Rebuilding the project VM (learn mode recording ended)" {
+				if diff := cmp.Diff([]string{tc.wantWarn}, warnings); diff != "" {
+					t.Fatalf("warnings = %v, want exactly the recording-end line (-want +got):\n%s", warnings, diff)
+				}
+				return
+			}
+			assertRebuildReason(t, f.ui, tc.wantWarn)
+			for _, line := range f.ui.WarnCalls {
+				if strings.Contains(line, tc.wantNotWarn) {
+					t.Errorf("warnings = %v, want none naming %q", f.ui.WarnCalls, tc.wantNotWarn)
+				}
+			}
+		})
+	}
+}
+
 func TestResolveReconfigDecisionWarnsWithTheMountsThatChanged(t *testing.T) {
 	previous := mounts.Mounts{"/home/dev/.m2": {Source: "/host/.m2"}}
 	desired := mounts.Mounts{"/host": {Source: "/"}}

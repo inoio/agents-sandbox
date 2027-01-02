@@ -19,19 +19,29 @@ type SelectUI interface {
 
 // PromptA handles the VM recreation prompt when there are active sessions.
 func PromptA(ui SelectUI, changes []Change, n int) (string, error) {
-	return promptVM(ui, changes, n, "rebuilding the VM")
+	return promptVM(ui, configChangeList(changes), "rebuilding the VM", n)
+}
+
+// PromptRecordingEnd handles the recreate prompt of a recording end when there
+// are active sessions: one line replaces the change list, which holds nothing
+// the user configured.
+func PromptRecordingEnd(ui SelectUI, n int) (string, error) {
+	return promptVM(ui, recordingEndNotice, "rebuilding the VM", n)
 }
 
 // PromptRestartVM handles the VM stop/start prompt for a live mount
 // modification when there are active sessions.
 func PromptRestartVM(ui SelectUI, changes []Change, n int) (string, error) {
-	return promptVM(ui, changes, n, "restarting the VM")
+	return promptVM(ui, configChangeList(changes), "restarting the VM", n)
 }
 
-func promptVM(ui SelectUI, changes []Change, n int, action string) (string, error) {
+// promptVM asks the keep/quit question for a VM action other clients are
+// attached to. body is the config change list, or the one-line notice when the
+// recreate has no user-visible change to show.
+func promptVM(ui SelectUI, body, action string, n int) (string, error) {
 	prompt := fmt.Sprintf(
 		"%s\nApplying requires %s, which would disconnect %d active session(s).",
-		configChangeList(changes),
+		body,
 		action,
 		n,
 	)
