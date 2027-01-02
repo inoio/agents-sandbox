@@ -251,7 +251,7 @@ These parts of your host config were not imported:
     apiKeyHelper: cannot be taken over: it holds a credential
     statusLine: you left it out (runs a program; agents-sandbox has not reviewed it)
     Stop hook: say drives the host desktop
-To add one, edit the file it is listed under; for a skill or local plugin, copy it into the listed directory.
+To add one, edit the file it is listed under, unless its line already says how; for a skill or local plugin, copy it into the listed directory.
 Keep keys in `env.secret.yaml`. To choose again, delete what this import wrote, then run `agents-sandbox run --agent claude-code --setup`.
 ```
 
@@ -261,7 +261,16 @@ line (`Notification hooks (2)`). Each file is the managed copy in the
 slug; `agents-sandbox config paths` prints the concrete directory. Create the file if it does not exist; the launcher
 copies this directory into the VM, so a file you add there is what the agent uses. For a skill, the path the item is
 listed under is the directory to copy the host skill into, and for a local plugin it is the `plugins/` directory to copy its file
-into. A long list is cut off per file. The list is not saved to a file.
+into. A line that already says how to add its part stands for that instruction, and the footer's edit applies where a
+line names none. A long list is cut off per file. The list is not saved to a file.
+
+claude-code: the list also covers the MCP servers of `~/.claude.json`, the file a host `CLAUDE_CONFIG_DIR` moves; a
+relative one resolves against the directory you start agents-sandbox in. One line names each server Claude Code holds
+there in user scope, and the ones it holds for this checkout in local scope; a name that looks like a secret is
+withheld, and such a server's line names no server. To add one in the sandbox, run `claude mcp add --scope user`
+there. Only the server names are read out of the file; a file agents-sandbox cannot read — unreadable, over its size
+bound, or not JSON — adds only a line that says that, with no names, and an import that reports an error adds no
+line.
 
 ### Settings that run a program
 
@@ -441,9 +450,16 @@ then follows a policy reviewed against codex 0.180.0, and the file is copied who
   reviewed.
 - What codex recorded about its own use (`[projects]`, `[notice]`, `[tui.model_availability_nux]`, `tui.screen_reader_detection_done`) is left out, and the
   import says so. Your `hooks` have [their own import](#codex-hooks).
-- Each MCP server, `notify`, `plugins`, `marketplaces` and `otel` is left out unless you switch it on in the
-  [import summary](#choosing-what-to-import), which copies it unchanged. An MCP server taken over that way and reading a token from a variable (`bearer_token_env_var`) needs that variable as an
-  [env secret]({% link configuration/secrets.md %}), which you add by hand.
+- A remote MCP server with exactly a fixed `url` and `bearer_token_env_var` is reviewed and shown in the
+  [import summary](#choosing-what-to-import) with its `url`, recommended for taking over; you can leave it out there.
+  The `url` must be `https` with a plain host named literally (no variable or `${…}` expansion, userinfo, query or
+  fragment); the variable must be declared as an [env secret]({% link configuration/secrets.md %}) for the URL's host,
+  with no `header_fields` or one that includes `authorization`. An undeclared variable set on your host is offered as a
+  secret like a provider's `env_key`, scoped to that host and the `authorization` header; a local host, the host
+  gateway (`host.microsandbox.internal`), or a port other than 443 refuses. Every
+  other MCP server (whatever its `url`), `notify`, `plugins`, `marketplaces` and `otel` is left out unless you switch it on in the
+  [import summary](#choosing-what-to-import), which copies it unchanged. An MCP server's `http_headers`,
+  `env_http_headers` and `env` stay refused.
 - Any other setting, `approval_policy = "never"` included, is yours to decide in the summary. A non-string
   `approval_policy`, including a `granular` table, refuses the import.
 - `approval_policy = "untrusted"` cannot be taken over: codex no longer accepts it and does not start with it.
@@ -689,7 +705,7 @@ skill with a file other than Markdown that is not text, such as an image, becaus
 use a skipped skill, copy it yourself or use
 [drop-in provisioning]({% link configuration/agent.md %}#drop-in-provisioning-opt-in). For opencode2, Claude Code, and Codex, a file or
 hook script is also left out when it holds the value of a host variable your config names (`{env:NAME}`, `${NAME}`,
-Codex's `env_key`) or of a credential written in the config, and agents-sandbox names the file and the variable. Values
+Codex's `env_key` or `bearer_token_env_var`) or of a credential written in the config, and agents-sandbox names the file and the variable. Values
 shorter than eight bytes and variables that hold the path of a directory are not searched. A symlink into your home, such as a dotfiles
 checkout, is followed for Markdown files and for a skill's directory; one pointing outside it is skipped. If the path to
 the per-repository agent config directory goes through a symlink, the host import is refused before its import

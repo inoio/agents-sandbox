@@ -146,6 +146,39 @@ func TestCheckViolations(t *testing.T) {
 			want: "{% link %} target 'nope.md' does not exist",
 		},
 		{
+			name: "docs titled jekyll link",
+			mutate: func(t *testing.T, root string) {
+				appendFixtureFile(
+					t,
+					fixturePath(root, "docs/introduction.md"),
+					"\n[Missing]({% link nope.md %} \"Title\")\n",
+				)
+			},
+			want: "{% link %} target 'nope.md' does not exist",
+		},
+		{
+			name: "docs reference jekyll link",
+			mutate: func(t *testing.T, root string) {
+				appendFixtureFile(
+					t,
+					fixturePath(root, "docs/introduction.md"),
+					"\n[Missing][ref]\n\n[ref]: {% link nope.md %}\n",
+				)
+			},
+			want: "{% link %} target 'nope.md' does not exist",
+		},
+		{
+			name: "docs titled reference jekyll link",
+			mutate: func(t *testing.T, root string) {
+				appendFixtureFile(
+					t,
+					fixturePath(root, "docs/introduction.md"),
+					"\n[Missing][ref]\n\n[ref]: {% link nope.md %} \"Title\"\n",
+				)
+			},
+			want: "{% link %} target 'nope.md' does not exist",
+		},
+		{
 			name: "docs leading-slash jekyll link",
 			mutate: func(t *testing.T, root string) {
 				appendFixtureFile(t, fixturePath(root, "docs/introduction.md"), "\n[Bad]({% link /install.md %})\n")
@@ -393,6 +426,34 @@ func TestCheckReportsStableOrder(t *testing.T) {
 		{Path: "README.md", Line: 7, Message: "link target 'MISSING.md' does not exist"},
 		{Path: "docs/install.md", Line: 3, Message: "{% link %} target 'nope.md' does not exist"},
 		{Path: "docs/introduction.md", Line: 8, Message: "internal link 'install.md' must use a Jekyll {% link %} tag"},
+	}
+	if !slices.Equal(violations, want) {
+		t.Fatalf("violations = %+v, want %+v", violations, want)
+	}
+}
+
+func TestCheckReportsLinesAfterMultilineJekyllLink(t *testing.T) {
+	root := checkFixture(t)
+	writeFixtureFile(
+		t,
+		fixturePath(root, "docs/introduction.md"),
+		"# Introduction\n\n[Install](\n{% link install.md %})\n\n[Plain](install.md)\n\nThe harness starts the agent.\n",
+	)
+	violations, err := Check(root)
+	if err != nil {
+		t.Fatalf("Check() error = %v", err)
+	}
+	want := []Violation{
+		{
+			Path:    "docs/introduction.md",
+			Line:    6,
+			Message: "internal link 'install.md' must use a Jekyll {% link %} tag",
+		},
+		{
+			Path:    "docs/introduction.md",
+			Line:    8,
+			Message: `terminology: "harness" is internal vocabulary; use "agent"`,
+		},
 	}
 	if !slices.Equal(violations, want) {
 		t.Fatalf("violations = %+v, want %+v", violations, want)
