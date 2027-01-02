@@ -126,12 +126,8 @@ type Plan struct {
 	// when not serving).
 	ServeHostPort int
 	Recreate      bool
-	// RecordingEnded reports that the only reason the plan recreates is the
-	// end of the running VM's learn-mode recording: the observation overlay's
-	// removal needs the recreate, but no configured setting differs, so no
-	// change list accompanies it. PlanReconfig leaves it true only when no
-	// change joined the recreate; the resolution then replaces the change list
-	// with one line naming the recording end.
+	// RecordingEnded reports that the only reason to recreate is the end of the
+	// VM's learn-mode recording, announced in one line instead of a change list.
 	RecordingEnded bool
 	// ModifyEnv reports that environment variables changed, so the VM can be
 	// modified live. Daemon agents also set RestartDaemons; daemonless agents
@@ -205,11 +201,8 @@ type ChangeFlags struct {
 	// DaemonlessAgent reports that the agent runs no server, so an agent-config
 	// change has nothing to restart.
 	DaemonlessAgent bool
-	// LearnRecording marks the persisted state of the running VM as one whose
-	// creation used the learn-mode observation overlay. Its recording proxy is
-	// launcher-owned, so when the persisted entries already describe the
-	// entries this run wants, a fingerprint difference is the overlay's
-	// removal: PlanReconfig reports it as the recording end.
+	// LearnRecording reports that the running VM was created with the learn-mode
+	// observation overlay.
 	LearnRecording bool
 	// BootMaxMemoryGrew reports that a freshly created VM would boot with a
 	// higher memory maximum than the live one (the host gained RAM), so a
@@ -279,38 +272,25 @@ func PlanReconfig(
 	if d.PortsChanged {
 		d.addRecreate(portsChange)
 	}
-	if flags.Network.Changed {
-		if flags.LearnRecording && networkRecordingEnd(flags.Network) {
-			// The recording overlay's removal needs the recreate, but no
-			// user-visible setting differs: the plan names the recording end
-			// instead of a network-policy change.
-			d.Recreate = true
-			d.RecordingEnded = true
-		} else {
-			d.addRecreate(settingChange(changeLabelNetworkPolicy, networkRuleChangedNote, flags.Network))
-		}
+	recordingEnd := flags.Network.Changed && flags.LearnRecording && networkRecordingEnd(flags.Network)
+	switch {
+	case recordingEnd:
+		d.Recreate = true
+	case flags.Network.Changed:
+		d.addRecreate(settingChange(changeLabelNetworkPolicy, networkRuleChangedNote, flags.Network))
 	}
 
 	d.applyChangeTiers(flags)
 
-	// Another change joined a recording-end recreate, so the change list shows
-	// the changes and the recording end is no longer the recreate's only
-	// reason.
-	d.RecordingEnded = d.RecordingEnded && len(d.Changes) == 0
+	d.RecordingEnded = recordingEnd && len(d.Changes) == 0
 
 	return d
 }
 
-// networkRecordingEnd reports whether a network recreate of a VM whose state
-// records for learn mode is only the observation overlay's removal: the
-// display entries this run wants match the ones the VM recorded, so no
-// configured setting differs. A state that never recorded entries cannot tell
-// the two apart and is shown like today.
+// networkRecordingEnd reports whether a recording VM's network difference is
+// only the overlay's removal: the wanted entries are the recorded ones.
 func networkRecordingEnd(diff SettingDiff) bool {
-	if !diff.AppliedRecorded {
-		return false
-	}
-	return len(entryDiff(diff.Applied, diff.Desired)) == 0
+	return diff.AppliedRecorded && len(entryDiff(diff.Applied, diff.Desired)) == 0
 }
 
 // applyChangeTiers assigns fingerprinted changes to the rebuild tier or their
@@ -631,33 +611,17 @@ func announceNewSessionAgentConfig(ui termio.Logger, plan *Plan) {
 		strings.Join(plan.NewSessionAgentConfig, ", "))
 }
 
-// recordingEndNotice is the one line a recreate whose only change is the end of
-// the VM's learn-mode recording is announced with, instead of a change list.
+// recordingEndNotice replaces the change list of a recreate whose only reason
+// is the end of the VM's learn-mode recording.
 const recordingEndNotice = "Rebuilding the project VM (learn mode recording ended)"
 
 func resolveRecreate(ui UI, otherClientCount int, changes []Change, recordingEnded bool) (ApplyActions, error) {
-	if recordingEnded && len(changes) == 0 {
-		if otherClientCount == 0 {
-			ui.Warnf("%s", recordingEndNotice)
-			return ApplyActions{
-				Recreate:         true,
-				ModifyEnv:        false,
-				ModifyMounts:     false,
-				Restart:          false,
-				FallbackRecreate: false,
-			}, nil
-		}
-		key, err := PromptRecordingEnd(ui, otherClientCount)
-		if err != nil {
-			return ApplyActions{}, nil //nolint:nilerr // brief: swallow select errors
-		}
-		if key == quitKey {
-			return ApplyActions{}, errors.New("config apply aborted by user")
-		}
-		return ApplyActions{}, nil // keep
-	}
 	if otherClientCount == 0 {
-		warnAloneChange(ui, "rebuilding the project VM", changes)
+		if recordingEnded {
+			ui.Warnf("%s", recordingEndNotice)
+		} else {
+			warnAloneChange(ui, "rebuilding the project VM", changes)
+		}
 		return ApplyActions{
 			Recreate:         true,
 			ModifyEnv:        false,
@@ -666,7 +630,11 @@ func resolveRecreate(ui UI, otherClientCount int, changes []Change, recordingEnd
 			FallbackRecreate: false,
 		}, nil
 	}
-	key, err := PromptA(ui, changes, otherClientCount)
+	body := recordingEndNotice
+	if !recordingEnded {
+		body = configChangeList(changes)
+	}
+	key, err := promptVM(ui, body, "rebuilding the VM", otherClientCount)
 	if err != nil {
 		return ApplyActions{}, nil //nolint:nilerr // brief: swallow select errors
 	}

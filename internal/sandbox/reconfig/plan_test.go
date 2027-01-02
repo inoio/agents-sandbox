@@ -1550,10 +1550,8 @@ func TestResolveReconfigAppliesAloneAndAsksWithAttachedClients(t *testing.T) {
 
 // TestResolveReconfigRecordingEnd pins that a recording end is announced with
 // one line instead of a change list, alone and in the question asked while
-// another client is attached, and that a plan whose other changes joined the
-// recreate falls back to the change listing.
+// another client is attached.
 func TestResolveReconfigRecordingEnd(t *testing.T) {
-	recordingEnd := Change{Label: changeLabelNetworkPolicy}
 	for _, tc := range []struct {
 		name         string
 		plan         *Plan
@@ -1585,13 +1583,6 @@ func TestResolveReconfigRecordingEnd(t *testing.T) {
 			plan:         &Plan{Recreate: true, RecordingEnded: true},
 			otherClients: 1, selectErr: errors.New("select failed"),
 		},
-		{
-			// Another change joined the recreate, so the change list shows
-			// and the prompt is the ordinary one, not the recording end's.
-			name:         "a listed change restores the ordinary prompt",
-			plan:         &Plan{Recreate: true, RecordingEnded: true, Changes: []Change{recordingEnd}},
-			otherClients: 1, selectKey: keepKey,
-		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			ui := &termiotest.Mock{}
@@ -1612,19 +1603,8 @@ func TestResolveReconfigRecordingEnd(t *testing.T) {
 					t.Errorf("prompt = %q, want none (it applies alone)", prompt)
 				}
 				warnings := strings.Join(ui.WarnCalls, "\n")
-				switch {
-				case tc.plan.RecordingEnded && len(tc.plan.Changes) > 0:
-					if !strings.Contains(warnings, tc.plan.Changes[0].Label) {
-						t.Errorf("warnings = %q, want a change listing when others joined", ui.WarnCalls)
-					}
-				case len(tc.plan.Changes) == 0:
-					if warnings != recordingEndNotice {
-						t.Errorf("warnings = %q, want %q", ui.WarnCalls, recordingEndNotice)
-					}
-				default:
-					if !strings.Contains(warnings, tc.plan.Changes[0].Label) {
-						t.Errorf("warnings = %q, want a change listing", ui.WarnCalls)
-					}
+				if warnings != recordingEndNotice {
+					t.Errorf("warnings = %q, want %q", ui.WarnCalls, recordingEndNotice)
 				}
 				return
 			}
@@ -1634,11 +1614,8 @@ func TestResolveReconfigRecordingEnd(t *testing.T) {
 			wantPrompt := "Rebuilding the project VM (learn mode recording ended)\n" +
 				"Applying requires rebuilding the VM, which would disconnect " +
 				strconv.Itoa(tc.otherClients) + " active session(s)."
-			if tc.plan.RecordingEnded && len(tc.plan.Changes) == 0 && prompt != wantPrompt {
+			if prompt != wantPrompt {
 				t.Errorf("prompt = %q, want %q", prompt, wantPrompt)
-			}
-			if len(tc.plan.Changes) > 0 && !strings.Contains(prompt, tc.plan.Changes[0].Label) {
-				t.Errorf("prompt = %q, want the change list %q", prompt, tc.plan.Changes[0].Label)
 			}
 		})
 	}

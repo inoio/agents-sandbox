@@ -126,3 +126,32 @@ func TestApplySkipsTheLockWhenAProjectLayerArrivedDuringTheDialog(t *testing.T) 
 	require.Contains(t, results[0].Note, "network.profile is set by the project config")
 	require.ElementsMatch(t, []string{"old.example"}, wroteSharedEgressAllow(t, cp))
 }
+
+// TestApplyNumbersOnlyHostsTheLockAdds pins that a used host the policy already
+// allows takes no number, since leaving it out could not remove it, and that
+// input typed for the agent cannot answer the dialog, whose default applies.
+func TestApplyNumbersOnlyHostsTheLockAdds(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	withNetworkEnvUnset(t)
+	cp := configpaths.Get()
+	writeSlugConfig(t, cp, "network:\n  egress-allow: [used.example]\n")
+	ui, _, queue := modifyUI()
+	*queue = []string{"1"}
+	var lockPrompt string
+	var discardedBeforeDialog int
+	ui.SelectFn = func(question string, _ []termio.Choice, _ string) (string, error) {
+		lockPrompt, discardedBeforeDialog = question, ui.DiscardTypeAheadCalls
+		return modifyFindingKey, nil
+	}
+
+	results := Apply([]analyser.Finding{excludableLockFinding()}, ApplyOptions{
+		Paths: cp, Slug: testSlug, UI: ui, Mode: options.ModeRun,
+	})
+
+	require.Equal(t, OutcomeApplied, results[0].Outcome, results[0].Err)
+	require.Contains(t, lockPrompt, "  = used.example (already allowed)")
+	require.Contains(t, lockPrompt, "  1. telemetry.example")
+	require.Equal(t, 1, discardedBeforeDialog)
+	require.ElementsMatch(t, []string{"used.example", "login.example"}, wroteSharedEgressAllow(t, cp))
+	require.False(t, strings.HasSuffix(egressExceptionsPrompt, ":"), "Input appends its own colon")
+}

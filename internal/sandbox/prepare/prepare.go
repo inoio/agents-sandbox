@@ -2297,15 +2297,14 @@ func desiredFingerprints(
 }
 
 // buildNetworkFingerprints records the network state of a VM created from this
-// run's policy. For a recording run it fingerprints the observation overlay,
-// which a later ordinary run must undo, while describing the user policy the
-// overlay was applied to, whose recording proxy the launcher owns and no user
-// setting names (see specs/onboarding/learn-mode/observation-channel.md).
+// run's policy. A recording VM hashes the observation overlay, which a later
+// ordinary run must undo, but describes the user policy underneath it.
 func buildNetworkFingerprints(opts options.RunOptions) state.NetworkState {
-	if !opts.NetworkRecording {
-		return state.BuildNetworkState(opts.Network)
+	network := state.BuildNetworkState(opts.Network)
+	if opts.NetworkRecording {
+		network.Entries = opts.NetworkBase.Describe()
 	}
-	return state.BuildRecordingNetworkState(opts.Network, opts.NetworkBase)
+	return network
 }
 
 // persistConfigHashes records the desired env/secret/network/mount

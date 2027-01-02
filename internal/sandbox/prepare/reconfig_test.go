@@ -789,7 +789,7 @@ func TestResolveReconfigDecisionAnnouncesTheRecordingEnd(t *testing.T) {
 			f := newReconfigFixture(t, launcherLiveMounts(0, 0, "vol"), nil)
 			hs := matchingHomeState(overlay)
 			hs.LearnRecording = true
-			hs.NetworkState = state.BuildRecordingNetworkState(overlay, recordedBase)
+			hs.NetworkState = state.NetworkState{Hash: overlay.Fingerprint(), Entries: recordedBase.Describe()}
 
 			recreated, err := f.decide(t, tc.opts, hs)
 			if err != nil {

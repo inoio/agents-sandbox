@@ -367,10 +367,7 @@ func Run(ctx context.Context, opts options.RunOptions, mode options.Mode, ui UI)
 			started := beginLearn(base, ui)
 			learnRun = started
 			o.Network = started.Overlay()
-			// An active channel is the recording the VM is created with, and
-			// base is the user policy underneath its overlay, so prepare
-			// fingerprints the overlay while recording the user policy's
-			// entries; a passive fallback leaves nothing to mark.
+			// A passive fallback records nothing, so it marks nothing.
 			o.NetworkRecording = !started.Passive()
 			if o.NetworkRecording {
 				o.NetworkBase = base

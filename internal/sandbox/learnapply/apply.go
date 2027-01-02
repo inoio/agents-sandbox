@@ -53,6 +53,7 @@ type ApplyUI interface {
 	Select(prompt string, choices []termio.Choice, defaultKey string) (string, error)
 	Confirm(prompt string, defaultYes bool) (bool, error)
 	DiscardTypeAhead()
+	Input(prompt, defaultValue string) (string, error)
 	Acknowledge(message string) error
 }
 
@@ -294,12 +295,9 @@ func applyFinding(finding analyser.Finding, opts ApplyOptions, batch applyBatch)
 	return writeAcceptedFinding(finding, plans, opts, batch, result)
 }
 
-// reviewedFinding puts one finding's shown dialog to the user and applies its
-// answer: an acceptance makes it written, a decline is remembered, and an
-// accepted egress lock's exceptions (the hosts the user left out) are carved
-// from the finding, whose accepted plans are re-resolved from it, so the plan
-// the user accepted is the one written. ok is false when the answer declined
-// the finding or failed the run, which result carries.
+// reviewedFinding asks about one finding and remembers a decline. Hosts left
+// out of an egress lock are carved from the finding and its writes planned
+// again. ok is false when the finding was declined or failed, as result says.
 func reviewedFinding(
 	finding analyser.Finding, plans []plannedWrite, opts ApplyOptions, batch applyBatch, result *ApplyResult,
 ) (analyser.Finding, []plannedWrite, bool) {
@@ -1642,10 +1640,8 @@ func setByFlag(opts ApplyOptions, key string) bool {
 	return opts.SetByFlag != nil && opts.SetByFlag(key)
 }
 
-// askApplyOrAcceptAll resolves whether a finding is accepted, and the hosts the
-// user left out of an accepted egress lock. AcceptAll (the top-level "Save
-// all") skips the per-finding prompt, except for a finding that always asks;
-// otherwise the finding is put to the user through askApply.
+// askApplyOrAcceptAll is askApply, answered by AcceptAll (the top-level "Save
+// all") except for a finding that always asks.
 func askApplyOrAcceptAll(
 	opts ApplyOptions, finding analyser.Finding, plans []plannedWrite,
 ) (bool, []string, error) {
@@ -1655,18 +1651,20 @@ func askApplyOrAcceptAll(
 	return askApply(opts.UI, finding, plans)
 }
 
-// selectUI is the role set askApply needs: one interactive choice.
-type selectUI interface {
+// promptUI is the role set askApply needs: one interactive choice, and for the
+// egress lock the stale-input discard and the exceptions answer.
+type promptUI interface {
 	Select(prompt string, choices []termio.Choice, defaultKey string) (string, error)
+	Input(prompt, defaultValue string) (string, error)
+	DiscardTypeAhead()
 }
 
 // askApply puts one finding to the user and reports whether it was accepted,
-// and the hosts an accepted egress lock's Modify left out. A finding that
-// proposes an observed egress lock is asked through that lock's dialog; any
-// other finding takes Apply and Skip, and Select is not answered by assume-yes,
-// mirroring the project trust gate: its default declines, so an unanswered
-// prompt never writes.
-func askApply(ui selectUI, finding analyser.Finding, plans []plannedWrite) (bool, []string, error) {
+// and the hosts an accepted egress lock leaves out. An observed egress lock has
+// its own dialog; any other finding takes Apply and Skip, where Select is not
+// answered by assume-yes, mirroring the project trust gate, and its default
+// declines.
+func askApply(ui promptUI, finding analyser.Finding, plans []plannedWrite) (bool, []string, error) {
 	if allow, ok := egressAllowWriteOf(finding); ok {
 		return askEgressLock(ui, finding, allow, planNotes(plans))
 	}
@@ -1680,9 +1678,7 @@ func askApply(ui selectUI, finding analyser.Finding, plans []plannedWrite) (bool
 	return key == applyFindingKey, nil, nil
 }
 
-// planNotes returns the notes the plans reached the lock dialog with: what the
-// plan left out of the proposal (a not-admitted login host), which the lock
-// dialog carries beside its entries.
+// planNotes returns what the plans left out of the proposal.
 func planNotes(plans []plannedWrite) []string {
 	var notes []string
 	for _, plan := range plans {
@@ -1694,9 +1690,7 @@ func planNotes(plans []plannedWrite) []string {
 }
 
 // applyPrompt renders the one question a finding is accepted through: its
-// evidence summary and each write's text, never a secret value. A finding that
-// proposes an observed egress lock renders its own dialog (egressLockPrompt),
-// whose numbered entries replace the write texts.
+// evidence summary and each write's text, never a secret value.
 func applyPrompt(finding analyser.Finding) string {
 	var lines []string
 	if finding.Evidence.Summary != "" {

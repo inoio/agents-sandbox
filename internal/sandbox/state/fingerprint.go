@@ -182,20 +182,6 @@ func BuildNetworkState(desired network.Policy) NetworkState {
 	}
 }
 
-// BuildRecordingNetworkState computes the network state of a recording VM: the
-// hash fingerprints the overlay policy the VM is created with, which only an
-// ordinary later run can undo, while the entries describe the user policy the
-// overlay was applied to. The overlay's recording proxy and its CA are
-// launcher-owned, not user config, so a later run's change list compares its
-// policy entries against the user policy here and never names the recording
-// proxy.
-func BuildRecordingNetworkState(overlay, base network.Policy) NetworkState {
-	return NetworkState{
-		Hash:    overlay.Fingerprint(),
-		Entries: base.Describe(),
-	}
-}
-
 // MountsChanged reports whether the applied mount state differs from the
 // desired host bind mounts, comparing content fingerprints. The comparison is
 // fingerprint-based because the microsandbox SDK does not round-trip volumes

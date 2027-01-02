@@ -4679,6 +4679,7 @@ func TestEgressAllowWriteOfSelectsTheAddingWrite(t *testing.T) {
 					Key:        analyser.EgressAllowKey,
 					Value:      []string{"api.example", "login.example"},
 					LoginHosts: []string{"login.example"},
+					AddEntries: []string{"api.example", "login.example"},
 				},
 			},
 		},

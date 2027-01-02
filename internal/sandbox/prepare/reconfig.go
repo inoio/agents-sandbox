@@ -196,10 +196,7 @@ func buildReconfigPlan(
 			ImageDigestNew: imageInfo.Digest,
 			Env:            settingDiff(envChanged || pendingEnv, hs.EnvState, desired.Env),
 			Secrets:        settingDiff(secretsChanged, hs.SecretState, desired.Secret),
-			// The change list compares against the policy this run requests,
-			// not the recorded user-policy entries desiredFingerprints seeds
-			// for a recording VM, so a starting learning run still names the
-			// temporary observation settings it is about to bake in.
+			// Not desired.Network: a starting learning run lists its overlay.
 			Network:           settingDiff(networkChanged, hs.NetworkState, state.BuildNetworkState(opts.Network)),
 			Mounts:            settingDiff(mountsChanged || pendingMount, hs.MountState, desired.Mount),
 			AgentConfig:       changedAgentConfig,
@@ -219,9 +216,7 @@ func buildReconfigPlan(
 	if live.configUnreadable {
 		plan.Recreate = true
 		plan.Changes = append([]reconfig.Change{{Label: unreadableVMConfigChangeLabel}}, plan.Changes...)
-		// An unreadable config is its own change to show, so a recording end is
-		// no longer the recreation's only reason.
-		plan.RecordingEnded = plan.RecordingEnded && len(plan.Changes) == 0
+		plan.RecordingEnded = false
 	}
 	return plan, imageChanged
 }

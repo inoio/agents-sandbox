@@ -5,87 +5,55 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"unicode"
 
 	"github.com/inoio/agents-sandbox/internal/sandbox/analyser"
 	"github.com/inoio/agents-sandbox/internal/termio"
 )
 
 // modifyFindingKey is the Select key that accepts a proposed egress lock with
-// exceptions: the user names the numbered hosts to leave out.
+// exceptions.
 const modifyFindingKey = "m"
 
-// egressExceptionsPrompt reads the numbers to leave out. An empty answer
-// leaves no host out.
-const egressExceptionsPrompt = "Numbers of the hosts to leave out (space- or comma-separated; Enter for all):"
+const egressExceptionsPrompt = "Numbers of the hosts to leave out (space- or comma-separated, Enter for none)"
 
-// maxEgressExceptionAnswers bounds the re-reads of an invalid answer, like
-// Select bounds its retries.
+// maxEgressExceptionAnswers bounds the re-reads of an invalid answer.
 const maxEgressExceptionAnswers = 5
 
-// exceptionsInput is the capability the Modify choice needs: reading a
-// free-text answer. The production UI is termio.Prompter; a UI without it
-// offers only Apply and Skip.
-type exceptionsInput interface {
-	Input(prompt, defaultValue string) (string, error)
-}
-
 // askEgressLock puts a proposed egress lock to the user. allow is its
-// additive allow-list write, already resolved to the list the plan would
-// write. It reports whether the lock is accepted and the numbered hosts an
-// accepted Modify leaves out, so the applier writes the list without them. End
-// of input, or too many invalid number lines, returns the error the caller
-// reports as a failure.
+// allow-list write as the plan resolved it. It reports whether the lock is
+// accepted and which hosts an accepted Modify leaves out.
 func askEgressLock(
-	ui selectUI, finding analyser.Finding, allow *analyser.ConfigKeyWrite, notes []string,
+	ui promptUI, finding analyser.Finding, allow *analyser.ConfigKeyWrite, notes []string,
 ) (bool, []string, error) {
-	if allow == nil {
-		return false, nil, fmt.Errorf("the finding proposes no egress lock")
-	}
 	numbered, lines := numberedDestinations(finding.Evidence, allow)
-	exceptions, canModify := ui.(exceptionsInput)
 	choices := []termio.Choice{
 		{Key: applyFindingKey, Label: "Apply (accept all, default)", Description: "write the proposed change"},
+		{Key: modifyFindingKey, Label: "Modify (accept with exceptions, by number)", Description: "leave hosts out"},
+		{Key: skipFindingKey, Label: "Skip", Description: "leave it unchanged"},
 	}
-	if canModify && len(numbered) > 0 {
-		choices = append(choices, termio.Choice{
-			Key:         modifyFindingKey,
-			Label:       "Modify (accept with exceptions, by number)",
-			Description: "leave the numbered hosts out",
-		})
+	if len(numbered) == 0 {
+		choices = slices.Delete(choices, 1, 2)
 	}
-	choices = append(choices, termio.Choice{
-		Key:         skipFindingKey,
-		Label:       "Skip",
-		Description: "leave it unchanged",
-	})
+	// The default applies, so input typed for the agent must not answer.
+	ui.DiscardTypeAhead()
 	key, err := ui.Select(egressLockPrompt(finding.Evidence, lines, notes), choices, applyFindingKey)
 	if err != nil {
 		return false, nil, fmt.Errorf("ask to apply the lock: %w", err)
 	}
-	switch key {
-	case applyFindingKey:
-		return true, nil, nil
-	case skipFindingKey:
-		return false, nil, nil
-	case modifyFindingKey:
-		excluded, err := askExcludedHosts(exceptions, numbered)
-		if err != nil {
-			return false, nil, err
-		}
-		return true, excluded, nil
-	default:
-		return false, nil, nil
+	if key != modifyFindingKey {
+		return key == applyFindingKey, nil, nil
 	}
+	excluded, err := askExcludedHosts(ui, numbered)
+	return err == nil, excluded, err
 }
 
-// askExcludedHosts reads which numbered hosts the user leaves out. An empty
-// answer excludes nothing; every answer is space- or comma-separated numbers
-// from the list, re-read until a valid one (or five invalid answers, which fail
-// the finding).
-func askExcludedHosts(input exceptionsInput, numbered []string) ([]string, error) {
+// askExcludedHosts reads the numbers of the hosts to leave out, re-reading an
+// invalid answer.
+func askExcludedHosts(ui promptUI, numbered []string) ([]string, error) {
 	prompt := egressExceptionsPrompt
 	for range maxEgressExceptionAnswers {
-		line, err := input.Input(prompt, "")
+		line, err := ui.Input(prompt, "")
 		if err != nil {
 			return nil, fmt.Errorf("ask which hosts to leave out: %w", err)
 		}
@@ -93,39 +61,29 @@ func askExcludedHosts(input exceptionsInput, numbered []string) ([]string, error
 		if ok {
 			return excluded, nil
 		}
-		prompt = fmt.Sprintf(
-			"%q is not a number from 1 to %d. %s",
-			invalid, len(numbered), egressExceptionsPrompt,
-		)
+		prompt = fmt.Sprintf("%q is not a number from 1 to %d. %s", invalid, len(numbered), egressExceptionsPrompt)
 	}
 	return nil, fmt.Errorf("too many invalid inputs naming the hosts to leave out")
 }
 
-// parseEgressExceptions splits an answer into the hosts those numbers leave
-// out, deduplicated, and reports whether it parsed. It returns false (and the
-// offending token) when a token is not a number from 1 to the list's length.
+// parseEgressExceptions returns the hosts the numbers of an answer name, or the
+// first token that is not a number of the list.
 func parseEgressExceptions(line string, numbered []string) ([]string, string, bool) {
 	var excluded []string
-	for _, token := range strings.FieldsFunc(line, func(r rune) bool {
-		return r == ',' || r == ' ' || r == '\t'
-	}) {
+	for _, token := range strings.FieldsFunc(line, func(r rune) bool { return r == ',' || unicode.IsSpace(r) }) {
 		number, err := strconv.Atoi(token)
 		if err != nil || number < 1 || number > len(numbered) {
 			return nil, token, false
 		}
-		entry := numbered[number-1]
-		if !containsFold(excluded, entry) {
-			excluded = append(excluded, entry)
+		if !slices.Contains(excluded, numbered[number-1]) {
+			excluded = append(excluded, numbered[number-1])
 		}
 	}
 	return excluded, "", true
 }
 
-// egressLockPrompt renders the question a proposed egress lock is accepted
-// through: its title capitalized, the numbered entries it would add, the
-// entries already allowed and the denied destinations apart, and each plan
-// note. It renders no write text: the lock statements the list replaces are
-// scanner claims, and the entries are what the user judges.
+// egressLockPrompt renders the lock dialog: the title, the entries, and the
+// plan notes. It leaves the write texts out.
 func egressLockPrompt(evidence analyser.Evidence, lines, notes []string) string {
 	var prompt []string
 	if evidence.Summary != "" {
@@ -137,8 +95,7 @@ func egressLockPrompt(evidence analyser.Evidence, lines, notes []string) string 
 	return strings.Join(prompt, "\n")
 }
 
-// capitalize upper-cases s's first byte, the one rendering lowercase summaries
-// need as dialog titles.
+// capitalize upper-cases the first byte of an ASCII summary.
 func capitalize(s string) string {
 	if s == "" {
 		return s
@@ -146,27 +103,18 @@ func capitalize(s string) string {
 	return strings.ToUpper(s[:1]) + s[1:]
 }
 
-// numberedDestinations renders the destinations a lock rests on and returns the
-// hosts the user may leave out, in the order rendered: each used destination
-// and each login host kept for the agent's login is numbered once, while the
-// entries already allowed and the denied destinations stay unnumbered, because
-// the write keeps them or never allows them.
-func numberedDestinations(
-	evidence analyser.Evidence, allowWrite *analyser.ConfigKeyWrite,
-) ([]string, []string) {
+// numberedDestinations renders the entries of a lock and returns the hosts the
+// user may leave out, in the order numbered: those the write adds. Entries
+// already allowed and denied destinations take no number.
+func numberedDestinations(evidence analyser.Evidence, allowWrite *analyser.ConfigKeyWrite) ([]string, []string) {
 	var numbered, lines []string
-	number := func(entry string) int {
-		if containsFold(numbered, entry) {
-			return 0
+	entry := func(host, suffix string) {
+		if !slices.Contains(allowWrite.AddEntries, host) {
+			lines = append(lines, "  = "+host+" (already allowed)"+suffix)
+			return
 		}
-		numbered = append(numbered, entry)
-		return len(numbered)
-	}
-	entryLine := func(index int, entry, suffix string) string {
-		if index > 0 {
-			return fmt.Sprintf("  %d. %s%s", index, entry, suffix)
-		}
-		return "  + " + entry + suffix
+		numbered = append(numbered, host)
+		lines = append(lines, fmt.Sprintf("  %d. %s%s", len(numbered), host, suffix))
 	}
 	if len(evidence.Destinations) > 0 {
 		observed := "observed by the " + evidence.Channel
@@ -175,16 +123,16 @@ func numberedDestinations(
 		}
 		lines = append(lines, "Allowed ("+observed+"):")
 		for _, destination := range evidence.Destinations {
-			lines = append(lines, entryLine(number(destination), destination, ""))
+			entry(destination, "")
 		}
 	}
 	for _, host := range allowWrite.LoginHosts {
-		lines = append(lines, entryLine(number(host), host, " (kept for the agent's login)"))
+		entry(host, " (kept for the agent's login)")
 	}
 	allow, _ := allowWrite.Value.([]string)
-	for _, entry := range slices.Concat(allow, allowWrite.InheritedEntries) {
-		if !slices.Contains(evidence.Destinations, entry) && !slices.Contains(allowWrite.LoginHosts, entry) {
-			lines = append(lines, "  = "+entry+" (already allowed)")
+	for _, host := range slices.Concat(allow, allowWrite.InheritedEntries) {
+		if !slices.Contains(evidence.Destinations, host) && !slices.Contains(allowWrite.LoginHosts, host) {
+			lines = append(lines, "  = "+host+" (already allowed)")
 		}
 	}
 	if len(evidence.Denied) > 0 {
@@ -196,32 +144,19 @@ func numberedDestinations(
 	return numbered, lines
 }
 
-func containsFold(hosts []string, host string) bool {
-	return slices.ContainsFunc(hosts, func(candidate string) bool {
-		return strings.EqualFold(candidate, host)
-	})
-}
-
-// withEgressExceptions returns the accepted modification: each additive
-// allow-list write loses the hosts the user left out, so the planner resolves
-// the written list without them. A host the write does not add anyway (it is
-// already allowed) stays, because the write can never remove an entry.
+// withEgressExceptions returns the finding with the excluded hosts taken out of
+// what its allow-list write adds, for the planner to resolve again.
 func withEgressExceptions(finding analyser.Finding, excluded []string) analyser.Finding {
 	finding.Writes = slices.Clone(finding.Writes)
 	for index, write := range finding.Writes {
-		setting := write.ConfigKey()
-		if setting == nil || setting.AddEntries == nil || len(excluded) == 0 {
+		if !addsEntries(write) {
 			continue
 		}
-		carved := *setting
-		// An emptied slice keeps the write additive: the planner re-resolves
-		// it instead of writing the analysed list the finding arrived with.
-		carved.AddEntries = []string{}
-		for _, host := range setting.AddEntries {
-			if !containsFold(excluded, host) {
-				carved.AddEntries = append(carved.AddEntries, host)
-			}
-		}
+		carved := *write.ConfigKey()
+		// A non-nil list keeps an emptied write additive.
+		carved.AddEntries = slices.DeleteFunc(append([]string{}, carved.AddEntries...), func(host string) bool {
+			return slices.Contains(excluded, host)
+		})
 		finding.Writes[index].Action = &carved
 	}
 	return finding

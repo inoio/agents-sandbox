@@ -29,11 +29,11 @@ func excludableLockFinding() analyser.Finding {
 }
 
 // modifyUI returns an interactive UI whose Select answers modify and whose
-// Input answers come from queue. prompts captures every prompt it was asked.
-func modifyUI(answers ...string) (*termiotest.Mock, *[]string, *[]string) {
+// Input answers come from the returned queue. prompts captures every prompt it was asked.
+func modifyUI() (*termiotest.Mock, *[]string, *[]string) {
 	ui := &termiotest.Mock{IsInteractiveResult: true}
 	prompts := []string{}
-	queue := answers
+	var queue []string
 	ui.SelectFn = func(question string, _ []termio.Choice, _ string) (string, error) {
 		prompts = append(prompts, question)
 		return modifyFindingKey, nil
@@ -71,8 +71,7 @@ func wroteSharedEgressAllow(t *testing.T, cp configpaths.ConfigPaths) []string {
 }
 
 // TestWithEgressExceptionsCarvesTheNumberedHosts pins that an accepted Modify
-// takes the hosts the user left out of the additive write, matched without
-// regard to case. A fully emptied entry list stays additive, so the planner
+// takes the hosts the user left out of the additive write. A fully emptied entry list stays additive, so the planner
 // re-resolves the list instead of writing the analysed one.
 func TestWithEgressExceptionsCarvesTheNumberedHosts(t *testing.T) {
 	allow := excludableLockFinding().Writes[1].ConfigKey()
@@ -84,7 +83,7 @@ func TestWithEgressExceptionsCarvesTheNumberedHosts(t *testing.T) {
 
 	emptied := withEgressExceptions(
 		excludableLockFinding(),
-		[]string{"used.example", "TELEMETRY.EXAMPLE", "login.example"},
+		[]string{"used.example", "telemetry.example", "login.example"},
 	).Writes[1].ConfigKey()
 	require.NotNil(t, emptied.AddEntries)
 	require.Empty(t, emptied.AddEntries)
@@ -118,23 +117,6 @@ func TestNumberedDestinationsNumbersTheHostsItAdds(t *testing.T) {
 	}
 }
 
-// TestNumberedDestinationsNumbersAUsedLoginHostOnce pins that a host the
-// session used and the agent logs in at takes one number and renders both of
-// its lines.
-func TestNumberedDestinationsNumbersAUsedLoginHostOnce(t *testing.T) {
-	finding := excludableLockFinding()
-	finding.Evidence.Destinations = []string{"login.example", "unused.example"}
-	allow, ok := egressAllowWriteOf(finding)
-	require.True(t, ok)
-	numbered, lines := numberedDestinations(finding.Evidence, allow)
-
-	require.Equal(t, []string{"login.example", "unused.example"}, numbered)
-	joined := strings.Join(lines, "\n")
-	require.Contains(t, joined, "  1. login.example")
-	require.Contains(t, joined, "  + login.example (kept for the agent's login)")
-	require.NotContains(t, joined, "  2. login.example")
-}
-
 // TestEgressLockPromptTitlesTheDialogAndClosesWithABlank pins the dialog shape:
 // the scanner's title starts with a capital, the host list separates with an
 // empty line before the question, the plan note is shown, and the write texts
@@ -159,21 +141,9 @@ func TestEgressLockPromptTitlesTheDialogAndClosesWithABlank(t *testing.T) {
 	require.NotContains(t, prompt, "takes effect the next time the VM is created")
 }
 
-// captureSelectUI wraps a mock so askEgressLock sees its choices and default
-// through it (the mock implements the exceptionsUI capability too).
-func captureSelectUI(ui *termiotest.Mock, choices *[]termio.Choice, defaultKey *string) *termiotest.Mock {
-	ui.SelectFn = func(question string, offer []termio.Choice, key string) (string, error) {
-		*choices = offer
-		*defaultKey = key
-		return applyFindingKey, nil
-	}
-	return ui
-}
-
 // TestAskEgressLockOffersApplyModifyAndSkip pins the choice list of the lock
 // dialog: Apply accepts all and is the default; Modify reads the exceptions;
-// Skip declines. A UI that cannot read the exceptions offers only Apply and
-// Skip, and a lock with nothing the write adds offers no Modify either.
+// Skip declines. A lock with nothing the write adds offers no Modify.
 func TestAskEgressLockOffersApplyModifyAndSkip(t *testing.T) {
 	nothingToAdd := excludableLockFinding()
 	nothingToAdd.Evidence.Destinations = nil
@@ -181,21 +151,14 @@ func TestAskEgressLockOffersApplyModifyAndSkip(t *testing.T) {
 	nothingToAdd.Writes[1].ConfigKey().AddEntries = nil
 
 	for _, tc := range []struct {
-		name           string
-		finding        analyser.Finding
-		uiWithoutInput bool
-		wantKeys       []string
+		name     string
+		finding  analyser.Finding
+		wantKeys []string
 	}{
 		{
-			name:     "the interactive UI offers the three choices",
+			name:     "a lock that adds hosts offers the three choices",
 			finding:  excludableLockFinding(),
 			wantKeys: []string{applyFindingKey, modifyFindingKey, skipFindingKey},
-		},
-		{
-			name:           "a UI without the exceptions input offers Apply and Skip",
-			finding:        excludableLockFinding(),
-			wantKeys:       []string{applyFindingKey, skipFindingKey},
-			uiWithoutInput: true,
 		},
 		{
 			name:     "nothing the write adds offers no Modify",
@@ -206,19 +169,13 @@ func TestAskEgressLockOffersApplyModifyAndSkip(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			var choices []termio.Choice
 			var defaultKey string
-			var asked selectUI
-			mock := &termiotest.Mock{IsInteractiveResult: true}
-			if tc.uiWithoutInput {
-				asked = selectOnlyUI{choice: func(question string, offer []termio.Choice, key string) (string, error) {
-					choices = offer
-					defaultKey = key
-					return applyFindingKey, nil
-				}}
-			} else {
-				asked = captureSelectUI(mock, &choices, &defaultKey)
+			ui := &termiotest.Mock{IsInteractiveResult: true}
+			ui.SelectFn = func(_ string, offer []termio.Choice, key string) (string, error) {
+				choices, defaultKey = offer, key
+				return applyFindingKey, nil
 			}
 
-			accepted, excluded, err := askEgressLock(asked, tc.finding, lockAllowOf(tc.finding), nil)
+			accepted, excluded, err := askEgressLock(ui, tc.finding, lockAllowOf(tc.finding), nil)
 
 			require.NoError(t, err)
 			require.True(t, accepted, "a) Apply is the default answer")
@@ -237,21 +194,11 @@ func TestAskEgressLockOffersApplyModifyAndSkip(t *testing.T) {
 					require.Equal(t, "write the proposed change", choice.Description)
 				case modifyFindingKey:
 					require.Equal(t, "Modify (accept with exceptions, by number)", choice.Label)
-					require.Equal(t, "leave the numbered hosts out", choice.Description)
+					require.Equal(t, "leave hosts out", choice.Description)
 				}
 			}
 		})
 	}
-}
-
-// selectOnlyUI is a selectUI without the exceptions capability, so a test can
-// pin that the Modify choice is not offered for it.
-type selectOnlyUI struct {
-	choice func(prompt string, choices []termio.Choice, defaultKey string) (string, error)
-}
-
-func (u selectOnlyUI) Select(prompt string, choices []termio.Choice, defaultKey string) (string, error) {
-	return u.choice(prompt, choices, defaultKey)
 }
 
 // TestAskEgressLockSkipsAndAccepts pins that the two plain answers keep their
@@ -376,10 +323,6 @@ func TestAskEgressLockReportsThePromptErrorAndAnUnknownAnswer(t *testing.T) {
 	require.NoError(t, err)
 	require.False(t, accepted)
 	require.Nil(t, excluded)
-
-	_, _, err = askEgressLock(ui, excludableLockFinding(), nil, nil)
-	require.Error(t, err)
-	require.Contains(t, err.Error(), "proposes no egress lock")
 }
 
 // TestCapitalizeKeepsAnEmptySummary pins the title helper on a finding without

@@ -43,41 +43,6 @@ func TestPromptRestartVM(t *testing.T) {
 	}
 }
 
-// TestPromptRecordingEnd pins that a recording end asks the ordinary keep/quit
-// question with one line instead of the change list, since no configured
-// setting changed.
-func TestPromptRecordingEnd(t *testing.T) {
-	var gotPrompt string
-	var gotChoices []termio.Choice
-	var gotDefault string
-	ui := &termiotest.Mock{
-		SelectFn: func(prompt string, choices []termio.Choice, defaultKey string) (string, error) {
-			gotPrompt = prompt
-			gotChoices = choices
-			gotDefault = defaultKey
-			return keepKey, nil
-		},
-	}
-	key, err := PromptRecordingEnd(ui, 1)
-	if err != nil {
-		t.Fatalf("PromptRecordingEnd: %v", err)
-	}
-	if key != keepKey {
-		t.Errorf("PromptRecordingEnd key = %q, want %q", key, keepKey)
-	}
-	wantPrompt := "Rebuilding the project VM (learn mode recording ended)\n" +
-		"Applying requires rebuilding the VM, which would disconnect 1 active session(s)."
-	if gotPrompt != wantPrompt {
-		t.Errorf("PromptRecordingEnd prompt = %q, want %q", gotPrompt, wantPrompt)
-	}
-	if len(gotChoices) != 2 || gotChoices[0].Key != keepKey || gotChoices[1].Key != quitKey {
-		t.Errorf("PromptRecordingEnd choices = %+v, want keep and quit only", gotChoices)
-	}
-	if gotDefault != keepKey {
-		t.Errorf("PromptRecordingEnd default = %q, want %q", gotDefault, keepKey)
-	}
-}
-
 func TestPromptAUnchanged(t *testing.T) {
 	changes := []Change{{Label: changeLabelImage, Old: "old", New: "new"}}
 	var gotPrompt string

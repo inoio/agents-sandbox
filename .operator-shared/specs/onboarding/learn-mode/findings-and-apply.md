@@ -310,12 +310,13 @@ finding.
   before the user accepts it. The dialog renders no write text: the statements the list replaces (when the policy
   takes effect, whom the per-slug scope reaches, the TLS-interception advice) are dropped, while a plan note (a
   not-admitted login host) still follows the list, and the title is capitalized. It offers **Apply (accept all,
-  default)**, **Modify (accept with exceptions, by number)** and **Skip**; Modify reads the numbers of the hosts to
-  leave out, re-reading an invalid answer (with the problem named) until a valid one or five, and counts only hosts
-  the write adds — the carve removes them from the write's entry list, and the accepted plans are re-resolved from
+  default)**, **Modify (accept with exceptions, by number)** and **Skip**; typed-ahead input is discarded first,
+  because the default applies. Only the entries the write adds are numbered, an entry already allowed is listed as
+  such. Modify reads the numbers of the hosts to
+  leave out, re-reading an invalid answer (with the problem named) until a valid one or five — the carve removes them from the write's entry list, and the accepted plans are re-resolved from
   the carved finding under the held slug lock, so the plan the user accepted is the one written and the never-widens
-  scope holds (a host the policy already allows is never removed). A UI without the exceptions input, and a lock with
-  nothing the write adds, offer only Apply and Skip; an empty answer (or non-interactive, `--yes`, Save all) applies
+  scope holds (a host the policy already allows is never removed). A lock with nothing the write adds offers only
+  Apply and Skip; an empty answer (or non-interactive, `--yes`, Save all) applies
   the reviewed list whole as before. Only the observed lock renders this list: a secret's or a config finding's destinations (config harden's wildcard
   drop) are not observed egress.
 - The applied network policy is creation-only, so it takes effect at the next VM creation through the existing

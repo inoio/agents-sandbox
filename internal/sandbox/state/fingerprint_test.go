@@ -301,52 +301,6 @@ func TestBuildNetworkState(t *testing.T) {
 	}
 }
 
-// TestBuildRecordingNetworkState pins a recording VM's persisted network state:
-// the hash fingerprints the overlay policy the VM is actually created with, so
-// the next ordinary run still recreates to remove the recording proxy, while
-// the entries describe the user policy underneath the overlay, whose recording
-// proxy and CA are launcher-owned and never user config.
-func TestBuildRecordingNetworkState(t *testing.T) {
-	base := network.Policy{
-		Profiles:     []network.Profile{network.ProfileNone},
-		EgressAllow:  []string{"already.example"},
-		Proxy:        network.Proxy{Protocol: network.ProxyHTTPConnect, Address: "proxy.example:8080"},
-		InterceptTLS: network.InterceptOff,
-	}
-	overlay := network.Policy{
-		Profiles:     []network.Profile{network.ProfileNone},
-		EgressAllow:  []string{"already.example"},
-		InterceptTLS: network.InterceptOn,
-	}
-	overlay = overlay.WithUpstreamCACerts("/tmp/learn-ca.pem")
-	overlay.Proxy = network.Proxy{Protocol: network.ProxyHTTPConnect, Address: "127.0.0.1:49991"}
-
-	st := BuildRecordingNetworkState(overlay, base)
-
-	if st.Hash != overlay.Fingerprint() {
-		t.Errorf(
-			"BuildRecordingNetworkState.Hash = %q, want the overlay fingerprint %q",
-			st.Hash, overlay.Fingerprint(),
-		)
-	}
-	want := base.Describe()
-	for _, entry := range want {
-		if entry == "proxy: http-connect://127.0.0.1:49991" || entry == "intercept-tls: on" {
-			t.Fatalf("user policy unexpectedly describes the recording overlay: %q", entry)
-		}
-	}
-	if diff := cmp.Diff(want, []string(st.Entries)); diff != "" {
-		t.Errorf("BuildRecordingNetworkState.Entries = %v, want %v (-want +got):\n%s", st.Entries, want, diff)
-	}
-	stOfOverlay := BuildNetworkState(overlay)
-	if st.Hash != stOfOverlay.Hash {
-		t.Errorf(
-			"recording hash %q must equal BuildNetworkState(overlay).Hash %q",
-			st.Hash, stOfOverlay.Hash,
-		)
-	}
-}
-
 // TestBuildNetworkStateAppliesEffectiveDefault pins that a zero policy records
 // its effective default profile name, not an empty list, so the persisted state
 // matches the policy the VM is created with.
