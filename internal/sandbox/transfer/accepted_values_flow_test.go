@@ -5,6 +5,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/google/go-cmp/cmp"
 	"github.com/stretchr/testify/require"
 )
 
@@ -206,7 +207,7 @@ func TestClaudeDontAskIsTakenOver(t *testing.T) {
 	require.Equal(t, AdviseTakeOver, namedSetting(t, result, "permissions.defaultMode").Advice)
 }
 
-func TestClaudeWriteBackNeverBringsInALooseningMode(t *testing.T) {
+func TestClaudeWriteBackAsksForALooseningMode(t *testing.T) {
 	t.Parallel()
 	for _, mode := range []string{"bypassPermissions", "auto"} {
 		settings := `{"permissions":{"defaultMode":"` + mode + `"}}`
@@ -214,13 +215,23 @@ func TestClaudeWriteBackNeverBringsInALooseningMode(t *testing.T) {
 		for _, baseline := range []string{`{}`, `{"permissions":{"defaultMode":"plan"}}`} {
 			result := claudeWriteBack(t, baseline, settings)
 
-			require.Equal(t, []TransferReason{ReasonWriteBackChanged}, refusalReasons(result), mode)
+			require.Empty(t, result.Refusals, mode)
+			want := []Consent{
+				{Kind: ConsentPermissionMode, Provider: "", Host: "", EnvVar: "", Integration: mode},
+			}
+			if diff := cmp.Diff(want, result.Consents); diff != "" {
+				t.Errorf("consents (-want +got):\n%s", diff)
+			}
+			if diff := cmp.Diff([][]string{{"permissions", "defaultMode"}}, result.Changes); diff != "" {
+				t.Errorf("changes (-want +got):\n%s", diff)
+			}
 		}
 		imported := claudeWriteBack(t, settings, settings)
 		require.Empty(t, imported.Refusals, "an imported mode does not block a later save")
 		require.Empty(t, imported.Changes)
 		tightened := claudeWriteBack(t, settings, `{"permissions":{"defaultMode":"plan"}}`)
 		require.Empty(t, tightened.Refusals, mode)
+		require.Empty(t, tightened.Consents, mode)
 	}
 }
 

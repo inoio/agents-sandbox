@@ -192,6 +192,10 @@ type HomeState struct {
 	// Learn records an in-flight or unreviewed learning session, so the
 	// after-run can analyse it later (in this process or via config learn).
 	Learn *LearnSession `yaml:"learn,omitempty"`
+
+	// LearnRecording marks a VM created with the learn-mode observation overlay,
+	// whose recording proxy is launcher state. Every VM creation write sets it.
+	LearnRecording bool `yaml:"learn_recording,omitempty"`
 }
 
 // Offered reports whether v is in the project's explicit don't-offer set, so
@@ -223,10 +227,11 @@ func NewHomeState(homeVolume, digest string) HomeState {
 // mistaken for a change on the next decision (see NetworkChanged and
 // specs/vm/reconfig-decision.md).
 type Fingerprints struct {
-	Env     EnvState
-	Secret  SecretState
-	Network NetworkState
-	Mount   MountState
+	Env            EnvState
+	Secret         SecretState
+	Network        NetworkState
+	Mount          MountState
+	LearnRecording bool
 }
 
 // Apply copies the fingerprints onto hs and returns the updated state.
@@ -235,6 +240,7 @@ func (f Fingerprints) Apply(hs HomeState) HomeState {
 	hs.SecretState = f.Secret
 	hs.NetworkState = f.Network
 	hs.MountState = f.Mount
+	hs.LearnRecording = f.LearnRecording
 	return hs
 }
 

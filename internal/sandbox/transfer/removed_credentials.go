@@ -265,9 +265,10 @@ func isVariableReference(value string) bool {
 // add records a possible credential. A value that is, as a whole, a ${NAME} or
 // {env:NAME} reference names a declared variable and is no literal, so a member
 // may use the same reference. A short value is marked, so only whole-value
-// collision matching and path hiding use it.
+// collision matching and path hiding use it. `true` and `false` are never
+// credentials: one under a key such as authHeader would hide every other.
 func (v *removedValues) add(value string, path []string) {
-	if value == "" || isVariableReference(value) {
+	if value == "" || value == "true" || value == "false" || isVariableReference(value) {
 		return
 	}
 	*v = append(*v, locatedCredential{

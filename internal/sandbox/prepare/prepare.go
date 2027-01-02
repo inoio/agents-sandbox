@@ -2299,11 +2299,23 @@ func desiredFingerprints(
 	opts options.RunOptions, env envsecret.EnvSecrets, configuredMounts mounts.Mounts,
 ) state.Fingerprints {
 	return state.Fingerprints{
-		Env:     state.BuildEnvState(env.Vars),
-		Secret:  state.BuildSecretState(env.Secrets),
-		Network: state.BuildNetworkState(opts.Network),
-		Mount:   state.BuildMountState(configuredMounts),
+		Env:            state.BuildEnvState(env.Vars),
+		Secret:         state.BuildSecretState(env.Secrets),
+		Network:        buildNetworkFingerprints(opts),
+		Mount:          state.BuildMountState(configuredMounts),
+		LearnRecording: opts.NetworkRecording,
 	}
+}
+
+// buildNetworkFingerprints records the network state of a VM created from this
+// run's policy. A recording VM hashes the observation overlay, which a later
+// ordinary run must undo, but describes the user policy underneath it.
+func buildNetworkFingerprints(opts options.RunOptions) state.NetworkState {
+	network := state.BuildNetworkState(opts.Network)
+	if opts.NetworkRecording {
+		network.Entries = opts.NetworkBase.Describe()
+	}
+	return network
 }
 
 // persistConfigHashes records the desired env/secret/network/mount

@@ -242,6 +242,18 @@ func TestFingerprintsApply(t *testing.T) {
 		st.NetworkState.Hash != "network" || st.MountState.Hash != "mount" {
 		t.Errorf("Apply did not copy all fingerprints, got %+v", st)
 	}
+	if st.LearnRecording {
+		t.Errorf("Apply without a recording fingerprint must clear the marker, got %+v", st)
+	}
+	for index, want := range []bool{true, false} {
+		applied := Fingerprints{LearnRecording: want}.Apply(NewHomeState("vol", "sha256:digest"))
+		if applied.LearnRecording != want {
+			t.Fatalf(
+				"Apply with LearnRecording %v wrote marker %v (case %d)",
+				want, applied.LearnRecording, index,
+			)
+		}
+	}
 }
 
 func TestRemoveHomeStateIf(t *testing.T) {
@@ -525,6 +537,33 @@ func TestHomeStateMarkOffered(t *testing.T) {
 	}
 	if len(hs.OfferedVersions) != 1 {
 		t.Errorf("MarkOffered must not duplicate, got %v", hs.OfferedVersions)
+	}
+}
+
+// TestLearnRecordingRoundTrips pins that the recording marker survives a state
+// write and read: a learning VM's next run must still see that the VM recorded.
+// A state without the field reads as false, so older states keep working.
+func TestLearnRecordingRoundTrips(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	k := Key{Slug: "learnrec", Agent: "opencode"}
+	if err := writeState(k, HomeState{HomeVolume: "vol", ImageDigest: "d1", LearnRecording: true}); err != nil {
+		t.Fatalf("writeState: %v", err)
+	}
+	got, err := ReadState(k)
+	if err != nil {
+		t.Fatalf("ReadState: %v", err)
+	}
+	if !got.LearnRecording {
+		t.Fatalf("LearnRecording = false, want true after the round trip")
+	}
+	if err := writeState(k, HomeState{HomeVolume: "vol", ImageDigest: "d1", LearnRecording: false}); err != nil {
+		t.Fatalf("writeState: %v", err)
+	}
+	if got, err = ReadState(k); err != nil {
+		t.Fatalf("ReadState: %v", err)
+	}
+	if got.LearnRecording {
+		t.Fatalf("LearnRecording = true, want false after it was cleared")
 	}
 }
 

@@ -6,7 +6,8 @@ package modelsdev
 // base URL (verified 2026-12-13 against @ai-sdk/anthropic 4.0.120, openai
 // 4.0.134, google 4.0.139, groq 4.0.95, mistral 4.0.99, xai 5.0.62, cerebras
 // 3.0.106, cohere 4.0.97, deepinfra 3.0.107, perplexity 5.0.47, togetherai
-// 3.0.108). An entry binds a provider's secret to that host, so a change is
+// 3.0.108), and re-read 2027-01-02 against what opencode2 v2.7.0 calls: its own
+// packages/ai providers, and @ai-sdk/perplexity 5.0.55 from npm. An entry binds a provider's secret to that host, so a change is
 // reviewed like a transfer policy row.
 var sdkDefaultHosts = map[string]string{
 	"anthropic":  "api.anthropic.com",

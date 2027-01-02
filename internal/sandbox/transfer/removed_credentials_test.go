@@ -211,3 +211,24 @@ func TestRemovedValuesIgnoreAnEmptyValue(t *testing.T) {
 func credentialsAt(document *configdecode.TransferDocument, paths [][]string) []string {
 	return credentialValues(locatedCredentialsAt(document, paths))
 }
+
+// A boolean is no credential, whatever its key names: collected, it would hide
+// every other `true` or `false` in the unit.
+func TestABooleanUnderASecretKeyIsNoCredential(t *testing.T) {
+	require.Empty(t, NamedCredentials(".pi/agent/models.json",
+		[]byte(`{"authHeader":true,"apiKeys":{"token":false},"secrets":["true","false"]}`)))
+	document, refusal := parseUnitDocument(UnitFile{Path: unitJSON, Content: []byte(
+		`{"authHeader":true,"apiKeys":{"token":false}}`)})
+	require.Nil(t, refusal)
+	require.Empty(t, locatedDocumentCredentials("", document))
+}
+
+func TestNeitherBooleanWordIsAPossibleCredential(t *testing.T) {
+	t.Parallel()
+	var values removedValues
+
+	values.add("true", []string{"token"})
+	values.add("false", []string{"token"})
+
+	require.Empty(t, values)
+}

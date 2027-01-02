@@ -836,6 +836,41 @@ web_search = "live"
 	require.NotContains(t, saved, "web_search")
 }
 
+func TestManagedConfigSelectionSaveAllKeepsAskedCodexApprovalPolicyNeverOutByDefault(t *testing.T) {
+	const baseline = `model = "gpt-5"
+approval_policy = "on-request"
+`
+	const candidate = `model = "gpt-5.6"
+approval_policy = "never"
+`
+	save := newStrictCodexSave(t, baseline, candidate)
+	findings, err := save.analysis.Findings(save.ui)
+	require.NoError(t, err)
+	require.Len(t, findings, 1)
+	require.True(t, findings[0].AlwaysAsk)
+
+	save.ui.SelectFn = func(prompt string, choices []termio.Choice, defaultKey string) (string, error) {
+		save.prompts++
+		require.Contains(t, prompt, "model")
+		require.Contains(t, prompt, "approval_policy")
+		require.Contains(t, prompt, "codex then runs commands without asking")
+		require.Contains(t, prompt, "Leave out:")
+		require.Equal(t, choices[0].Key, defaultKey)
+		return defaultKey, nil
+	}
+	selected, accepted, err := selectManagedConfigParts(save.analysis, save.ui, true, findings[0])
+
+	require.NoError(t, err)
+	require.True(t, accepted)
+	require.Equal(t, 1, save.prompts)
+	managed := selected.Writes[len(selected.Writes)-1].ManagedConfig()
+	require.NotNil(t, managed)
+	saved, err := configdecode.Decode(configdecode.FormatTOML, managed.Content)
+	require.NoError(t, err)
+	require.Equal(t, "gpt-5.6", saved["model"])
+	require.Equal(t, "on-request", saved["approval_policy"], "the asked change is left out")
+}
+
 // apply derives the findings and applies them, as the after-run does.
 func (save *strictSave) apply(t *testing.T, acceptAll bool) []learnapply.ApplyResult {
 	t.Helper()

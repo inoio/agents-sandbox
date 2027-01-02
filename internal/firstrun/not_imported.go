@@ -107,7 +107,7 @@ func inManagedDir(dir string, parts ...[]NotImported) []NotImported {
 	var managed []NotImported
 	for _, group := range parts {
 		for _, part := range group {
-			part.File = filepath.Join(dir, filepath.Base(part.File))
+			part.File = filepath.Join(dir, claudeManagedCopyName(part.File))
 			managed = append(managed, part)
 		}
 	}

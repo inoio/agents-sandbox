@@ -367,6 +367,11 @@ func Run(ctx context.Context, opts options.RunOptions, mode options.Mode, ui UI)
 			started := beginLearn(base, ui)
 			learnRun = started
 			o.Network = started.Overlay()
+			// A passive fallback records nothing, so it marks nothing.
+			o.NetworkRecording = !started.Passive()
+			if o.NetworkRecording {
+				o.NetworkBase = base
+			}
 			o.SecretsLoaded = started.SetCredentials
 			return func() { started.Close() }
 		},

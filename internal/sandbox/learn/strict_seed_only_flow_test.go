@@ -108,15 +108,16 @@ func TestPiStateOnlySettingsRewriteStaysSilent(t *testing.T) {
 }
 
 // TestPiChangedSettingStillWarns: when the session changed a setting beside
-// pi's own state, the after-run names the settings file once and proposes
-// nothing.
+// pi's own state, the after-run names it through its own baseline refusal once
+// and proposes nothing.
 func TestPiChangedSettingStillWarns(t *testing.T) {
 	findings, ui := piSettingsAfterRun(t, mergedPiSettings, piSettingsWithAChangedModel)
 
 	require.Empty(t, findings)
 	if diff := cmp.Diff([]string{
-		"Did not save changed .pi/agent/settings.json: the strict transfer for pi does not save changes yet. " +
-			"Set them in your agents-sandbox config instead.",
+		"Did not update pi's managed config: the launch baseline was not recorded, so no " +
+			"new managed version is installed. Resolve the problem shown in the launch or provisioning warning before " +
+			"starting pi again with learn mode.",
 	}, ui.WarnCalls); diff != "" {
 		t.Errorf("WarnCalls (-want +got):\n%s", diff)
 	}

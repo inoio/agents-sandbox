@@ -8,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/google/go-cmp/cmp"
 	msbSdk "github.com/superradcompany/microsandbox/sdk/go"
 
 	"github.com/inoio/agents-sandbox/internal/agent"
@@ -559,6 +560,84 @@ func TestResolveReconfigDecisionRecreatesOnContentIDSwitch(t *testing.T) {
 	assertRebuildReason(t, f.ui, imageChangeLabel)
 }
 
+// TestResolveReconfigDecisionNamesTheChangedImageDigest pins that a later run
+// which only changed the runner-image digest under the same reference names
+// the old and new digest in the rebuild warning.
+func TestResolveReconfigDecisionNamesTheChangedImageDigest(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+
+	const slug = "testproj"
+	ref := naming.RunnerImageRef(slug, "opencode2")
+	f := newReconfigFixtureForImage(t, ref, launcherLiveMounts(1024, 16384, "vol"), nil)
+	persisted := matchingHomeState(network.Policy{})
+	persisted.ImageDigest = "sha256:old"
+	info := image.ImageInfo{
+		Ref:      ref,
+		Identity: naming.ImageIdentity{Slug: slug, Agent: "opencode2"},
+		Digest:   "sha256:new",
+	}
+
+	decision, err := readAndResolveReconfigDecision(
+		context.Background(),
+		f.client,
+		f.volumes,
+		state.Key{Slug: slug, Agent: "opencode2"},
+		options.RunOptions{Agent: "opencode2"},
+		info,
+		f.homeVol,
+		persisted,
+		f.cfs,
+		f.ui,
+	)
+	if err != nil {
+		t.Fatalf("resolveReconfigDecision: %v", err)
+	}
+	if !decision.Recreate {
+		t.Fatal("expected a recreate when the image digest changes")
+	}
+	assertRebuildReason(t, f.ui, "image: sha256:old → sha256:new")
+}
+
+// TestResolveReconfigDecisionClampsTheNamedMemoryToTheHostMaximum pins that the
+// memory named in the rebuild warning is what the recreated VM boots with: a
+// request above the host's maximum is shown clamped to it.
+func TestResolveReconfigDecisionClampsTheNamedMemoryToTheHostMaximum(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	restore := hostfigures.OverrideTotalMemoryGiBForTest(func() int { return 16 })
+	t.Cleanup(restore)
+
+	handle := &msbtest.MockSandboxHandle{
+		Cfg: &msb.SandboxConfig{
+			Image: "img:tag", CPUs: 4, MemoryMiB: 4096, MaxMemoryMiB: 8192,
+		},
+		Mounts: launcherLiveMounts(1024, 16384, "vol"),
+	}
+	handle.ConnectSb = &msbtest.MockSandbox{}
+	client := &msbtest.MockMsbClient{}
+	client.GetSandboxFn = func(context.Context, string) (msb.SandboxHandle, error) {
+		return handle, nil
+	}
+	msbtest.WithMsbMock(t, client)
+	ui := termiotest.NewTestMock(t)
+	f := reconfigFixture{
+		client:  client,
+		volumes: volume.NewManager(docker.Get()),
+		ui:      &ui,
+		cfs:     loadOpencodeConfigFiles(t, &ui),
+		homeVol: "vol",
+	}
+	opts := options.RunOptions{Agent: "opencode2", Memory: "32G"}
+
+	recreate, err := f.decide(t, opts, matchingHomeState(opts.Network))
+	if err != nil {
+		t.Fatalf("resolveReconfigDecision: %v", err)
+	}
+	if !recreate {
+		t.Fatal("expected a recreate for a memory raise above the boot maximum")
+	}
+	assertRebuildReason(t, f.ui, "memory above boot maximum: 4096M → 16384M")
+}
+
 // TestResolveReconfigDecisionReusesVMOnSameContentIdentity pins the tolerance
 // side: a live VM persisted under the name spelling of the desired identity is
 // reused, so the content-addressing change alone never recreates an existing VM.
@@ -806,6 +885,84 @@ func TestResolveReconfigDecisionDetectsTmpSizeChangeFromLiveMounts(t *testing.T)
 // the one it drops, read from the entries recorded for the running VM, and a
 // state that predates recorded entries says so instead of inventing a diff. It
 // resolves to a live mount modify with recreate fallback rather than a rebuild.
+// TestResolveReconfigDecisionAnnouncesTheRecordingEnd pins that the ordinary run
+// after a learning session announces the recreate with one line, not a network
+// policy block: the overlay's recording proxy is launcher-owned, so the
+// recorded user entries and this run's policy wind up equal and the marker says
+// the difference is the recording. An entry change beside it (a saved egress
+// lock) keeps the listing, naming only what the user set.
+func TestResolveReconfigDecisionAnnouncesTheRecordingEnd(t *testing.T) {
+	recordedBase := network.Policy{
+		Profiles:    []network.Profile{network.ProfileNone},
+		EgressAllow: []string{"old.example"},
+	}
+	overlay := network.Policy{
+		Profiles:     []network.Profile{network.ProfileNone},
+		EgressAllow:  []string{"old.example"},
+		InterceptTLS: network.InterceptOn,
+	}
+	overlay = overlay.WithUpstreamCACerts("/tmp/learn-ca.pem")
+	overlay.Proxy = network.Proxy{Protocol: network.ProxyHTTPConnect, Address: "127.0.0.1:49991"}
+
+	for _, tc := range []struct {
+		name        string
+		opts        options.RunOptions
+		wantWarn    string
+		wantNotWarn string
+	}{
+		{
+			name:        "only the recording ended",
+			opts:        options.RunOptions{Agent: "opencode2", Network: recordedBase},
+			wantWarn:    "Rebuilding the project VM (learn mode recording ended)",
+			wantNotWarn: "proxy: http-connect://127.0.0.1:49991",
+		},
+		{
+			name: "a saved egress lock lists beside the recording end",
+			opts: options.RunOptions{
+				Agent: "opencode2",
+				Network: network.Policy{
+					Profiles:    []network.Profile{network.ProfileNone},
+					EgressAllow: []string{"new.example", "old.example"},
+				},
+			},
+			wantWarn:    "+ egress-allow: new.example",
+			wantNotWarn: "proxy: http-connect://127.0.0.1:49991",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			configpathstest.WithMockConfigPaths(t)
+			f := newReconfigFixture(t, launcherLiveMounts(0, 0, "vol"), nil)
+			hs := matchingHomeState(overlay)
+			hs.LearnRecording = true
+			hs.NetworkState = state.NetworkState{Hash: overlay.Fingerprint(), Entries: recordedBase.Describe()}
+
+			recreated, err := f.decide(t, tc.opts, hs)
+			if err != nil {
+				t.Fatalf("resolveReconfigDecision: %v", err)
+			}
+			if !recreated {
+				t.Fatalf(
+					"decision recreate = false, want a recreate for the recording end (warnings %v)",
+					f.ui.WarnCalls,
+				)
+			}
+			warnings := f.ui.WarnCalls
+			if tc.wantWarn == "Rebuilding the project VM (learn mode recording ended)" {
+				if diff := cmp.Diff([]string{tc.wantWarn}, warnings); diff != "" {
+					t.Fatalf("warnings = %v, want exactly the recording-end line (-want +got):\n%s", warnings, diff)
+				}
+				return
+			}
+			assertRebuildReason(t, f.ui, tc.wantWarn)
+			for _, line := range f.ui.WarnCalls {
+				if strings.Contains(line, tc.wantNotWarn) {
+					t.Errorf("warnings = %v, want none naming %q", f.ui.WarnCalls, tc.wantNotWarn)
+				}
+			}
+		})
+	}
+}
+
 func TestResolveReconfigDecisionWarnsWithTheMountsThatChanged(t *testing.T) {
 	previous := mounts.Mounts{"/home/dev/.m2": {Source: "/host/.m2"}}
 	desired := mounts.Mounts{"/host": {Source: "/"}}

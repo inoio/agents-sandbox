@@ -196,14 +196,19 @@ func buildReconfigPlan(
 		imageInfo.Identity,
 		opts,
 		reconfig.ChangeFlags{
-			Image:             imageChanged,
-			Env:               settingDiff(envChanged || pendingEnv, hs.EnvState, desired.Env),
-			Secrets:           settingDiff(secretsChanged, hs.SecretState, desired.Secret),
-			Network:           settingDiff(networkChanged, hs.NetworkState, desired.Network),
+			Image:          imageChanged,
+			ImageDigestOld: hs.ImageDigest,
+			ImageDigestNew: imageInfo.Digest,
+			Env:            settingDiff(envChanged || pendingEnv, hs.EnvState, desired.Env),
+			Secrets:        settingDiff(secretsChanged, hs.SecretState, desired.Secret),
+			// Not desired.Network: a starting learning run lists its overlay.
+			Network:           settingDiff(networkChanged, hs.NetworkState, state.BuildNetworkState(opts.Network)),
 			Mounts:            settingDiff(mountsChanged || pendingMount, hs.MountState, desired.Mount),
 			AgentConfig:       changedAgentConfig,
 			DaemonlessAgent:   isDaemonless(opts.ResolvedAgent),
 			BootMaxMemoryGrew: bootMaxMemoryGrew(live),
+			HostMaxMemoryMiB:  vm.BootMaxMemoryMiB(),
+			LearnRecording:    hs.LearnRecording,
 		},
 		homeVol,
 	)
