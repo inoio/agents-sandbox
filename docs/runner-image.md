@@ -290,13 +290,15 @@ stages with fixed parents, merged into the final stage with `COPY` **after** the
   so the tool-layer downloads need neither `curl` nor `tar` from your base and the tool layers cache across bases. The
   final image still requires `tar` from the base for creating and migrating the home volume (see
   [The base image contract](#the-base-image-contract)).
-- **`agents-sandbox-node`** *(only for agents that need node)* — installs Node.js into `/opt/agents-sandbox`. It is emitted
-  only when the selected agent requires node (today only `pi`, an npm-installed node bundle); every other agent installs
-  native binaries or provisions its own runtime, and its image carries no tool-installed node.
+- **`agents-sandbox-node`** *(agents that need node, or a node marker)* — installs Node.js into `/opt/agents-sandbox`. It is
+  emitted when the selected agent requires node (today only `pi`, an npm-installed node bundle) or when the final-stage
+  body carries the `# agents-sandbox:node` marker (see [Node and the agent](#node-and-the-agent)); every other agent by
+  default installs native binaries or provisions its own runtime, and its image carries no tool-installed node.
 - **`agents-sandbox-agent`** *(conditional)* — installs the selected agent into `/opt/agents-sandbox`. It starts from the
-  node stage when one was emitted, otherwise from the tool base, and creates `/opt/agents-sandbox/bin` itself. npm agents
-  (`pi`) install with `npm install -g --prefix /opt/agents-sandbox <pkg>@$VERSION`; the rest copy the binary produced by
-  their upstream installer into `/opt/agents-sandbox/bin`.
+  node stage when the agent needs node (npm-installed `pi`), otherwise from the tool base — also when a node marker
+  emitted the node stage, whose copy in the final body is what brings the tree to a native agent — and creates
+  `/opt/agents-sandbox/bin` itself. npm agents (`pi`) install with `npm install -g --prefix /opt/agents-sandbox
+  <pkg>@$VERSION`; the rest copy the binary produced by their upstream installer into `/opt/agents-sandbox/bin`.
 - **`agents-sandbox-docker`** *(with Docker)* — installs the Docker static binaries and rootless extras into
   `/opt/agents-sandbox/bin`.
 - **`agents-sandbox-buildx`** *(with Docker)* — installs the pinned Docker buildx plugin (`v0.39.1`) at its stable path
@@ -650,7 +652,30 @@ RUN docker compose version
 ## Node and the agent
 
 The `agents-sandbox-node` stage installs Node.js (`v24.24.0`, official tarball) into `/opt/agents-sandbox`, and it is
-emitted only when the selected agent requires node — today only `pi`. The `agents-sandbox-agent` stage installs the
+emitted when the selected agent requires node — today only `pi` — or when the project's final-stage body carries the
+`# agents-sandbox:node` comment line:
+
+```dockerfile
+FROM agents-sandbox/runner-base:latest
+
+# Tools that need node, npm, or npx. The launcher replaces the marker line
+# below with the copy of the pinned Node 24 the tool stages build.
+# agents-sandbox:node
+RUN npm --version
+```
+
+The marker follows the docker marker mechanics: exact spelling, final stage only, and the first recognized marker line
+is replaced with `COPY --from=agents-sandbox-node /opt/agents-sandbox /opt/agents-sandbox` at its place, so your body's
+steps after it see `node`, `npm`, and `npx`; a marker in an earlier stage is ignored with a warning (see the marker
+paragraph under [Docker-in-Docker](#docker-in-docker) for the shared placement rules), and one inside a heredoc body is
+not a marker. There is no marker-key config setting, and the copy downloads nothing: the node download happens in the
+tool stage, which trusts the interception CA the runtime discovers and the CA files listed in `build-ca-certificates`
+(see [Trust the Sandbox CA in Docker]({% link recipes/docker-ca-trust.md %})). The
+first-run import offers to add the marker (see [Learn your setup]({% link learn-your-setup.md %})). An image whose base
+or body installs its own node keeps working: the runner appends `/opt/agents-sandbox/bin` to `PATH`, so a binary
+provided earlier keeps precedence and the marker's copy joins the same tool tree.
+
+The `agents-sandbox-agent` stage installs the
 selected agent into `/opt/agents-sandbox`. Both build on the tool base, so they do not depend on your base; whether the
 base already provides node, the agent, or `dockerd` is resolved after the user body by the `/etc/agents-sandbox/agent-source`
 and `/etc/agents-sandbox/docker-source` provenance files (`tool` | `user`), and a base-provided binary wins over the tool's

@@ -1,6 +1,7 @@
 package image
 
 import (
+	"bytes"
 	"errors"
 	"fmt"
 	"os"
@@ -9,6 +10,8 @@ import (
 	"strings"
 	"testing"
 	"testing/fstest"
+
+	"github.com/google/go-cmp/cmp"
 
 	"github.com/inoio/agents-sandbox/internal/agent"
 	"github.com/inoio/agents-sandbox/internal/configpaths"
@@ -168,6 +171,7 @@ func TestComputeDockerfileIDFoldsTrustHelperLicense(t *testing.T) {
 func TestDiagnoseDockerfile(t *testing.T) {
 	earlierWarn := "project Dockerfile has a docker marker outside the final stage; it is ignored — move it into the final stage (after the last FROM)"
 	earlierComposeWarn := "project Dockerfile has a docker-compose marker outside the final stage; it is ignored — move it into the final stage (after the last FROM)"
+	earlierNodeWarn := "project Dockerfile has a node marker outside the final stage; it is ignored — move it into the final stage (after the last FROM)"
 	nearMissWarn := `project Dockerfile has a near-miss docker marker "# Agents-Sandbox:docker"; use "# agents-sandbox:docker"`
 	nearMissComposeWarn := `project Dockerfile has a near-miss docker-compose marker "# Agents-Sandbox:docker-compose"; use "# agents-sandbox:docker-compose"`
 	legacyMarkerWarn := `project Dockerfile has a near-miss docker marker "# agents-sandbox:dind"; use "# agents-sandbox:docker"`
@@ -263,6 +267,22 @@ func TestDiagnoseDockerfile(t *testing.T) {
 		{
 			name:    "namespace without docker is not a near miss",
 			project: "FROM debian:trixie-slim\n# agents-sandbox:network\nRUN echo hi\n",
+			setting: dockerOff,
+		},
+		{
+			name:    "node marker outside the final stage is ignored",
+			project: "FROM debian:trixie-slim AS x\n# agents-sandbox:node\nFROM debian:trixie-slim\nRUN echo hi\n",
+			setting: dockerOff,
+			want:    []string{earlierNodeWarn},
+		},
+		{
+			name:    "final-stage node marker emits no diagnostic",
+			project: "FROM debian:trixie-slim\n# agents-sandbox:node\nRUN echo hi\n",
+			setting: dockerOff,
+		},
+		{
+			name:    "node marker case variant reports nothing",
+			project: "FROM debian:trixie-slim\n# Agents-Sandbox:node\nRUN echo hi\n",
 			setting: dockerOff,
 		},
 		{
@@ -2626,6 +2646,167 @@ func TestRenderDockerfileFromContinuationSwallowsMarker(t *testing.T) {
 	}
 }
 
+// TestRenderDockerfileNodeMarkerCopiesNodeAtItsPlace pins the node marker's
+// mechanics: the node stage is emitted independent of the agent, the marker
+// line is replaced with the copy, and the steps after the marker follow it.
+func TestRenderDockerfileNodeMarkerCopiesNodeAtItsPlace(t *testing.T) {
+	a, _ := agent.Lookup("opencode2")
+	project := []byte("FROM agents-sandbox/runner-base:latest\nRUN prereq\n# agents-sandbox:node\nRUN probe\n")
+	s := mustRender(t, a, project, dockerOff)
+	if !strings.Contains(s, " AS "+nodeStageAlias) {
+		t.Errorf("the node marker must emit the node stage; got:\n%s", s)
+	}
+	if strings.Contains(s, " AS "+dockerStageAlias) {
+		t.Errorf("a node marker must not enable docker; got:\n%s", s)
+	}
+	final := finalStage(t, s)
+	prereq := strings.Index(final, "RUN prereq\n")
+	nodeAt := strings.Index(final, nodeMergeBlock())
+	probe := strings.Index(final, "RUN probe\n")
+	if prereq < 0 || nodeAt < 0 || probe < 0 || prereq > nodeAt || nodeAt > probe {
+		t.Errorf("the node block must sit at the marker, between the steps around it; got:\n%s", final)
+	}
+	if strings.Contains(s, NodeMarker) {
+		t.Errorf("the marker line must be replaced with the node block; got:\n%s", s)
+	}
+	agentStage := stageFromLine(agentStageAlias).FindString(s)
+	if !strings.Contains(agentStage, "FROM "+toolbaseStageAlias+" AS "+agentStageAlias) {
+		t.Errorf("an agent that needs no node must stay on the tool base; got %q", agentStage)
+	}
+}
+
+// TestRenderDockerfileNodeAndDockerMarkersEachPositionTheirBlock pins that the
+// first recognized marker line of each kind holds its own place and neither
+// displaces the other.
+func TestRenderDockerfileNodeAndDockerMarkersEachPositionTheirBlock(t *testing.T) {
+	a, _ := agent.Lookup("opencode2")
+	project := []byte(
+		"FROM agents-sandbox/runner-base:latest\n" +
+			"RUN prereq\n" +
+			NodeMarker + "\n" +
+			"RUN mid\n" +
+			"# agents-sandbox:docker\n" +
+			"RUN tail\n")
+	s := mustRender(t, a, project, dockerOff)
+	final := finalStage(t, s)
+	positions := []struct{ name, text string }{
+		{"prereq", "RUN prereq\n"},
+		{"node block", nodeMergeBlock()},
+		{"mid", "RUN mid\n"},
+		{"docker block", dockerMergeBlock(false)},
+		{"tail", "RUN tail\n"},
+	}
+	var last int
+	for _, position := range positions {
+		at := strings.Index(final, position.text)
+		if at < 0 {
+			t.Fatalf("final stage is missing the %s; got:\n%s", position.name, final)
+		}
+		if at < last && last != 0 {
+			t.Errorf("the %s sits at %d, before the previous block at %d; got:\n%s",
+				position.name, at, last, final)
+		}
+		last = at
+	}
+	if strings.Contains(final, NodeMarker) {
+		t.Errorf("the node marker line must be replaced; got:\n%s", final)
+	}
+}
+
+// TestRenderDockerfileNodeMarkerBesideANodeAgent pins pi, whose image installs
+// node with the agent: the node stage exists once and the marker's copy joins
+// the same tree, so nothing is asked for twice.
+func TestRenderDockerfileNodeMarkerBesideANodeAgent(t *testing.T) {
+	a, _ := agent.Lookup("pi")
+	project := []byte("FROM agents-sandbox/runner-base:latest\n# agents-sandbox:node\n")
+	s := mustRender(t, a, project, dockerOff)
+	if got := len(stageFromLine(nodeStageAlias).FindAllString(s, -1)); got != 1 {
+		t.Errorf("the node stage is emitted %d times, want once; got:\n%s", got, s)
+	}
+	agentStage := stageFromLine(agentStageAlias).FindString(s)
+	if !strings.Contains(agentStage, "FROM "+nodeStageAlias+" AS "+agentStageAlias) {
+		t.Errorf("the agent stage must still start from the node stage; got %q", agentStage)
+	}
+	final := finalStage(t, s)
+	if !strings.Contains(final, "COPY --from="+nodeStageAlias) {
+		t.Errorf("the marker must still copy the node tree into the runner; got:\n%s", final)
+	}
+}
+
+// TestRenderDockerfileNodeMarkerStageProvidesNodejsName pins that the node stage
+// the marker emits links nodejs to node beside it in the tool bin. The host
+// import lists nodejs as a Node program that adding node provides
+// (internal/firstrun nodePrograms), so the marker's copy must offer the nodejs
+// name too, not only node, npm, and npx.
+func TestRenderDockerfileNodeMarkerStageProvidesNodejsName(t *testing.T) {
+	a, _ := agent.Lookup("opencode2")
+	s := mustRender(t, a, []byte("FROM agents-sandbox/runner-base:latest\n"+NodeMarker+"\n"), dockerOff)
+	got := strings.TrimSpace(stageBlock(t, s, nodeStageAlias))
+	want := strings.TrimSpace(`
+USER root
+ARG NODE_VERSION=v24.24.0
+RUN mkdir -p /opt/agents-sandbox && \
+    case "$(uname -m)" in \
+      x86_64) NODE_ARCH=x64 ;; \
+      aarch64) NODE_ARCH=arm64 ;; \
+      *) echo "error: unsupported architecture: $(uname -m)" >&2; exit 1 ;; \
+    esac; \
+    curl -fsSL "https://nodejs.org/dist/${NODE_VERSION}/node-${NODE_VERSION}-linux-${NODE_ARCH}.tar.gz" \
+      | tar -xz -C /opt/agents-sandbox --strip-components=1 && \
+    ln -s node /opt/agents-sandbox/bin/nodejs
+ENV PATH="/opt/agents-sandbox/bin:${PATH}"
+`)
+	if diff := cmp.Diff(want, got); diff != "" {
+		t.Errorf("the node stage must link nodejs to node (-want +got):\n%s", diff)
+	}
+}
+
+// TestRenderDockerfileNodeMarkerInEarlierStageIsInert pins that an earlier-stage
+// node marker neither injects nor is touched: the project stage is kept verbatim.
+func TestRenderDockerfileNodeMarkerInEarlierStageIsInert(t *testing.T) {
+	a, _ := agent.Lookup("opencode2")
+	project := []byte(
+		"FROM ubuntu:24.04 AS extra\n" +
+			"# agents-sandbox:node\n" +
+			"FROM agents-sandbox/runner-base:latest\n" +
+			"RUN keep\n")
+	s := mustRender(t, a, project, dockerOff)
+	if strings.Contains(s, "COPY --from="+nodeStageAlias) {
+		t.Errorf("an earlier-stage node marker must not inject; got:\n%s", s)
+	}
+	if !strings.Contains(s, "# agents-sandbox:node\n") {
+		t.Errorf("the project stage must be kept verbatim; got:\n%s", s)
+	}
+}
+
+// TestRenderDockerfileKeepsAnOldOfferedNodeInstall pins that a Dockerfile
+// holding the retired offered RUN install keeps building: the block is project
+// text the marker scan leaves alone, and the marker after it joins the same tool
+// tree without removing it.
+func TestRenderDockerfileKeepsAnOldOfferedNodeInstall(t *testing.T) {
+	a, _ := agent.Lookup("opencode2")
+	project := []byte("FROM agents-sandbox/runner-base:latest\n" +
+		"RUN command -v node >/dev/null && command -v npm >/dev/null && command -v npx >/dev/null || { \\\n" +
+		"    NODE_VERSION=v24.24.0; \\\n" +
+		"    case \"$(uname -m)\" in \\\n" +
+		"      x86_64) NODE_ARCH=x64 ;; \\\n" +
+		"      aarch64) NODE_ARCH=arm64 ;; \\\n" +
+		"      *) echo \"error: unsupported architecture: $(uname -m)\" >&2; exit 1 ;; \\\n" +
+		"    esac; \\\n" +
+		"    apt-get update && apt-get install -y --no-install-recommends ca-certificates curl && \\\n" +
+		"    rm -rf /var/lib/apt/lists/* && \\\n" +
+		"    curl -fsSL \"https://nodejs.org/dist/${NODE_VERSION}/node-${NODE_VERSION}-linux-${NODE_ARCH}.tar.gz\" \\\n" +
+		"      | tar -xz -C /usr/local --strip-components=1; }\n" +
+		NodeMarker + "\n")
+	s := mustRender(t, a, project, dockerOff)
+	final := finalStage(t, s)
+	oldInstallAt := strings.Index(final, "apt-get update && apt-get install")
+	nodeAt := strings.Index(final, nodeMergeBlock())
+	if oldInstallAt < 0 || nodeAt < 0 || oldInstallAt > nodeAt {
+		t.Errorf("the old RUN install must stay before the marker's copy; got:\n%s", final)
+	}
+}
+
 // TestRenderDockerfileInstallsTrustHelper covers the runner-stage wiring: a
 // build-context asset changes nothing until the final stage copies it into the
 // image, and a path outside the composed PATH would not be runnable by name.
@@ -2675,26 +2856,43 @@ func TestCustomBaseStageReusesDeclaredAlias(t *testing.T) {
 	}
 }
 
+// injectMarkerBlockForTest is the body-level convenience the injection tests
+// use: it lexes the body with the same shared walk parseProjectDockerfile uses,
+// finds the line the marker names on, and injects the block there when want.
+func injectMarkerBlockForTest(body, marker, block string, want bool) (string, bool) {
+	lines := dockerfileLines([]byte(body))
+	_, topLevelLines := dockerfileLineIndices(lines)
+	index := -1
+	for _, i := range topLevelLines {
+		if strings.TrimSpace(lineText(lines[i])) == marker {
+			index = i
+			break
+		}
+	}
+	out, injected := injectMarkerBlock(lines, index, block, want)
+	return string(bytes.Join(out, nil)), injected
+}
+
 func TestInjectDockerBlockMarkerWithoutTrailingNewline(t *testing.T) {
-	got, injected := injectDockerBlockForTest("RUN prereq\n# agents-sandbox:docker", true, false)
+	got, injected := injectMarkerBlockForTest("RUN prereq\n"+dockerMarker, dockerMarker, dockerMergeBlock(false), true)
 	if !injected {
 		t.Fatal("expected injection at the docker marker")
 	}
 	want := "RUN prereq\n" + dockerMergeBlock(false)
 	if got != want {
-		t.Errorf("injectDockerBlock = %q, want %q", got, want)
+		t.Errorf("injectMarkerBlock = %q, want %q", got, want)
 	}
 }
 
 func TestInjectDockerBlockAtMarker(t *testing.T) {
 	body := "RUN install-prereqs\n# agents-sandbox:docker\nRUN configure\n"
-	got, injected := injectDockerBlockForTest(body, true, false)
+	got, injected := injectMarkerBlockForTest(body, dockerMarker, dockerMergeBlock(false), true)
 	if !injected {
 		t.Fatal("expected injection at the marker")
 	}
 	want := "RUN install-prereqs\n" + dockerMergeBlock(false) + "RUN configure\n"
 	if got != want {
-		t.Errorf("injectDockerBlock = %q, want %q", got, want)
+		t.Errorf("injectMarkerBlock = %q, want %q", got, want)
 	}
 }
 
@@ -2702,14 +2900,14 @@ func TestInjectDockerBlockAtMarker(t *testing.T) {
 // very first body line must still inject, so the guard rejects only a position
 // below zero (a concrete sentinel, not "the first line").
 func TestInjectDockerBlockAtFirstBodyLine(t *testing.T) {
-	body := "# agents-sandbox:docker\nRUN configure\n"
-	got, injected := injectDockerBlockForTest(body, true, false)
+	body := dockerMarker + "\nRUN configure\n"
+	got, injected := injectMarkerBlockForTest(body, dockerMarker, dockerMergeBlock(false), true)
 	if !injected {
 		t.Fatal("expected injection at a marker that is the first body line")
 	}
 	want := dockerMergeBlock(false) + "RUN configure\n"
 	if got != want {
-		t.Errorf("injectDockerBlock = %q, want %q", got, want)
+		t.Errorf("injectMarkerBlock = %q, want %q", got, want)
 	}
 }
 
@@ -2717,19 +2915,19 @@ func TestInjectDockerBlockAtFirstBodyLine(t *testing.T) {
 // does not inject when docker is disabled: the body must be returned untouched.
 func TestInjectDockerBlockDisabledWithMarkerLeavesBody(t *testing.T) {
 	body := "RUN install-prereqs\n# agents-sandbox:docker\nRUN configure\n"
-	got, injected := injectDockerBlockForTest(body, false, false)
+	got, injected := injectMarkerBlockForTest(body, dockerMarker, dockerMergeBlock(false), false)
 	if injected || got != body {
-		t.Errorf("injectDockerBlock = %q (injected=%v), want the body unchanged", got, injected)
+		t.Errorf("injectMarkerBlock = %q (injected=%v), want the body unchanged", got, injected)
 	}
 }
 
 func TestInjectDockerBlockAppendsWithoutMarker(t *testing.T) {
-	got, injected := injectDockerBlockForTest("RUN install-prereqs\n", true, false)
+	got, injected := injectMarkerBlockForTest("RUN install-prereqs\n", dockerMarker, dockerMergeBlock(false), true)
 	if injected {
 		t.Error("expected append, not marker injection")
 	}
 	if got != "RUN install-prereqs\n" {
-		t.Errorf("injectDockerBlock = %q, want the body unchanged", got)
+		t.Errorf("injectMarkerBlock = %q, want the body unchanged", got)
 	}
 }
 
@@ -2738,31 +2936,31 @@ func TestInjectDockerBlockAppendsWithoutMarker(t *testing.T) {
 // instead of overwriting the copied file.
 func TestInjectDockerBlockSkipsHeredocMarker(t *testing.T) {
 	body := "COPY <<EOF /tmp/example.Dockerfile\n# agents-sandbox:docker\nEOF\n"
-	got, injected := injectDockerBlockForTest(body, true, false)
+	got, injected := injectMarkerBlockForTest(body, dockerMarker, dockerMergeBlock(false), true)
 	if injected {
 		t.Error("a marker inside a heredoc body must not be an injection point")
 	}
 	if got != body {
-		t.Errorf("injectDockerBlock = %q, want the body unchanged", got)
+		t.Errorf("injectMarkerBlock = %q, want the body unchanged", got)
 	}
 }
 
 func TestInjectDockerBlockNoopWhenDisabled(t *testing.T) {
-	got, injected := injectDockerBlockForTest("RUN x\n", false, false)
+	got, injected := injectMarkerBlockForTest("RUN x\n", dockerMarker, dockerMergeBlock(false), false)
 	if injected || got != "RUN x\n" {
-		t.Errorf("injectDockerBlock = %q (injected=%v), want unchanged", got, injected)
+		t.Errorf("injectMarkerBlock = %q (injected=%v), want unchanged", got, injected)
 	}
 }
 
 func TestInjectDockerBlockWithCompose(t *testing.T) {
 	body := "RUN prereq\n# agents-sandbox:docker-compose\nRUN configure\n"
-	got, injected := injectDockerBlockForTest(body, true, true)
+	got, injected := injectMarkerBlockForTest(body, dockerComposeMarker, dockerMergeBlock(true), true)
 	if !injected {
 		t.Fatal("expected injection at the compose marker")
 	}
 	want := "RUN prereq\n" + dockerMergeBlock(true) + "RUN configure\n"
 	if got != want {
-		t.Errorf("injectDockerBlock = %q, want %q", got, want)
+		t.Errorf("injectMarkerBlock = %q, want %q", got, want)
 	}
 	if !strings.Contains(got, pluginDir+"/docker-compose") {
 		t.Errorf("compose-enabled injection must link docker-compose; got:\n%s", got)
@@ -2773,9 +2971,48 @@ func TestInjectDockerBlockWithCompose(t *testing.T) {
 // inject a block without Docker, even when its flag is set.
 func TestInjectDockerBlockDisabledComposeIgnoresCompose(t *testing.T) {
 	body := "RUN prereq\n# agents-sandbox:docker-compose\nRUN configure\n"
-	got, injected := injectDockerBlockForTest(body, false, true)
+	got, injected := injectMarkerBlockForTest(body, dockerComposeMarker, dockerMergeBlock(true), false)
 	if injected || got != body {
-		t.Errorf("injectDockerBlock = %q (injected=%v), want the body unchanged", got, injected)
+		t.Errorf("injectMarkerBlock = %q (injected=%v), want the body unchanged", got, injected)
+	}
+}
+
+func TestInjectNodeMarkerBlockAtMarker(t *testing.T) {
+	body := "RUN prereq\n" + NodeMarker + "\nRUN probe\n"
+	got, injected := injectMarkerBlockForTest(body, NodeMarker, nodeMergeBlock(), true)
+	if !injected {
+		t.Fatal("expected injection at the node marker")
+	}
+	want := "RUN prereq\n" + nodeMergeBlock() + "RUN probe\n"
+	if got != want {
+		t.Errorf("injectMarkerBlock = %q, want %q", got, want)
+	}
+}
+
+// TestInjectNodeMarkerBlockAtFirstBodyLine pins that a node marker that is the
+// first body line still injects, so node is there before any step that needs it.
+func TestInjectNodeMarkerBlockAtFirstBodyLine(t *testing.T) {
+	body := NodeMarker + "\nRUN probe\n"
+	got, injected := injectMarkerBlockForTest(body, NodeMarker, nodeMergeBlock(), true)
+	if !injected {
+		t.Fatal("expected injection at a node marker that is the first body line")
+	}
+	want := nodeMergeBlock() + "RUN probe\n"
+	if got != want {
+		t.Errorf("injectMarkerBlock = %q, want %q", got, want)
+	}
+}
+
+// TestInjectNodeMarkerBlockOnALineWithoutTrailingNewline pins the last-line case
+// the previous marker's injection had.
+func TestInjectNodeMarkerBlockOnALineWithoutTrailingNewline(t *testing.T) {
+	got, injected := injectMarkerBlockForTest("RUN prereq\n"+NodeMarker, NodeMarker, nodeMergeBlock(), true)
+	if !injected {
+		t.Fatal("expected injection at the node marker")
+	}
+	want := "RUN prereq\n" + nodeMergeBlock()
+	if got != want {
+		t.Errorf("injectMarkerBlock = %q, want %q", got, want)
 	}
 }
 
@@ -2926,16 +3163,6 @@ func TestReadProjectDockerfileWithoutProjectLayerReadsNothing(t *testing.T) {
 	if got := ReadProjectDockerfile(configpaths.WithoutProjectLayer(configpaths.Get())); got != nil {
 		t.Errorf("ReadProjectDockerfile(without project layer) = %q, want nil", got)
 	}
-}
-
-// injectDockerBlockForTest is the body-level convenience the injection tests
-// use: it lexes the body with the same shared walk parseProjectDockerfile uses
-// and finds the first top-level marker, then injects.
-func injectDockerBlockForTest(body string, docker, compose bool) (string, bool) {
-	lines := dockerfileLines([]byte(body))
-	_, topLevelLines := dockerfileLineIndices(lines)
-	firstAt, _, _ := finalStageMarkers(lines, topLevelLines, 0)
-	return injectDockerBlock(lines, firstAt, docker, compose)
 }
 
 var runnerStageFromLine = regexp.MustCompile(`(?m)^FROM \S+ AS ` + regexp.QuoteMeta(runnerStageAlias) + `$`)

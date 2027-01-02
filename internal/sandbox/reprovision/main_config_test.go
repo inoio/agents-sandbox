@@ -494,6 +494,13 @@ func (s *memoryMainConfigStore) write(path string, data []byte, _ os.FileMode) e
 	return nil
 }
 
+// replace installs data directly: the in-memory store has no partial file to
+// guard against.
+func (s *memoryMainConfigStore) replace(path string, data []byte, _ os.FileMode) error {
+	s.files[path] = data
+	return nil
+}
+
 func (s *memoryMainConfigStore) remove(path string) error {
 	if s.removeErr != nil {
 		return s.removeErr

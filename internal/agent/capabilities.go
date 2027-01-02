@@ -187,6 +187,16 @@ type HostOnlyConfigFilesProvider interface {
 	HostOnlyConfigFiles() []string
 }
 
+// LauncherTable names a launcher config-dir JSON file whose top-level table at
+// Key holds entries the launcher merges into the same key of an agent's state
+// file, owning each named entry as a whole.
+type LauncherTable struct {
+	// File is the file name in the agent's launcher config dirs.
+	File string
+	// Key is the JSON table key in the launcher file and the state file.
+	Key string
+}
+
 // StateDefault names keys the launcher sets in one of the agent's own state
 // files when they are missing, merged into whatever the agent keeps there.
 type StateDefault struct {
@@ -194,6 +204,10 @@ type StateDefault struct {
 	Path string
 	// Keys are set at their nested position; tables merge key by key.
 	Keys map[string]any
+	// LauncherTable, when set, merges its named entries from the launcher file
+	// into Key of the state file: each entry is owned as a whole and recorded
+	// in a base beside the state file so a dropped entry is removed.
+	LauncherTable *LauncherTable
 }
 
 // IfAbsent marks a whole value the launcher sets only when its key is missing

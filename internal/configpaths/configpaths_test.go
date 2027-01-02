@@ -3,7 +3,10 @@ package configpaths_test
 import (
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
+
+	"github.com/google/go-cmp/cmp"
 
 	"github.com/inoio/agents-sandbox/internal/configpaths"
 	"github.com/inoio/agents-sandbox/internal/configpaths/configpathstest"
@@ -208,5 +211,112 @@ func TestMSBHomeUnderDataDir(t *testing.T) {
 	want := filepath.Join(configpaths.Get().UserDataDir(), "msb")
 	if got != want {
 		t.Errorf("MSBHome() = %q, want %q", got, want)
+	}
+}
+
+func TestMSBHomeFallsBackToShortHomeWhenDefaultIsTooLongForSockets(t *testing.T) {
+	configpathstest.WithRealConfigPaths(t)
+	longHome := "/" + strings.Repeat("h", 40)
+	t.Setenv("HOME", longHome)
+	t.Setenv("XDG_DATA_HOME", "")
+
+	got := configpaths.MSBHome()
+	want := filepath.Join(longHome, ".asb", "msb")
+	if diff := cmp.Diff(want, got); diff != "" {
+		t.Errorf("MSBHome() mismatch (-want +got):\n%s", diff)
+	}
+}
+
+func TestMSBHomeKeepsDefaultHomeWhenItFitsSockets(t *testing.T) {
+	configpathstest.WithRealConfigPaths(t)
+	home := "/short-home"
+	t.Setenv("HOME", home)
+	t.Setenv("XDG_DATA_HOME", "")
+
+	got := configpaths.MSBHome()
+	want := filepath.Join(home, ".local", "share", "agents-sandbox", "msb")
+	if diff := cmp.Diff(want, got); diff != "" {
+		t.Errorf("MSBHome() mismatch (-want +got):\n%s", diff)
+	}
+}
+
+func TestMSBHomeKeepsAnExplicitXDGDataHomeEvenWhenTheDefaultIsTooLong(t *testing.T) {
+	configpathstest.WithRealConfigPaths(t)
+	longHome := "/" + strings.Repeat("h", 40)
+	xdgDataHome := "/" + strings.Repeat("x", 40)
+	t.Setenv("HOME", longHome)
+	t.Setenv("XDG_DATA_HOME", xdgDataHome)
+
+	got := configpaths.MSBHome()
+	want := filepath.Join(xdgDataHome, "agents-sandbox", "msb")
+	if diff := cmp.Diff(want, got); diff != "" {
+		t.Errorf("MSBHome() mismatch (-want +got):\n%s", diff)
+	}
+}
+
+// TestMSBHomeGuardsKeepStandardHome pins every guard that keeps the standard
+// home instead of shortening it, one row per guard. Rows that a guard miss
+// would flip to the short home pair it with a standard home long enough to
+// overflow the socket limit, making the short home the only other observable
+// outcome. The "data dir not under HOME" shape is unreachable through the
+// real resolver with XDG_DATA_HOME unset — the resolver derives the default
+// data dir from $HOME itself — so that row serves it through the mock seam.
+func TestMSBHomeGuardsKeepStandardHome(t *testing.T) {
+	longHome := "/" + strings.Repeat("h", 40)
+	farDataDir := "/" + strings.Repeat("d", 80)
+	cases := []struct {
+		name  string
+		setup func(t *testing.T)
+		want  string
+	}{
+		{
+			name: "XDG_DATA_HOME set to the default value",
+			setup: func(t *testing.T) {
+				configpathstest.WithRealConfigPaths(t)
+				t.Setenv("HOME", longHome)
+				t.Setenv("XDG_DATA_HOME", filepath.Join(longHome, ".local", "share"))
+			},
+			want: filepath.Join(longHome, ".local", "share", "agents-sandbox", "msb"),
+		},
+		{
+			name: "relative XDG_DATA_HOME",
+			setup: func(t *testing.T) {
+				configpathstest.WithRealConfigPaths(t)
+				t.Setenv("HOME", longHome)
+				t.Setenv("XDG_DATA_HOME", "relative/data")
+			},
+			want: filepath.Join(longHome, ".local", "share", "agents-sandbox", "msb"),
+		},
+		{
+			name: "empty HOME",
+			setup: func(t *testing.T) {
+				configpathstest.WithRealConfigPaths(t)
+				t.Setenv("HOME", "")
+				t.Setenv("XDG_DATA_HOME", "")
+			},
+			// With no home the default data dir stays relative, so this
+			// row pins the guard's outcome: MSBHome keeps the standard
+			// home instead of shortening against a home it cannot
+			// resolve.
+			want: ".local/share/agents-sandbox/msb",
+		},
+		{
+			name: "data dir not under HOME",
+			setup: func(t *testing.T) {
+				configpathstest.WithMockConfigPathsMSBHomeFromEnv(t)
+				t.Setenv("MSB_HOME", filepath.Join(farDataDir, "msb"))
+				t.Setenv("XDG_DATA_HOME", "")
+			},
+			want: filepath.Join(farDataDir, "msb"),
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			tc.setup(t)
+			got := configpaths.MSBHome()
+			if diff := cmp.Diff(tc.want, got); diff != "" {
+				t.Errorf("MSBHome() mismatch (-want +got):\n%s", diff)
+			}
+		})
 	}
 }

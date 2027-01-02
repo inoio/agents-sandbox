@@ -2092,6 +2092,28 @@ func (r *defaultRecorder) Confirm(prompt string, defaultYes bool) (bool, error) 
 	return r.Mock.Confirm(prompt, defaultYes)
 }
 
+// The offer's explanation reads as one point per line: the tables above it list
+// the secrets, and the sentences below answer one thing each.
+func TestCreateReferencedSecretsSplitsItsExplanationIntoLines(t *testing.T) {
+	ui := &termiotest.Mock{IsInteractiveResult: true, ConfirmResult: true}
+
+	createReferencedSecrets(ui, firstrun.SecretOffer{Agent: "opencode2", Secrets: []transfer.MissingSecret{
+		{EnvVar: "KEY_A", Host: "a.example.com", HeaderFields: nil, Path: nil},
+	}})
+
+	if diff := cmp.Diff([]string{
+		"opencode2's host config references secrets that nothing declares:",
+		"  KEY_A -> a.example.com",
+		"Create them from the environment variables of the same name?",
+		"They are stored as secrets for this repository and sent only to the named host; the value is never " +
+			"copied into the VM.",
+		"A variable of that name exists there holding a placeholder, so other tools reading it see the placeholder.",
+		"Declining stores nothing; a setting that needs one of them is then left out, or the import is refused.",
+	}, strings.Split(ui.ConfirmCalls[0], "\n")); diff != "" {
+		t.Errorf("lines (-want +got):\n%s", diff)
+	}
+}
+
 func TestCreateReferencedSecretsDefaultsToYes(t *testing.T) {
 	ui := &defaultRecorder{Mock: &termiotest.Mock{IsInteractiveResult: true, ConfirmResult: true}, defaults: nil}
 
@@ -3690,18 +3712,4 @@ func TestSelectRunnableCommandsChooseEachShowsTheDetail(t *testing.T) {
 			t.Errorf("prompt %d = %q, want the detail line", index, prompt)
 		}
 	}
-}
-
-func TestRunFirstRunSeedAddsDebianNodeWithAConfiguredBuildCA(t *testing.T) {
-	directory := t.TempDir()
-	testutil.WriteFile(t, directory, "ca.pem", "-----BEGIN CERTIFICATE-----\nYWJj\n-----END CERTIFICATE-----\n")
-	t.Setenv("AGENTS_SANDBOX_BUILD_CA_CERTIFICATES", filepath.Join(directory, "ca.pem"))
-	runFirstRunSeedWithNodeHook(t, "", image.DebianNodeDockerfile, "added node to ")
-}
-
-func TestRunFirstRunSeedAddsDebianNodeWithADiscoveredBuildCA(t *testing.T) {
-	previous := discoversBuildCA
-	t.Cleanup(func() { discoversBuildCA = previous })
-	discoversBuildCA = func() bool { return true }
-	runFirstRunSeedWithNodeHook(t, "", image.DebianNodeDockerfile, "added node to ")
 }

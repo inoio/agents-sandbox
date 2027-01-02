@@ -428,7 +428,7 @@ This section is background: it explains why agents-sandbox does not use a micros
 do not need it to use the sandboxes this page describes.
 
 agents-sandbox provisions its own isolated microsandbox runtime under its data directory
-(`~/.local/share/agents-sandbox/msb`, or `$XDG_DATA_HOME/agents-sandbox/msb`), so it neither depends on nor interferes
+(`~/.local/share/agents-sandbox/msb`, `$XDG_DATA_HOME/agents-sandbox/msb`, or the shortened `~/.asb/msb`), so it neither depends on nor interferes
 with a microsandbox you installed yourself. A system-wide microsandbox is therefore not required, and no particular
 `msb` version has to be present. agents-sandbox never uses `~/.microsandbox` as its runtime and never writes to it. The
 only exception is the one-time legacy home-volume migration, which reads that directory to copy your old volumes; see

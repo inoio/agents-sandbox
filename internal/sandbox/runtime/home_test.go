@@ -4,7 +4,10 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
+
+	"github.com/google/go-cmp/cmp"
 
 	"github.com/inoio/agents-sandbox/internal/configpaths"
 	"github.com/inoio/agents-sandbox/internal/configpaths/configpathstest"
@@ -174,5 +177,39 @@ func TestImageCacheVersion(t *testing.T) {
 	}
 	if version, ok := ImageCacheVersion(); !ok || version != "0.8.3" {
 		t.Errorf("ImageCacheVersion() = (%q, %v), want (0.8.3, true) trimmed", version, ok)
+	}
+}
+
+func TestPrivateHomeUsesTheShortHomeWhenTheDefaultIsTooLongForSockets(t *testing.T) {
+	configpathstest.WithRealConfigPaths(t)
+	longHome := "/" + strings.Repeat("h", 40)
+	t.Setenv("HOME", longHome)
+	t.Setenv("XDG_DATA_HOME", "")
+
+	got := PrivateHome()
+	want := filepath.Join(longHome, ".asb", "msb")
+	if diff := cmp.Diff(want, got); diff != "" {
+		t.Errorf("PrivateHome() mismatch (-want +got):\n%s", diff)
+	}
+}
+
+func TestApplyHomePointsAtTheShortHomeWhenTheDefaultIsTooLongForSockets(t *testing.T) {
+	configpathstest.WithRealConfigPaths(t)
+	longHome := "/" + strings.Repeat("h", 40)
+	t.Setenv("HOME", longHome)
+	t.Setenv("XDG_DATA_HOME", "")
+	testutil.UnsetEnv(t, "MSB_HOME")
+
+	home, err := ApplyHome()
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := filepath.Join(longHome, ".asb", "msb")
+	if diff := cmp.Diff(want, home); diff != "" {
+		t.Errorf("ApplyHome() mismatch (-want +got):\n%s", diff)
+	}
+	//testenv:allow asserts the MSB_HOME the runtime ApplyHome step exported
+	if diff := cmp.Diff(want, os.Getenv("MSB_HOME")); diff != "" {
+		t.Errorf("MSB_HOME mismatch (-want +got):\n%s", diff)
 	}
 }

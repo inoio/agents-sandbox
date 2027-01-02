@@ -5,7 +5,7 @@ read_if: 'Implementing msb journeys shards (group-a..d), four-shard matrices, me
 
 # CI capacity: msb shards and queue placement
 
-Subspec 4 of the CI runner-capacity split. Siblings: [triggers and nightly](2027-01-01-ci-capacity-triggers-nightly.md),
+Subspec 4 of the CI runner-capacity split. Siblings:
 [PR gating and cache](2027-01-01-ci-capacity-pr-cache.md), [merge queue](2027-01-01-ci-capacity-merge-queue.md).
 
 ## Constraint and facts

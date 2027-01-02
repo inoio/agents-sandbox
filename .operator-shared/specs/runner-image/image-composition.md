@@ -25,10 +25,10 @@ Stages (deterministic reserved aliases; managed and custom differ only in the ba
 ```
 [earlier user stages]                          # custom only; preserved
 FROM debian:trixie-slim AS agents-sandbox-toolbase     # tool-owned; + curl ca-certificates tar, trusts the context CA bundle
-FROM agents-sandbox-toolbase AS agents-sandbox-node    # only when the agent requires node
+FROM agents-sandbox-toolbase AS agents-sandbox-node    # agent requires node, or a node marker (see node stage below)
   ARG NODE_VERSION=<nodeVersion>               # node -> /opt/agents-sandbox
 FROM <agents-sandbox-node | agents-sandbox-toolbase> AS agents-sandbox-agent
-  ARG <AGENT>_VERSION=<resolvedVersion>        # <agent> -> /opt/agents-sandbox
+  ARG <AGENT>_VERSION=<resolvedVersion>        # <agent> -> /opt/agents-sandbox; node agents' parents above, native agents always build on the tool base even when a node marker emits the node stage
 FROM agents-sandbox-toolbase AS agents-sandbox-docker  # only when docker is enabled
   ARG DOCKER_VERSION=<dockerVersion>           # docker -> /opt/agents-sandbox/bin
 FROM agents-sandbox-toolbase AS agents-sandbox-buildx  # only when docker is enabled
@@ -398,16 +398,27 @@ directories/socket, and a migrated home volume.
 
 The node stage exists to install/run npm-based agents.
 
-- The Node block offered for a project Dockerfile (`image.NodeBlock`) installs the same pinned release from the same
-  official tarball, because the project body cannot reference the tool stages. With `build-ca-certificates` configured or a CA
-  discovered the offer uses `image.DebianNodeBlock` (apt over plain HTTP) instead: the body does not trust that CA, and the CA must
-  not enter the runner.
-- The `agents-sandbox-node` stage is emitted only for agents whose `ImageSpec.RequiresNode` is true. Today only `pi`
-  sets it: its published package is a `#!/usr/bin/env node` bundle installed through npm, so it needs node at install and
-  at runtime. opencode2 and claude-code ship self-contained native binaries and need neither node nor npm;
-  opencode2 is a native Bun binary.
-- When the node stage is emitted, `agents-sandbox-agent` starts from it; otherwise it starts from
-  `agents-sandbox-toolbase`.
+- The `agents-sandbox-node` stage is emitted for agents whose `ImageSpec.RequiresNode` is true, and for any final-stage
+  body that carries the `# agents-sandbox:node` marker. Today only `pi` sets `RequiresNode`: its published package is a
+  `#!/usr/bin/env node` bundle installed through npm, so it needs node at install and at runtime. opencode2 and
+  claude-code ship self-contained native binaries and need neither node nor npm; opencode2 is a native Bun binary.
+- The marker makes the same pin available to any project, agent-independent, following the docker marker mechanics:
+  exact, final-stage-only spelling; the first recognized marker line replaced with `nodeMergeBlock`'s
+  `COPY --from=agents-sandbox-node /opt/agents-sandbox /opt/agents-sandbox`; heredoc bodies read through; an
+  earlier-stage marker reported as ignored; case identities only (no near-miss machinery of its own); and no config key
+  that could suppress it. Identity rides the existing labels: the marker is part of the hashed project Dockerfile, so
+  the dockerfile-hash and dockerfile-id labels change with it, and no node-specific identity label exists. For a
+  `RequiresNode` agent the marker's copy repeats the tree the agent stage's tool copy already carries. A build behind a
+  configured `build-ca-certificates` needs no marker variant: the copy happens in the project body, and the node
+  download happens in the tool stage, which trusts the build CA; the project body downloads nothing for it. A Dockerfile
+  that installed node with the retired offered RUN block (`image.NodeBlock`/`DebianNodeBlock`, removed) keeps building
+  unchanged: the block no-ops where node already stands, and decluttering it to the marker is optional.
+- The first-run import offers the marker (`image.NodeDockerfile` as the created file, `image.NodeMarker` as the line to
+  add) instead of the offered RUN install; a Dockerfile that exists is never edited or asked about. The hooks path keeps
+  `HookOffer.NeedsNode` empty for a profile whose image installs node. See
+  `specs/onboarding/learn-mode/config-transfer.md`.
+- When the node stage is emitted for a `RequiresNode` agent, `agents-sandbox-agent` starts from it; otherwise it starts
+  from `agents-sandbox-toolbase`, and the marker's copy is what brings the tree into the runner.
 - Version pinning and resolution are unaffected: the pinned version is still passed to the upstream installer (npm
   dependency specifier, opencode2 `--version`, or claude positional version), still travels as a build `ARG` referenced by
   the install `RUN`, and is still folded into the `dockerfile-id`. Agent version discovery stays a host-side HTTP query
