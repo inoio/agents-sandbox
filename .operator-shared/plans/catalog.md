@@ -29,8 +29,8 @@ read_if: 'Finding or continuing an active implementation plan; checking whether 
 - `plans/2026-12-28-learn-journeys.md`
   - Description: The learn-mode flows that still lack an msb journey, their order, and the product step each lands with.
   - Read If: Adding a learn-mode/transfer journey; changing a learn-mode flow.
-- `plans/2026-12-31-group-agent-config.md`, `plans/2026-12-31-group-home-provisioning.md`, `plans/2026-12-31-group-agent-config-plan.md`
-  - Description: Slice 2 (#1556) self-contained PR specs for group agent config and group home/hooks provisioning, plus the agent-slice TDD plan.
+- `plans/2026-12-31-group-agent-config.md`, `plans/2026-12-31-group-home-provisioning.md`
+  - Description: Slice 2 (#1556) self-contained PR specs for group agent config and group home/hooks provisioning.
   - Read If: Group agent/home scopes, `ConfigSource` labels, group approval for slice-2 inputs.
 - `plans/2026-12-28-group-config-audit-safety.md`, `plans/2026-12-28-group-config-audit-safety-plan.md`
   - Description: Slice 3 (#1555): flip ConfigScopes; group harden/learn/seed.
