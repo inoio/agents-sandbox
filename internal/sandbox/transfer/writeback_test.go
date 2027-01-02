@@ -683,10 +683,6 @@ func TestWriteBackRefusesAChangedFixedSetting(t *testing.T) {
 		location            []string
 	}{
 		"a changed value": {`{"shell":"bash"}`, `{"shell":"zsh"}`, []string{"shell"}},
-		"a reordered group": {
-			`{"permission":{"bash":"ask","edit":"deny"}}`, `{"permission":{"edit":"deny","bash":"ask"}}`,
-			[]string{"permission"},
-		},
 		"an added value":  {`{}`, `{"shell":"bash"}`, []string{"shell"}},
 		"a removed group": {`{"permission":{"edit":"deny"}}`, `{}`, nil},
 		"a changed baseURL": {
@@ -975,24 +971,36 @@ func TestWriteBackRefusesARemovalBelowASubtreePattern(t *testing.T) {
 	require.Empty(t, unpatterned.Refusals, "a removal no pattern covers stays a removal")
 }
 
-func TestWriteBackRefusesAChangedProviderList(t *testing.T) {
+func TestWriteBackAsksConsentForAChangedProviderList(t *testing.T) {
 	t.Parallel()
 	const baseline = `{"provider":{"openrouter":{},"local":{}},"enabled_providers":["openrouter"]}`
-	for name, candidate := range map[string]string{
-		"an added entry": `{"provider":{"openrouter":{},"local":{}},"enabled_providers":["openrouter","local"]}`,
-		"a removed list": `{"provider":{"openrouter":{},"local":{}}}`,
-		"a disabled list": `{"provider":{"openrouter":{},"local":{}},"enabled_providers":["openrouter"],` +
-			`"disabled_providers":["local"]}`,
+	for name, test := range map[string]struct {
+		candidate string
+		want      Consent
+	}{
+		"an added entry": {
+			`{"provider":{"openrouter":{},"local":{}},"enabled_providers":["openrouter","local"]}`,
+			Consent{Integration: "the enabled providers", Effect: "adds local"},
+		},
+		"a disabled list": {
+			`{"provider":{"openrouter":{},"local":{}},"enabled_providers":["openrouter"],` +
+				`"disabled_providers":["local"]}`,
+			Consent{Integration: "the disabled providers", Effect: "adds local"},
+		},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
-			require.Equal(
-				t,
-				[]TransferReason{ReasonWriteBackChanged},
-				refusalReasons(writeBackOf(t, baseline, candidate)),
-			)
+			test.want.Kind = ConsentGroup
+			result := writeBackOf(t, baseline, test.candidate)
+
+			require.Empty(t, result.Refusals)
+			require.Equal(t, []Consent{test.want}, result.Consents)
 		})
 	}
+
+	require.Equal(t, []TransferReason{ReasonWriteBackChanged},
+		refusalReasons(writeBackOf(t, baseline, `{"provider":{"openrouter":{},"local":{}}}`)),
+		"a removed provider list still refuses the save")
 }
 
 func TestWriteBackRefusesWhatTheStrictBoundaryRefuses(t *testing.T) {
@@ -1146,23 +1154,32 @@ func TestWriteBackLeavesAReviewedSettingUnderASubtreePatternToItsReview(t *testi
 
 func TestWriteBackRefusalNamesTheFileAndOnlyStaticSegments(t *testing.T) {
 	t.Parallel()
-	changed := writeBackOf(t, `{"permission":{"bash":"ask"}}`, `{"permission":{"bash":"allow"}}`)
+	// A change of a permission group the launch config still holds asks, and
+	// only the whole group's removal refuses, without a location to render.
+	consented := writeBackOf(t, `{"permission":{"bash":"ask"}}`, `{"permission":{"bash":"allow"}}`)
+	require.Empty(t, consented.Refusals)
+	require.Equal(t, []Consent{{
+		Kind: ConsentGroup, Integration: "the permission rules",
+		Effect: "changes bash from ask to allow",
+	}}, consented.Consents)
 	removed := writeBackOf(t, `{"permission":{"bash":"ask"}}`, `{}`)
 
-	require.Equal(t, []UnitRefusal{{File: unitJSONC, Refusal: TransferRefusal{
-		Reason: ReasonWriteBackChanged, Location: []string{"permission"}, Offset: -1,
-	}}}, changed.Refusals)
 	require.Equal(t, []UnitRefusal{{File: unitJSONC, Refusal: FileRefusal(ReasonWriteBackChanged)}},
 		removed.Refusals)
 }
 
-func TestWriteBackComparesAFixedSettingAfterAnUncomparedOne(t *testing.T) {
+func TestWriteBackAsksConsentForAChangedPermissionMap(t *testing.T) {
 	t.Parallel()
 	result := writeBackOf(t,
 		`{"model":"anthropic/claude-fable-5","permission":{"bash":"ask"}}`,
 		`{"model":"anthropic/claude-fable-5","permission":{"bash":"allow"}}`)
 
-	require.Equal(t, []TransferReason{ReasonWriteBackChanged}, refusalReasons(result))
+	require.Empty(t, result.Refusals)
+	require.Equal(t, [][]string{{"permission"}}, result.Changes)
+	require.Equal(t, []Consent{{
+		Kind: ConsentGroup, Integration: "the permission rules",
+		Effect: "changes bash from ask to allow",
+	}}, result.Consents)
 }
 
 func TestWriteBackCountsAnEmptiedObjectAsOneChange(t *testing.T) {
@@ -1173,16 +1190,89 @@ func TestWriteBackCountsAnEmptiedObjectAsOneChange(t *testing.T) {
 	require.Equal(t, [][]string{{"compaction"}}, result.Changes)
 }
 
-// TestWriteBackAdmitsOnlyWhatAConsentCovers pins that a new provider's consent
-// admits additions below its own path, never a fixed setting elsewhere.
-func TestWriteBackAdmitsOnlyWhatAConsentCovers(t *testing.T) {
+// TestWriteBackDoesNotCoverAPermissionGroupWithAProviderConsent pins that a
+// new provider's consent admits additions below its own path, and the
+// permission group's change carries its own consent.
+func TestWriteBackDoesNotCoverAPermissionGroupWithAProviderConsent(t *testing.T) {
 	t.Parallel()
 	result := writeBackOf(t, `{}`,
 		`{"provider":{"anthropic":{"options":{"apiKey":"sk-ant-abc123def456"}}},"permission":{"bash":"allow"}}`)
 
+	require.Empty(t, result.Refusals)
+	require.Contains(t, result.Consents,
+		Consent{Kind: ConsentProvider, Provider: "anthropic", Host: "api.anthropic.com"})
+	require.Contains(t, result.Consents, Consent{
+		Kind: ConsentGroup, Integration: "the permission rules", Effect: "adds bash: allow",
+	})
+}
+
+func TestWriteBackConsentedGroupSavesWholeAndOnlyWhenSelected(t *testing.T) {
+	t.Parallel()
+	const baseline = `{"permission":{"bash":"ask","edit":"deny"},"default_agent":"plan"}`
+	const candidate = `{"permission":{"bash":"allow","edit":"deny"},"default_agent":"build"}`
+	selected := writeBackSelecting(t, baseline, candidate,
+		&WriteBackSelection{Parts: []PartSelection{{Paths: [][]string{{"permission"}}}}})
+
+	require.Empty(t, selected.Refusals)
+	require.Equal(t, [][]string{{"permission"}}, selected.Changes)
+	whole := writeBackOf(t, baseline, candidate)
+	require.Empty(t, whole.Refusals)
+	require.Equal(t, [][]string{{"permission"}, {"default_agent"}}, whole.Changes)
+	require.ElementsMatch(t, []Consent{
+		{Kind: ConsentGroup, Integration: "the permission rules", Effect: "changes bash from ask to allow"},
+		{Kind: ConsentGroup, Integration: "the default agent", Effect: "changes from plan to build"},
+	}, whole.Consents)
+}
+
+func TestWriteBackRefusesAPermissionChangeTheOldSideCannotName(t *testing.T) {
+	t.Parallel()
+	policy, ok := WriteBackPolicyFor("opencode2")
+	require.True(t, ok)
+	baselineDocument := parsedEffect(t, `{"permission":{"bash":"ask"}}`)
+	fingerprint, err := FingerprintEffect(policy, baselineDocument)
+	require.NoError(t, err)
+	result := WriteBack(WriteBackRequest{
+		Policy: policy, Baseline: fingerprint,
+		Files: []UnitFile{{Path: unitJSONC, Content: []byte(`{"permission":{"bash":"allow"}}`)}},
+	})
+
 	require.Equal(t, []UnitRefusal{{File: unitJSONC, Refusal: TransferRefusal{
 		Reason: ReasonWriteBackChanged, Location: []string{"permission"}, Offset: -1,
 	}}}, result.Refusals)
+	require.Empty(t, result.Changes)
+}
+
+func TestWriteBackRefusesAPermissionGroupChangeItCannotName(t *testing.T) {
+	t.Parallel()
+	longResource := strings.Repeat("a", 220)
+	result := writeBackOf(t, `{"permissions":[]}`,
+		`{"permissions":[{"action":"edit","resource":"`+longResource+`","effect":"allow"}]}`)
+
+	require.Equal(t, []TransferReason{ReasonWriteBackChanged}, refusalReasons(result))
+	require.Equal(t, []string{"permissions"}, result.Refusals[0].Refusal.Location)
+	require.Empty(t, result.Changes)
+}
+
+func TestWriteBackRefusesAChangedPermissionBesideTheSettingALeftOutWalkHolds(t *testing.T) {
+	t.Parallel()
+	result := writeBackOf(t,
+		`{"permission":{"bash":"ask","custom":"allow"}}`, `{"permission":{"bash":"allow","custom":"allow"}}`)
+
+	require.Equal(t, []TransferReason{ReasonWriteBackChanged}, refusalReasons(result))
+	require.Empty(t, result.Changes)
+}
+
+func TestWriteBackAsksConsentForTheRuleARemovedUnknownKeyHeld(t *testing.T) {
+	t.Parallel()
+	result := writeBackOf(t,
+		`{"permission":{"bash":"ask","custom":"allow"}}`, `{"permission":{"bash":"ask"}}`)
+
+	require.Empty(t, result.Refusals)
+	require.Equal(t, [][]string{{"permission"}}, result.Changes)
+	require.Equal(t, []Consent{{
+		Kind: ConsentGroup, Integration: "the permission rules",
+		Effect: "removes custom: allow",
+	}}, result.Consents)
 }
 
 func TestWriteBackAsksConsentForAKeyAddedToAHeldProvider(t *testing.T) {
@@ -2031,9 +2121,9 @@ func TestWriteBackCollectConsentsGatesOnlyLocalMCPCommandConsents(t *testing.T) 
 	require.Equal(t, ConsentMCP, comparison.consents[0].consent.Kind)
 }
 
-func TestConsentedIntegrationMatchesEveryIntegrationConsentKind(t *testing.T) {
+func TestConsentedWholeGroupMatchesEveryWholeGroupConsentKind(t *testing.T) {
 	t.Parallel()
-	for _, kind := range []ConsentKind{ConsentMCP, ConsentMCPCommand, ConsentPlugin} {
+	for _, kind := range []ConsentKind{ConsentMCP, ConsentMCPCommand, ConsentPlugin, ConsentGroup} {
 		comparison := &writeBackComparison{
 			policy: nil, baseline: nil, effect: nil,
 			walked: walkedUnit{}, file: "", current: nil,
@@ -2044,9 +2134,21 @@ func TestConsentedIntegrationMatchesEveryIntegrationConsentKind(t *testing.T) {
 			}},
 			leftOut: nil,
 		}
-		require.True(t, comparison.consentedIntegration([]string{"a"}), kind)
-		require.False(t, comparison.consentedIntegration([]string{"b"}), kind)
+		require.True(t, comparison.consentedWholeGroup([]string{"a"}), kind)
+		require.False(t, comparison.consentedWholeGroup([]string{"b"}), kind)
 	}
+	comparison := &writeBackComparison{
+		policy: nil, baseline: nil, effect: nil,
+		walked: walkedUnit{}, file: "", current: nil,
+		userPatterns: nil, held: nil, unnamed: 0,
+		consents: []consentAt{{
+			path:    []string{"a"},
+			consent: Consent{Kind: ConsentProvider, Provider: "anthropic"},
+		}},
+		leftOut: nil,
+	}
+	require.False(t, comparison.consentedWholeGroup([]string{"a"}),
+		"a provider consent does not save its entry whole")
 }
 
 func TestWriteBackLocalMCPCwdAndEnvironmentConsentAndRefusals(t *testing.T) {

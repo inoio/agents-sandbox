@@ -223,6 +223,10 @@ const (
 	// ConsentMCPCommand adds an opencode2 local MCP server command: Integration
 	// carries the command.
 	ConsentMCPCommand
+	// ConsentGroup asks for any change of a group the policy compares whole,
+	// such as an opencode2 permission ruleset, provider list or the default
+	// agent: Integration names the group and Effect lists what it changes.
+	ConsentGroup
 )
 
 // Consent is one individual consent a write-back change needs.
@@ -231,14 +235,14 @@ type Consent struct {
 	Provider string
 	Host     string
 	// Integration is the reviewed endpoint, exact package selector, the
-	// setting a ConsentSecurity changes, or the old provider of a
-	// ConsentModelMove.
+	// setting a ConsentSecurity changes, the group a ConsentGroup names, or
+	// the old provider of a ConsentModelMove.
 	Integration string
 	// EnvVar is the env-var name a ConsentAPIKey grants, so the apply step can
 	// write that secret declaration. A ConsentProvider leaves it empty.
 	EnvVar string
-	// Effect says what a ConsentSecurity change lets the agent do, empty when
-	// the setting name suffices.
+	// Effect says what a ConsentSecurity change lets the agent do, or lists
+	// what a ConsentGroup changes, empty when the setting name suffices.
 	//exhaustruct:optional
 	Effect string
 }

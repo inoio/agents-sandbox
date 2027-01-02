@@ -92,9 +92,10 @@ func (c *writeBackComparison) withoutDependent(changes [][]string) ([][]string, 
 	names := c.leftOutEntryNames()
 	for _, change := range targets {
 		target := c.policy.ProviderEntry(targetedProvider(c.policy, c.effect, change))
-		// Among the reviewed settings, only a permission rule names a server.
+		// Among the reviewed settings, a permission rule names a server.
 		if holdsPath(incomplete, target) ||
-			change[0] == keyPermissions && referencesAny(lookupMember(c.effect, change...), names) {
+			(change[0] == keyPermissions || change[0] == keyPermission) &&
+				referencesAny(lookupMember(c.effect, change...), names) {
 			dependent = append(dependent, change)
 		} else {
 			kept = append(kept, change)

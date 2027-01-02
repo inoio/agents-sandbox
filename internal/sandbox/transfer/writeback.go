@@ -329,7 +329,7 @@ func (addition consentAt) conflict(document *configdecode.TransferDocument) stri
 			return addition.path[0]
 		}
 	case ConsentProvider, ConsentAPIKey, ConsentModelMove, ConsentPermission, ConsentPermissionMode,
-		ConsentSecurity:
+		ConsentSecurity, ConsentGroup:
 	}
 	return ""
 }
@@ -911,8 +911,22 @@ func (c *writeBackComparison) needsConsent(consent Consent, keyPath []string, no
 			return consent.Host != ""
 		}
 		return !c.baseline.Holds(entry)
+	case ConsentGroup:
+		// Each group the policy compares whole asks when its value changes,
+		// and a group the walk left settings out of carries no consent at all:
+		// the compared paths still refuse as the fixed comparison says. A
+		// consent a name cannot be shown for refuses likewise.
+		comparison, _ := c.baseline.Compare(keyPath, node)
+		return comparison != NodeEqual && !holdsPathBelow(c.walked.unreviewed, keyPath) &&
+			!holdsConsentNaming(&c.walked, consent)
 	}
 	return false
+}
+
+// holdsConsentNaming reports whether the wording of a group consent holds a
+// value the walk classified as a credential, so the line cannot print it.
+func holdsConsentNaming(unit *walkedUnit, consent Consent) bool {
+	return unit.holdsCredential(consent.Integration) || unit.holdsCredential(consent.Effect)
 }
 
 //exhaustruct:ignore // these constructed values have no input locations
@@ -1000,11 +1014,59 @@ func (c *writeBackComparison) integrity() []UnitRefusal {
 	}
 	present := map[string]bool{}
 	c.indexPaths(nil, c.effect.Root, present)
-	if c.baseline.lacksFixed(present) || (!namedRemoval && lacksHeld(c.held, present)) {
+	if c.lacksFixed(present) || (!namedRemoval && lacksHeld(c.held, present)) {
 		// A removed path has no name left to render.
 		refusals = append(refusals, UnitRefusal{File: c.file, Refusal: FileRefusal(ReasonWriteBackChanged)})
 	}
 	return refusals
+}
+
+// lacksFixed reports whether the baseline holds a path marked fixed that the
+// candidate lacks besides the paths a consented compared group rewrote: its
+// launch-config subtree, verified against the baseline, holds their digests,
+// so a rule the session removed inside the group is the consent's to judge.
+func (c *writeBackComparison) lacksFixed(present map[string]bool) bool {
+	exonerated := c.consentedSubtreeDigests()
+	for path, entry := range c.baseline {
+		if entry.Fixed && !present[path] && !exonerated[path] {
+			return true
+		}
+	}
+	return false
+}
+
+// consentedSubtreeDigests are the path digests of each consented whole group's
+// launch-config value, at and below its path. A group the launch config no
+// longer holds as the baseline does, or the launch config past, exonerates
+// nothing.
+func (c *writeBackComparison) consentedSubtreeDigests() map[string]bool {
+	digests := map[string]bool{}
+	if c.current == nil {
+		return digests
+	}
+	for _, consent := range c.consents {
+		if consent.consent.Kind != ConsentGroup {
+			continue
+		}
+		node := lookupMember(c.current, consent.path...)
+		comparison, _ := c.baseline.Compare(consent.path, node)
+		if comparison != NodeEqual || node == nil {
+			continue
+		}
+		c.addSubtreeDigests(consent.path, node, digests)
+	}
+	return digests
+}
+
+// addSubtreeDigests adds each member path of node, keyPath included, whose
+// digest a comparison may cite.
+func (c *writeBackComparison) addSubtreeDigests(
+	keyPath []string, node *configdecode.TransferValue, digests map[string]bool,
+) {
+	digests[pathDigest(keyPath)] = true
+	for _, member := range node.Members {
+		c.addSubtreeDigests(append(slices.Clone(keyPath), member.Key), member.Value, digests)
+	}
 }
 
 // unreviewedValuePolicy is the optional policy role marking a value the walk
@@ -1168,8 +1230,9 @@ func (c *writeBackComparison) changes(keyPath []string, node *configdecode.Trans
 			continue
 		}
 		// Only an object has members.
-		// A reviewed MCP addition must survive patching as one group.
-		if len(member.Value.Members) > 0 && !c.consentedIntegration(memberPath) {
+		// A group the consent asks for is written whole, and a reviewed MCP
+		// addition must survive patching as one group.
+		if len(member.Value.Members) > 0 && !c.consentedWholeGroup(memberPath) {
 			changed = append(changed, c.changes(memberPath, member.Value)...)
 			continue
 		}
@@ -1178,10 +1241,15 @@ func (c *writeBackComparison) changes(keyPath []string, node *configdecode.Trans
 	return changed
 }
 
-func (c *writeBackComparison) consentedIntegration(keyPath []string) bool {
+// consentedWholeGroup reports whether the consent at keyPath asks for the
+// whole value the write saves as one change: a reviewed integration with no
+// member a removal could name, or a compared group the session rewrote whole.
+func (c *writeBackComparison) consentedWholeGroup(keyPath []string) bool {
 	return slices.ContainsFunc(c.consents, func(consent consentAt) bool {
-		return (consent.consent.Kind == ConsentMCP || consent.consent.Kind == ConsentMCPCommand ||
-			consent.consent.Kind == ConsentPlugin) &&
-			slices.Equal(consent.path, keyPath)
+		return wholeGroupConsent(consent.consent.Kind) && slices.Equal(consent.path, keyPath)
 	})
+}
+
+func wholeGroupConsent(kind ConsentKind) bool {
+	return kind == ConsentMCP || kind == ConsentMCPCommand || kind == ConsentPlugin || kind == ConsentGroup
 }
