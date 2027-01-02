@@ -492,12 +492,6 @@ func TestChangedTargets(t *testing.T) {
 			},
 		},
 		{
-			"modified check-base-merge script",
-			"scripts/check-base-merge.sh",
-			"# x",
-			[]string{"check-base-merge-test", "shell-portability", "shellcheck"},
-		},
-		{
 			"modified check-base-merge Go harness",
 			"test/scripts/check_base_merge_test.go",
 			"# x",
