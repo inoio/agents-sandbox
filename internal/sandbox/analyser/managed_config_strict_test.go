@@ -1809,7 +1809,8 @@ func TestDescribeConsentsNamesEachConsent(t *testing.T) {
 		t,
 		"the provider custom reaching proxy.example, an API key for anthropic (secret ANTHROPIC_API_KEY) reaching api.anthropic.com, "+
 			"the executable plugin @fro.bot/opencode-plugin@0.1.0 (provides session-history tools), "+
-			"moving the model from openai to anthropic; prompts and code then go to anthropic",
+			"moving the model from openai to anthropic; prompts and code then go to anthropic, "+
+			"the permission rules: adds deny read *.env",
 		describeConsents([]transfer.Consent{
 			{Kind: transfer.ConsentProvider, Provider: "custom", Host: "proxy.example"},
 			{
@@ -1820,6 +1821,7 @@ func TestDescribeConsentsNamesEachConsent(t *testing.T) {
 			},
 			{Kind: transfer.ConsentPlugin, Integration: "@fro.bot/opencode-plugin@0.1.0"},
 			{Kind: transfer.ConsentModelMove, Provider: "anthropic", Integration: "openai"},
+			{Kind: transfer.ConsentGroup, Integration: "the permission rules", Effect: "adds deny read *.env"},
 		}),
 	)
 }
@@ -1859,6 +1861,122 @@ func TestStrictWriteBackNeedsNoAskForAModelChangeWithinAnExistingProvider(t *tes
 	require.Len(t, managed.SelectionSettings, 1)
 	require.False(t, managed.SelectionSettings[0].Asked)
 	require.JSONEq(t, `{"provider":{"openai":{}},"model":"openai/gpt-4o-mini"}`, string(managed.Content))
+}
+
+func TestStrictWriteBackAsksConsentForAChangedOpencode2PermissionGroup(t *testing.T) {
+	const baseline = `{"permissions":[{"action":"edit","resource":"*","effect":"allow"}]}`
+	const candidate = `{"permissions":[{"action":"edit","resource":"*","effect":"allow"},` +
+		`{"action":"shell","resource":"git status *","effect":"ask"}]}`
+	facts, _ := strictFacts(t, baseline, candidate)
+	writePerSlugConfig(t, facts.Paths, baseline)
+
+	findings := managedConfigFindings(t, facts)
+
+	require.Len(t, findings, 1)
+	require.True(t, findings[0].AlwaysAsk, "an asked group is never answered by Save all")
+	settings := findings[0].Writes[len(findings[0].Writes)-1].ManagedConfig().SelectionSettings
+	require.Len(t, settings, 1)
+	require.Equal(t, "permissions", settings[0].Name)
+	require.True(t, settings[0].Asked)
+	if diff := cmp.Diff(
+		`the permission rules: adds "ask shell git status *"`,
+		settings[0].ConsentDescription,
+	); diff != "" {
+		t.Errorf("consent description (-want +got):\n%s", diff)
+	}
+	require.Contains(t, findings[0].Evidence.Summary, settings[0].ConsentDescription)
+	require.JSONEq(t, candidate, managedContent(t, findings))
+}
+
+func TestStrictWriteBackSavesAnOpencode2PermissionListItConsentedShorter(t *testing.T) {
+	const baseline = `{"permissions":[{"action":"read","resource":"*.env","effect":"deny"},` +
+		`{"action":"shell","resource":"git status *","effect":"ask"}]}`
+	const candidate = `{"permissions":[{"action":"shell","resource":"git status *","effect":"ask"}]}`
+	facts, ui := strictFacts(t, baseline, candidate)
+	writePerSlugConfig(t, facts.Paths, baseline)
+
+	findings := managedConfigFindings(t, facts)
+
+	require.Len(t, findings, 1)
+	require.True(t, findings[0].AlwaysAsk)
+	settings := findings[0].Writes[len(findings[0].Writes)-1].ManagedConfig().SelectionSettings
+	require.Len(t, settings, 1)
+	require.True(t, settings[0].Asked)
+	if diff := cmp.Diff(`the permission rules: removes "deny read *.env"`, settings[0].ConsentDescription); diff != "" {
+		t.Errorf("consent description (-want +got):\n%s", diff)
+	}
+	require.JSONEq(t, candidate, managedContent(t, findings))
+	require.Empty(t, ui.WarnCalls)
+}
+
+func TestStrictWriteBackAsksConsentForAChangedOpencode2PermissionMap(t *testing.T) {
+	const baseline = `{"permission":{"bash":"ask"}}`
+	const candidate = `{"permission":{"bash":"allow","edit":"deny"}}`
+	facts, _ := strictFacts(t, baseline, candidate)
+	writePerSlugConfig(t, facts.Paths, baseline)
+
+	findings := managedConfigFindings(t, facts)
+
+	require.Len(t, findings, 1)
+	require.True(t, findings[0].AlwaysAsk)
+	settings := findings[0].Writes[len(findings[0].Writes)-1].ManagedConfig().SelectionSettings
+	require.Len(t, settings, 1)
+	require.Equal(t, "permission", settings[0].Name)
+	require.True(t, settings[0].Asked)
+	if diff := cmp.Diff(
+		`the permission rules: adds "edit": "deny", changes "bash" from "ask" to "allow"`,
+		settings[0].ConsentDescription,
+	); diff != "" {
+		t.Errorf("consent description (-want +got):\n%s", diff)
+	}
+	require.JSONEq(t, candidate, managedContent(t, findings))
+}
+
+func TestStrictWriteBackRefusesAnOpencode2GroupChangeItCannotName(t *testing.T) {
+	const baseline = `{"permissions":[]}`
+	longResource := strings.Repeat("a", 220)
+	candidate := `{"permissions":[{"action":"edit","resource":"` + longResource + `","effect":"allow"}]}`
+	facts, ui := strictFacts(t, baseline, candidate)
+
+	require.Empty(t, managedConfigFindings(t, facts))
+	require.Len(t, ui.WarnCalls, 1)
+	require.Contains(t, ui.WarnCalls[0], "`permissions`")
+}
+
+func TestStrictWriteBackAsksConsentForOpencode2ProviderListsAndDefaultAgent(t *testing.T) {
+	const baseline = `{"enabled_providers":["openai"],"default_agent":"plan"}`
+	const candidate = `{"enabled_providers":["anthropic","openai"],"default_agent":"build"}`
+	facts, _ := strictFacts(t, baseline, candidate)
+	writePerSlugConfig(t, facts.Paths, baseline)
+
+	findings := managedConfigFindings(t, facts)
+
+	require.Len(t, findings, 1)
+	require.True(t, findings[0].AlwaysAsk)
+	settings := findings[0].Writes[len(findings[0].Writes)-1].ManagedConfig().SelectionSettings
+	require.Len(t, settings, 2)
+	var descriptions []string
+	for _, setting := range settings {
+		require.True(t, setting.Asked, setting.Name)
+		descriptions = append(descriptions, setting.Name+" => "+setting.ConsentDescription)
+	}
+	if diff := cmp.Diff([]string{
+		`default_agent => the default agent: changes from "plan" to "build"`,
+		`enabled_providers => the enabled providers: adds "anthropic"`,
+	}, descriptions); diff != "" {
+		t.Errorf("consent descriptions (-want +got):\n%s", diff)
+	}
+	require.JSONEq(t, candidate, managedContent(t, findings))
+}
+
+func TestStrictWriteBackRefusesAnOpencode2PermissionChangeBesideASettingItLeftOut(t *testing.T) {
+	const baseline = `{"permission":{"bash":"ask","custom":"allow"},"model":"openai/gpt-4o"}`
+	const candidate = `{"permission":{"bash":"allow","custom":"allow"},"model":"openai/gpt-4o"}`
+	facts, ui := strictFacts(t, baseline, candidate)
+
+	require.Empty(t, managedConfigFindings(t, facts))
+	require.Len(t, ui.WarnCalls, 1)
+	require.Contains(t, ui.WarnCalls[0], "`permission.bash`")
 }
 
 func TestStrictWriteBackAsksForASingleConsent(t *testing.T) {

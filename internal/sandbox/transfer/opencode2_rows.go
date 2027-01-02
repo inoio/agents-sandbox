@@ -273,7 +273,7 @@ var opencode2Rows = func() []policyRow {
 		).saved().consenting(modelConsent).
 			havingEffect(modelEffect),
 		row(opencode2Policy.providerListDecision, named(keyEnabledProviders, keyDisabledProviders)).
-			comparingBelow(CompareExact).havingWordKnown(
+			comparingBelow(CompareExact).consenting(opencode2ProviderListConsent).havingWordKnown(
 			func(word string, document *configdecode.TransferDocument) bool {
 				return knownProviderInDocument(document, word)
 			},
@@ -300,7 +300,7 @@ var opencode2Rows = func() []policyRow {
 		row(
 			pathRow(v2PermissionListDecision),
 			named(keyPermissions),
-		).comparingBelow(CompareOrderedGroup).
+		).comparingBelow(CompareOrderedGroup).consenting(opencode2RulesetConsent).
 			havingEffect(opencode2PermissionEffect).asOnePart(),
 		rowAndBelow(
 			wordRow(opencode2Actions...),
@@ -314,7 +314,8 @@ var opencode2Rows = func() []policyRow {
 		).having(harmless),
 		rowAndBelow(valueRow(permissionResourceValue), named(keyPermissions), named(keyResource)).having(harmless),
 		rowAndBelow(outsideDomain, named(keyPermissions)),
-		row(objectRow, named(keyPermission)).comparingBelow(CompareOrderedGroup).having(harmless).asOnePart(),
+		row(objectRow, named(keyPermission)).comparingBelow(CompareOrderedGroup).
+			consenting(opencode2RulesetConsent).having(harmless).asOnePart(),
 		row(
 			valueRow(v1PermissionRuleDecision),
 			named(keyPermission),
@@ -343,7 +344,7 @@ var opencode2Rows = func() []policyRow {
 		rowAndBelow(
 			wordRow(opencode2Agents...),
 			named(keyDefaultAgent),
-		).comparingBelow(CompareExact).
+		).comparingBelow(CompareExact).consenting(opencode2DefaultAgentConsent).
 			havingWordValues(opencode2AgentEffects, undecided),
 		row(objectRow, named(keyCompaction)).saved().having(harmless),
 		rowAndBelow(boolRow, named(keyCompaction), named(keyAuto, "prune")).saved().having(harmless),

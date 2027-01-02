@@ -996,8 +996,18 @@ so every clone of it shares the same settings. It proposes:
   saved then counts as a change too. The file's other settings stay, but it is rewritten: comments and
   formatting are not kept.
 
-  Nothing is saved if the session changed a setting the policy holds fixed, such as a permission rule, a reviewed MCP server or plugin,
-  or a provider's `baseURL` or `apiKey`. A changed `baseURL` blocks the whole save even when its new path is unreviewed and
+  Nothing is saved if the session changed a setting the policy holds fixed, such as a reviewed MCP server or plugin,
+  or a provider's `baseURL` or `apiKey`. A change of an opencode2 permission ruleset (`permissions` or `permission`),
+  of `enabled_providers`/`disabled_providers`, or of `default_agent` is asked as one choice no matter whether it
+  loosens or tightens. The question names every rule or provider the change adds or removes, shows the old value
+  beside the new one for a rule the session gave another value, and says when it only reorders the rules; the names
+  are the ones your agents-sandbox config held when the session started. A change whose lines cannot be shown
+  whole, or one whose launch config no longer matches the provisioning of the session start, refuses the whole
+  save. So does a change to a permission block that also holds an unreviewed setting, such as an unknown v1
+  permission action, and a change your saved patterns cover. A consented permission list the session shortened is
+  saved shorter, and the rule it dropped the question named: if another config snippet still sets that rule there,
+  the write reports it and leaves the group out, so the rules beyond the per-slug config stay. A changed
+  `baseURL` blocks the whole save even when its new path is unreviewed and
   would otherwise be left out. Nothing is saved if the session removed any MCP server or the plugin list, if the same setting appears in two of opencode2's config files, if your
   opencode2 config is still in the legacy `opencode` directory, if the session changed a provider or model and also edited
   another config file the launcher provides, such as an `opencode.json` from `home:`, or if another per-slug `opencode*` file merges after
@@ -1086,9 +1096,10 @@ so every clone of it shares the same settings. It proposes:
   saved with the config; a setting that cannot be offered is named in a warning so you can add it to your agents-sandbox
   config yourself.
 
-  For a list whose element holds an unknown word, such as opencode2 `permissions`, `enabled_providers`/`disabled_providers`,
-  `modalities` or a v1 per-resource map, a learning session does not offer the list as its own line: it holds or refuses
-  that save, while import still offers the whole list.
+  For a list whose element holds an unknown word, such as opencode2 `modalities` or a v1 per-resource map, a
+  learning session does not offer the list as its own line: it holds or refuses that save, while import still
+  offers the whole list. opencode2 `permissions`, `permission`, `enabled_providers` and `disabled_providers` are
+  the exception: a change of any of them is one whole value behind its single consent question.
 
   A changed provider base URL is an exception: it refuses the whole save even when import would leave its path to your choice.
 

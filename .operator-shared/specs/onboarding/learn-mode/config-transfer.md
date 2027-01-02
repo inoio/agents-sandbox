@@ -184,8 +184,11 @@ structural and secrecy checks.
   and unreviewed settings without a fixed comparison; so does a user-tier path whose
   value differs from the baseline, and so does removing a path a user pattern covers: the baseline records the
   digest of every node a pattern covered (`transfer.HeldPaths`), so a leaf removed below a `.**` pattern refuses
-  too, without a name. `enabled_providers` and `disabled_providers` are compared like the other fixed groups:
-  they decide which providers the harness may use. Every other uncompared row (display names, cost and limit
+  too, without a name. For an opencode2 rule group the session rewrote whole and consented to (below), a rule
+  removed inside it is the consent's to judge: its path still refuses when the launch config no longer holds the
+  group the baseline recorded, since the change then cannot name what it undoes. `enabled_providers` and
+  `disabled_providers` are compared at their own path and ask once for any change (`Consent` below): they decide
+  which providers the harness may use. Every other uncompared row (display names, cost and limit
   fields, `models` entries under a baselined provider, `compaction`, `snapshot`) is a leaf the policy admits by
   type and domain and writes back unconfirmed: none of them redirects data, runs code, or widens access. A
   change that can (provider entries and keys, `model`, `small_model`, `websearch.provider`) needs the consent
@@ -207,7 +210,9 @@ structural and secrecy checks.
   vocabulary row is unreviewed on write-back too: an uncompared scalar or object setting is offered as its own asked
   line and never taken by `Save all`. A word inside a list element cannot be set aside, so write-back holds or refuses
   that list instead of offering it: opencode2 `permissions`, `permission`, `enabled_providers`/`disabled_providers`,
-  `modalities` and v1 per-resource maps are offered as one whole choice on import but refuse a session change on save.
+  `modalities` and v1 per-resource maps are offered as one whole choice on import, and on save a change of the
+  permission rulesets and the provider lists is one whole value behind one consent (below), while `modalities`
+  and a v1 per-resource map still refuse a session change.
   Codex's compared rows (`sandbox_mode`, `web_search`, `wire_api`, credential stores, `model_provider`) still decide by
   comparison and consent rather than becoming unreviewed lines. Equal bytes do not prove equal
   meaning, so a reviewed change is withheld, and named, when an unreviewed setting can change what it does:
@@ -248,9 +253,23 @@ structural and secrecy checks.
   finding marks each part that needs one as asked in the numbered selection, naming what it authorizes; `Save all`
   opens the selection for an asked part too, and asked parts start under `Leave out`. It also names each reviewed
   integration the write will add, as specified below.
+
+  An opencode2 permission ruleset (`permissions` or `permission`), a provider list, or `default_agent`, each compared
+  whole, asks one consent for any change of it, tightening included: the question names every rule or provider the
+  session adds or removes, a changed rule's old value beside the new one, and a reorder, without classifying the
+  change as loosening. Each value it names is quoted, so no value reads as the question's separators or verbs. The naming walks the launch config
+  (the snippets merged with the per-slug file the launcher provisioned now): the group's value there must equal what
+  the baseline records, otherwise the save refuses as it would without the ask. A rule name, value, or change list
+  that cannot be shown whole, or a consent text that holds a value the walk classifies as a credential, refuses the
+  save instead of asking on a shortened line. A group whose
+  subtree holds a setting the walk left out of the review carries no consent: its compared paths still refuse as the
+  fixed comparison does. One whose unknown key the session removed can ask, since the whole value the write holds is
+  the consented one, and the write then saves the group as one value, so a rule the consent named as removed lands
+  removed unless another snippet still holds it, in which case the write reports and leaves the group out (below).
 - **Write.** Only the leaves the session added or changed in a selected part of the managed file are written, into the
   per-slug managed `opencode.jsonc`; every other setting in that file stays, re-encoded without its comments. With no
-  selection, every eligible changed part is selected. An array is one leaf. A change is written only while the snippets,
+  selection, every eligible changed part is selected. An array is one leaf, and a group the consent asked for is
+  one value too. A change is written only while the snippets,
   merged as provisioning merges them, still hold what the
   baseline records at its path, absence included: no plain value above it that the baseline lacks, and the same for
   the other spelling the write would remove. Otherwise it is reported by path and left out, so nothing set or removed

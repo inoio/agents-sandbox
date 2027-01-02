@@ -131,6 +131,13 @@ redundant code either: dropping it would ignore an error, so record it as equiva
   is exactly `if name == "" || strings.Contains(name, "/")`. A line-scoped `disable` for the `!found` operand would also
   suppress the killable `name == ""` and `Contains` siblings on the same line, so remove the `!found` operand (taking
   `CutLast`'s third result as `_`) instead.
+- **A digest that encodes failures to an empty text can make an err operand redundant: delete the operand, not its
+  mutants.** `sameSidedValues` compared `firstErr == nil && secondErr == nil && firstDigest == secondDigest`;
+  `valueDigest` returns `""` on an encode failure and no successful encoding is empty, so
+  `secondErr == nil && firstDigest == secondDigest` already implies the first check. Deleting the first operand turned
+  the three conjunction mutants into one killable `secondErr == nil` removal, killed by asserting
+  `sameSidedValues(nil, nil)` is false: two values that cannot encode share the same `""` and still must not read as
+  "the same text".
 - **A length guard before an index is redundant when the container is provably non-empty; swap the index for a stdlib
   suffix check to delete the family.** `setting_writer.go`'s `if len(edited) > 0 && edited[len(edited)-1] != '\n'`
   guarded an index on `document.Bytes()` that the appended key always makes non-empty, so the `len(edited) > 0` operand

@@ -501,6 +501,31 @@ func TestLeftOutEntryNamesAreThoseOfTheLeftOutEntries(t *testing.T) {
 	require.Equal(t, []string{"odd"}, comparison.leftOutEntryNames())
 }
 
+// TestWriteBackWithholdsAChangedV1PermissionRuleNamingALeftOutEntry pins the
+// v1 spelling of the permission rows: both spellings name a reviewed setting, so
+// a change under `permission` whose value holds the name an entry the walk left
+// out is withheld beside it.
+func TestWriteBackWithholdsAChangedV1PermissionRuleNamingALeftOutEntry(t *testing.T) {
+	t.Parallel()
+	policy, ok := WriteBackPolicyFor("opencode2")
+	require.True(t, ok)
+	effect := parsedEffect(t, `{"mcp":{"servers":{"kept":{"type":"local"},"odd":{"type":"local"}}},`+
+		`"permission":{"edit":{"odd":"deny"}}}`)
+	//exhaustruct:ignore // the flow reads the policy, effect, walk, and left-out paths
+	comparison := &writeBackComparison{
+		policy: policy, baseline: nil, effect: effect, walked: walkedUnit{}, file: "", current: nil,
+		userPatterns: nil, held: nil, unnamed: 0, consents: nil,
+		leftOut: [][]string{{"mcp", "servers", "odd"}},
+	}
+
+	kept, dependent := comparison.withoutDependent([][]string{{"permission", "edit"}})
+
+	require.Empty(t, kept, "a changed v1 permission rule naming a left-out entry is withheld")
+	if diff := cmp.Diff([][]string{{"permission", "edit"}}, dependent); diff != "" {
+		t.Errorf("dependent changes mismatch (-want +got):\n%s", diff)
+	}
+}
+
 func settingByPath(settings []ImportSetting, path ...string) *ImportSetting {
 	for index := range settings {
 		if slices.ContainsFunc(settings[index].Paths, func(candidate []string) bool {
