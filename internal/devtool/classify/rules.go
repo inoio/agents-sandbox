@@ -2,7 +2,7 @@
 package classify
 
 // The classification patterns are the single source of truth read by
-// ci/check-ci-guards.sh; keep the canonical exempt set in sync with
+// devtool ci-guards; keep the canonical exempt set in sync with
 // mutation.yml, codeql.yml, and ci/check-changelog.sh.
 const (
 	// InertPattern matches paths that cannot affect product code.

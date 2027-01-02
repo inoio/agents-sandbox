@@ -352,6 +352,22 @@ var commands = []command{
 		},
 	},
 	{
+		name:                    "ci-guards",
+		helpLine:                "  ci-guards                 Validate the CI path classification and workflow invariants.",
+		cancellationAware:       false,
+		cancelsChildrenOnSignal: true,
+		run: func(execution commandContext) int {
+			return runCIGuards(
+				execution.ctx,
+				execution.args,
+				execution.stdout,
+				execution.stderr,
+				execution.getenv,
+				workingDirectory,
+			)
+		},
+	},
+	{
 		name:                    "update-prs",
 		helpLine:                "  update-prs                Update open pull request branches from their bases, bottom-up through a stack.",
 		cancellationAware:       true,

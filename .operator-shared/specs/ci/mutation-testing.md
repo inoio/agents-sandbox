@@ -109,7 +109,7 @@ join `ci.yml`'s `release.needs`.
 - **A dispatch leaves `SINCE` unset**, so it falls back to the last release tag — the release sweep. Dispatch is only
   available once this workflow is on the default branch (`specs/ci/ci-pipeline.md`).
 - **Docs-only PRs are filtered out.** `paths-ignore` on the `pull_request` trigger drops changes that cannot alter which
-  mutants exist — the non-code set of `ci/check-ci-guards.sh` (`**.md`, `docs/**`, `.operator-shared/**`,
+  mutants exist — the non-code set of `devtool ci-guards` (`internal/devtool/ciguards`) (`**.md`, `docs/**`, `.operator-shared/**`,
   `Formula/**`, `.github/ISSUE_TEMPLATE/**`, `.agents-sandbox/**`, `.agents/**`, `.idea/**`, `opencode.jsonc`, `.coderabbit.yaml`, `.gitignore`). The
   sweep is about Go code, so paying the coverage pass for a markdown edit is pure waste. A PR that
   starts docs-only and later touches code runs on that push; the filter does not apply to a dispatch.

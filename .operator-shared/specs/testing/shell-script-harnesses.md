@@ -141,18 +141,18 @@ See [test isolation](test-isolation.md) for the Go-side seam contract this sits 
 
 ## Current state
 
-The migration is complete. Thirty-six harnesses live in the Go `test/scripts` package —
+The migration is complete. Thirty-five harnesses live in the Go `test/scripts` package —
 `quiet-run`, `enqueue-pr`, `wait-for-greptile`,
 `event-base`, `check`,
-`changelog`, `ci-guards`, `shell-portability`, `deadcode`, `surface-sweep`, `envelope`,
+`changelog`, `shell-portability`, `deadcode`, `surface-sweep`, `envelope`,
 `check-docs`, `coverage-patch`,
 `check-base-merge`, `fetch-base`, and `with-run-lock` — each
-driving its standalone `scripts/*.sh` or `ci/*.sh` tool through `RunScript` (twenty through `RunDevtool`:
+driving its standalone `scripts/*.sh` or `ci/*.sh` tool through `RunScript` (twenty-one through `RunDevtool`:
 `changed-files`, `changed-packages`, `changed-targets`, `open-backport-pr`, `backport-audit`,
 `pr-review-gate`, `pr-review-state`, `pr-review-record`, `pr-review-resolve`,
 `coderabbit-allowance`, `request-coderabbit`, `wait-for-review`, `wait-for-checks`,
 `journeys-summary`, `brain-check`, `rebase-status`, `upstream-drift`, `new-changelog-fragment`,
-`classify-changes`, and `cleanup-merged-branches`) with go-git `gittest` fixtures and re-exec fakes; the exec-git fixtures (`rebase-status`, `cleanup-merged-branches`, `ci-guards`,
+`classify-changes`, `cleanup-merged-branches`, and `ci-guards`) with go-git `gittest` fixtures and re-exec fakes; the exec-git fixtures (`rebase-status`, `cleanup-merged-branches`, `ci-guards`,
 `check-base-merge`, `fetch-base`, `check-shell-portability`, and `with-run-lock`) drive real git through the shared
 exec-git helper. The helpers are `GitIsolationEnvironment` in
 `internal/testutil`, and `RunScript`, `RunDevtool`, `gittest`, and `fakecmd` as `*_helpers_test.go` in
@@ -162,8 +162,9 @@ exec-git helper. The helpers are `GitIsolationEnvironment` in
 
 No bash test harness remains. `ci/check-docs.sh` and `ci/event-base.sh` themselves stay bash — only their harnesses
 moved — and the other standalone tools stay bash for the same reason they always did; the change classifier is now
-the Go package `internal/devtool/classify` behind `devtool classify-changes`, and merged-branch cleanup is
-`internal/devtool/cleanup` behind `devtool cleanup-merged-branches`.
+the Go package `internal/devtool/classify` behind `devtool classify-changes`, merged-branch cleanup is
+`internal/devtool/cleanup` behind `devtool cleanup-merged-branches`, and the CI guard checker is
+`internal/devtool/ciguards` behind `devtool ci-guards`.
 
 A fake command re-execs the race-instrumented test binary, and a race-instrumented process sleeps
 `atexit_sleep_ms` (1000 ms by default) on a clean exit — to give other threads time to report a
