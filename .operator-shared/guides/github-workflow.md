@@ -121,11 +121,13 @@ manual admin step; until then `release/*` has no queue and no post-merge CI) and
 disabled, so `gh pr merge` is refused ("merge strategy is set by the merge queue"). To land a PR:
 
 1. Wait for the seven required checks: `lint`, `test`, `race`, `deadcode`, `changelog`, `hermetic`, and
-   `integration (docker build)`. On a harness-sensitive change (an agent profile, the launcher run path, the runner
-   image, the SDK adapter, the harness suites, or the module pin) the `msb (smoke) / msb (nested)`,
-   `msb (journeys, group-a) / msb (nested)`, and `msb (journeys, group-b) / msb (nested)` checks are required too;
-   they replace the old single `msb (journeys) / msb (nested)` context. On any other change that workflow's gate
-   skips them and the skipped checks count as satisfied.
+   `integration (docker build)`. The `msb` PR workflow's smoke and journeys shard jobs are opt-in preflights, not
+   required checks: the journeys shards (`msb (journeys, group-a) / msb (nested)` and
+   `msb (journeys, group-b) / msb (nested)`, replacing the old single `msb (journeys) / msb (nested)` context)
+   run only with the persistent `run-msb-journeys` label and must not be added to the ruleset, and the smoke
+   context `msb (smoke) / msb (nested)` is unsafe to require because a skipped reusable-workflow caller may not
+   report its nested context. If an msb result must be required, gate it through a non-matrix fixed-name job with
+   `if: always()` that checks the suite jobs' results and require only that job.
 2. Enqueue it once they pass, through the REST async merge pinned to the head SHA (it fails until
    the required checks pass), or the maintainer's "Merge when ready" button:
 

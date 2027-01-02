@@ -169,9 +169,12 @@ This project defaults to **test-driven development**:
   a nightly, manually dispatched best-effort acceptance run (`.github/workflows/msb.yml`), and a pull-request run
   (`.github/workflows/msb-pr.yml`)
   gated on the `harness` classification: smoke runs on a ready PR when a change can affect a harness start (an agent
-  profile, the launcher run path, the runner image, the SDK adapter, the suite, or the module pin), and journeys run on a
-  PR when the persistent `run-msb-journeys` label is present (applied to a draft too); both are required checks on those
-  changes. The development VM is itself a nested-virt sandbox that opens `/dev/kvm`, so when the host supports nested
+  profile, the launcher run path, the runner image, the SDK adapter, the suite, or the module pin), and journeys are an
+  opt-in preflight that runs on a PR when the persistent `run-msb-journeys` label is present (applied to a draft too).
+  The journeys shard contexts must not be added to the ruleset, and smoke is not safe to require directly because a
+  skipped reusable-workflow caller may not report its nested `… / msb (nested)` context; a required msb result needs a
+  non-matrix fixed-name job with `if: always()` checking the suite jobs' results, with only that job required.
+  The development VM is itself a nested-virt sandbox that opens `/dev/kvm`, so when the host supports nested
   virtualization the same `make test-msb` and `make test-msb-journeys` targets run there; the nested tuning comes from
   `AGENTS_SANDBOX_MSB_*` in its environment, not from a separate target. Every msb make target takes one per-checkout
   lock, so a host run and an in-sandbox run of the same checkout cannot contend; a direct `go test -tags msb` run is
