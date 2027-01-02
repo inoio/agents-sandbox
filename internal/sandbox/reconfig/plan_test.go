@@ -1559,6 +1559,7 @@ func TestResolveReconfigRecordingEnd(t *testing.T) {
 		plan         *Plan
 		otherClients int
 		selectKey    string
+		selectErr    error
 		wantActions  ApplyActions
 		wantErr      bool
 	}{
@@ -1578,6 +1579,13 @@ func TestResolveReconfigRecordingEnd(t *testing.T) {
 			otherClients: 1, selectKey: quitKey, wantErr: true,
 		},
 		{
+			// A failed prompt defers the change, like the ordinary recreate
+			// prompt's failure does.
+			name:         "attached, prompt fails",
+			plan:         &Plan{Recreate: true, RecordingEnded: true},
+			otherClients: 1, selectErr: errors.New("select failed"),
+		},
+		{
 			// Another change joined the recreate, so the change list shows
 			// and the prompt is the ordinary one, not the recording end's.
 			name:         "a listed change restores the ordinary prompt",
@@ -1590,7 +1598,7 @@ func TestResolveReconfigRecordingEnd(t *testing.T) {
 			var prompt string
 			ui.SelectFn = func(message string, _ []termio.Choice, _ string) (string, error) {
 				prompt = message
-				return tc.selectKey, nil
+				return tc.selectKey, tc.selectErr
 			}
 			actions, err := ResolveReconfig(context.Background(), ui, tc.plan, tc.otherClients, tc.plan.Changes)
 			if (err != nil) != tc.wantErr {

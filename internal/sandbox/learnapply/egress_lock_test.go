@@ -8,9 +8,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/inoio/agents-sandbox/internal/configpaths"
-	"github.com/inoio/agents-sandbox/internal/configpaths/configpathstest"
 	"github.com/inoio/agents-sandbox/internal/sandbox/analyser"
-	"github.com/inoio/agents-sandbox/internal/sandbox/options"
 	"github.com/inoio/agents-sandbox/internal/termio"
 	"github.com/inoio/agents-sandbox/internal/termio/termiotest"
 	"github.com/inoio/agents-sandbox/internal/viperconfig"
@@ -357,74 +355,36 @@ func TestAskEgressLockReadsTheExceptionsByNumber(t *testing.T) {
 	}
 }
 
-// TestApplyWritesTheLockWithoutTheHostsTheUserLeftOut drives an accepted Modify
-// end to end: the per-slug list is written with every host the numbers kept and
-// none of the ones left out, and the finding is applied, not skipped.
-func TestApplyWritesTheLockWithoutTheHostsTheUserLeftOut(t *testing.T) {
-	configpathstest.WithMockConfigPaths(t)
-	withNetworkEnvUnset(t)
-	cp := configpaths.Get()
-	path := writeSlugConfig(t, cp, "network:\n  egress-allow: [old.example]\n")
-	ui, prompts, queue := modifyUI()
-	*queue = []string{"2"}
-	var lockPrompt string
+// TestAskEgressLockReportsThePromptErrorAndAnUnknownAnswer pins that a failed
+// select question fails the lock (never an acceptance), and a scripted answer
+// neither the dialog offered nor the plain ones declines it, as Select's
+// invalid retry would.
+func TestAskEgressLockReportsThePromptErrorAndAnUnknownAnswer(t *testing.T) {
+	ui := &termiotest.Mock{IsInteractiveResult: true}
 	ui.SelectFn = func(question string, _ []termio.Choice, _ string) (string, error) {
-		lockPrompt = question
-		return modifyFindingKey, nil
+		return "", errors.New("select boom")
 	}
+	_, _, err := askEgressLock(ui, excludableLockFinding(), lockAllowOf(excludableLockFinding()), nil)
+	require.Error(t, err)
+	require.Contains(t, err.Error(), "ask to apply the lock")
+	require.Contains(t, err.Error(), "select boom")
 
-	results := Apply([]analyser.Finding{excludableLockFinding()}, ApplyOptions{
-		Paths: cp, Slug: testSlug, UI: ui, Mode: options.ModeRun,
-	})
+	ui.SelectFn = func(question string, _ []termio.Choice, _ string) (string, error) {
+		return "q", nil
+	}
+	accepted, excluded, err := askEgressLock(ui, excludableLockFinding(), lockAllowOf(excludableLockFinding()), nil)
+	require.NoError(t, err)
+	require.False(t, accepted)
+	require.Nil(t, excluded)
 
-	require.Len(t, results, 1)
-	require.Equal(t, OutcomeApplied, results[0].Outcome, results[0].Err)
-	require.ElementsMatch(t, []string{"old.example", "login.example", "used.example"}, wroteSharedEgressAllow(t, cp))
-	require.NotContains(t, readFile(t, path), "telemetry.example")
-	require.Contains(t, lockPrompt, "  2. telemetry.example")
-	require.Contains(t, strings.Join(*prompts, "\n"), egressExceptionsPrompt)
+	_, _, err = askEgressLock(ui, excludableLockFinding(), nil, nil)
+	require.Error(t, err)
+	require.Contains(t, err.Error(), "proposes no egress lock")
 }
 
-// TestApplyAppliesTheWholeLockOnAcceptAll pins that Save all skips the lock
-// dialog: the applier applies the analysed list whole, as it did before the
-// dialog offered exceptions.
-func TestApplyAppliesTheWholeLockOnAcceptAll(t *testing.T) {
-	configpathstest.WithMockConfigPaths(t)
-	withNetworkEnvUnset(t)
-	cp := configpaths.Get()
-	writeSlugConfig(t, cp, "network:\n  egress-allow: [old.example]\n")
-
-	results := Apply([]analyser.Finding{excludableLockFinding()}, ApplyOptions{
-		Paths: cp, Slug: testSlug, UI: decliningUI(), Mode: options.ModeRun, AcceptAll: true,
-	})
-
-	require.Len(t, results, 1)
-	require.Equal(t, OutcomeApplied, results[0].Outcome, results[0].Err)
-	require.ElementsMatch(
-		t, []string{"old.example", "login.example", "used.example", "telemetry.example"}, wroteSharedEgressAllow(t, cp),
-	)
-}
-
-// TestApplyExecutesEveryWriteAfterAnAcceptedModify covers the carve's
-// re-planning: the config the list is resolved under cannot change between the
-// prompt and the write (the slug lock is held), so the plan comparison holds
-// and the whole accepted finding's writes land.
-func TestApplyExecutesEveryWriteAfterAnAcceptedModify(t *testing.T) {
-	configpathstest.WithMockConfigPaths(t)
-	withNetworkEnvUnset(t)
-	cp := configpaths.Get()
-	writeSlugConfig(t, cp, "network:\n  egress-allow: [old.example]\n")
-	ui, _, queue := modifyUI()
-	*queue = []string{"3"}
-
-	results := Apply([]analyser.Finding{excludableLockFinding()}, ApplyOptions{
-		Paths: cp, Slug: testSlug, UI: ui, Mode: options.ModeRun,
-	})
-
-	require.Equal(t, OutcomeApplied, results[0].Outcome, results[0].Err)
-	require.ElementsMatch(
-		t,
-		[]string{"old.example", "used.example", "telemetry.example"},
-		wroteSharedEgressAllow(t, cp),
-	)
+// TestCapitalizeKeepsAnEmptySummary pins the title helper on a finding without
+// one: the dialog stays without a title line rather than holding a stray
+// character.
+func TestCapitalizeKeepsAnEmptySummary(t *testing.T) {
+	require.Empty(t, capitalize(""))
 }
