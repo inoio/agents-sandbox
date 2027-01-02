@@ -31,14 +31,26 @@ func TestClaudeCodeNamesIncludesClaudeCode(t *testing.T) {
 	}
 }
 
+// TestClaudeCodeRunsWithItsSelfUpdateAndInstallChecksOff pins the image env the
+// launcher bakes for claude-code: DISABLE_AUTOUPDATER stops claude's own
+// updaters so the pinned version is the only claude in the VM, and
+// DISABLE_INSTALLATION_CHECKS stops its install checks, whose failure wording
+// points at `claude install` — a claude it would download unpinned into the
+// pinned VM (verified in a real VM on claude-code 2.1.358: with the check var
+// unset, both install warnings appear, with "1" neither).
 func TestClaudeCodeImageSpec(t *testing.T) {
 	a, _ := agent.Lookup("claude-code")
 	spec := a.ImageSpec()
 	if spec.VersionArg != "CLAUDE_CODE_VERSION" {
 		t.Errorf("VersionArg = %q, want CLAUDE_CODE_VERSION", spec.VersionArg)
 	}
-	if _, ok := spec.AgentEnv["DISABLE_AUTOUPDATER"]; !ok {
-		t.Errorf("AgentEnv = %v, want DISABLE_AUTOUPDATER key", spec.AgentEnv)
+	for want := range map[string]string{"DISABLE_AUTOUPDATER": "1", "DISABLE_INSTALLATION_CHECKS": "1"} {
+		if got := spec.AgentEnv[want]; got != "1" {
+			t.Errorf("AgentEnv[%s] = %q, want \"1\"", want, got)
+		}
+	}
+	if len(spec.AgentEnv) != 2 {
+		t.Errorf("AgentEnv = %v, want exactly the two switches", spec.AgentEnv)
 	}
 	wantInstall := `curl -fsSL https://claude.ai/install.sh | bash -s -- "$CLAUDE_CODE_VERSION" && cp -L /root/.local/bin/claude /opt/agents-sandbox/bin/claude`
 	if spec.InstallCommand != wantInstall {
@@ -222,5 +234,27 @@ func TestClaudeCodeHooksReportEachEvent(t *testing.T) {
 	}
 	if !strings.HasPrefix(file.Path, "/etc/claude-code/managed-settings.d/") {
 		t.Errorf("path = %q", file.Path)
+	}
+}
+
+// TestClaudeCodePreAnswersItsOnboardingState pins the state-file default for
+// claude-code: hasCompletedOnboarding stops its theme and security setup
+// re-running on every fresh sandbox home. It fills a missing key only, like
+// every other default in this file.
+func TestClaudeCodePreAnswersItsOnboardingState(t *testing.T) {
+	a, _ := agent.Lookup("claude-code")
+	defaulter, ok := agent.AsStateDefaulter(a)
+	if !ok {
+		t.Fatal("claude-code should implement StateDefaulter")
+	}
+	defaults := defaulter.StateDefaults()
+	if len(defaults) != 1 || defaults[0].Path != ".claude.json" {
+		t.Fatalf("StateDefaults = %+v, want one default for .claude.json", defaults)
+	}
+	if defaults[0].Keys["hasCompletedOnboarding"] != true {
+		t.Errorf("Keys = %v, want hasCompletedOnboarding true", defaults[0].Keys)
+	}
+	if _, ok := defaults[0].Keys["installMethod"]; ok {
+		t.Errorf("Keys = %v, want no installMethod key (its checks are silenced by the image env)", defaults[0].Keys)
 	}
 }
