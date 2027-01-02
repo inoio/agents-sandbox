@@ -107,6 +107,17 @@ func TestCIGuards(t *testing.T) {
 		ciGuardsExpect(t, f.root, 1, "DocsPattern")
 	})
 
+	t.Run("classify.go image derivation mutated", func(t *testing.T) {
+		t.Parallel()
+		f := newCIGuardsFixture(t)
+		f.replace(
+			"internal/devtool/classify/classify.go",
+			"if imagePattern.MatchString(path) {",
+			`if strings.HasPrefix(path, "internal/sandbox/image/") {`,
+		)
+		ciGuardsExpect(t, f.root, 1, "image derivation line")
+	})
+
 	t.Run("classify.go exec derivation mutated", func(t *testing.T) {
 		t.Parallel()
 		f := newCIGuardsFixture(t)
@@ -2215,6 +2226,13 @@ func TestCIGuards(t *testing.T) {
 			"cache-ref: ${{ github.event.pull_request.head.repo.full_name == github.repository && 'ghcr.io/inoio/agents-sandbox:msb-buildcache' || '' }}",
 		)
 		ciGuardsExpect(t, f.root, 1, "msb-pr.yml: cache-ref")
+	})
+
+	t.Run("msb-suite dropping the containerd store condition", func(t *testing.T) {
+		t.Parallel()
+		f := newCIGuardsFixture(t)
+		f.removeLines(".github/workflows/msb-suite.yml", "if: ${{ inputs.cache-ref != '' }}", true)
+		ciGuardsExpect(t, f.root, 1, "containerd image store")
 	})
 
 	t.Run("msb-suite logging in on a fork", func(t *testing.T) {

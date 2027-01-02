@@ -340,7 +340,7 @@ func TestCheckWorkflowTimeoutsFollowsSymlink(t *testing.T) {
 
 func TestMappingChildKeysSkipsNonMappingLine(t *testing.T) {
 	t.Parallel()
-	block := "on:\n  push:\n  - not-a-key\n  schedule:\n"
+	block := "on:\n  push:\n\n  - not-a-key\n  schedule:\n"
 	want := []string{"push", "schedule"}
 	if got := mappingChildKeys(block); !slices.Equal(got, want) {
 		t.Fatalf("mappingChildKeys = %q, want %q", got, want)
@@ -428,5 +428,63 @@ func TestPushBranches(t *testing.T) {
 	listItems := "on:\n  push:\n    branches:\n      - main\n      - 'release/*'\n    tags:\n      - v1\n"
 	if got := pushBranches(listItems); got != "    branches:\n      - main\n      - 'release/*'" {
 		t.Fatalf("pushBranches list items after branches = %q", got)
+	}
+}
+
+func TestActiveLoginStepIfs(t *testing.T) {
+	t.Parallel()
+	simple := `    steps:
+      - name: login
+        if: ${{ a || b }}
+        run: echo x | docker login ghcr.io -u x --password-stdin
+`
+	if got := activeLoginStepIfs(simple); !slices.Equal(got, []string{"${{ a || b }}"}) {
+		t.Fatalf("activeLoginStepIfs(simple) = %q", got)
+	}
+	inline := `    steps:
+      - run: echo x | docker login ghcr.io -u x --password-stdin
+`
+	if got := activeLoginStepIfs(inline); !slices.Equal(got, []string{""}) {
+		t.Fatalf("activeLoginStepIfs(inline) = %q", got)
+	}
+	blockScalar := `    steps:
+      - name: login
+        if: >-
+          github.event_name != 'pull_request' ||
+          github.event.pull_request.head.repo.full_name == github.repository
+        run: echo x | docker login ghcr.io -u x --password-stdin
+`
+	got := activeLoginStepIfs(blockScalar)
+	if len(got) != 1 ||
+		normalizeIfExpression("if: "+got[0]) !=
+			"github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository" {
+		t.Fatalf("activeLoginStepIfs(blockScalar) = %q", got)
+	}
+	abortedScalar := `    steps:
+      - name: login
+        if: >-
+        run: echo x | docker login ghcr.io -u x --password-stdin
+`
+	if got := activeLoginStepIfs(abortedScalar); !slices.Equal(got, []string{""}) {
+		t.Fatalf("activeLoginStepIfs(abortedScalar) = %q", got)
+	}
+	withFollowingKey := `    steps:
+      - name: login
+        if: ok
+        run: echo x | docker login ghcr.io -u x --password-stdin
+    outputs:
+      foo: bar
+`
+	if got := activeLoginStepIfs(withFollowingKey); !slices.Equal(got, []string{"ok"}) {
+		t.Fatalf("activeLoginStepIfs(withFollowingKey) = %q", got)
+	}
+}
+
+func TestCodeQLMatrixBlockStopsAtNextJobKey(t *testing.T) {
+	t.Parallel()
+	block := "    strategy:\n      matrix:\n        include: x\n    permissions:\n      actions: read\n"
+	want := "      matrix:\n        include: x"
+	if got := codeqlMatrixBlock(block); got != want {
+		t.Fatalf("codeqlMatrixBlock = %q, want %q", got, want)
 	}
 }
