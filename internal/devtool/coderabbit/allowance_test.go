@@ -2439,7 +2439,7 @@ func TestAllowanceBoundsConcurrentPullRequestReads(t *testing.T) {
 				break
 			}
 		}
-		time.Sleep(25 * time.Millisecond)
+		time.Sleep(25 * time.Millisecond) //testenv:allow dwell for overlap measurement
 		active.Add(-1)
 	}
 
