@@ -880,7 +880,7 @@ func baseChangedSince(events []gh.IssueEvent, reviewEpoch int64) bool {
 			// since the review, so treat it as changed.
 			return true
 		}
-		if at.Unix() > reviewEpoch {
+		if at.Unix() >= reviewEpoch {
 			return true
 		}
 	}

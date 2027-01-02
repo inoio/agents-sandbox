@@ -3339,7 +3339,7 @@ func sweepSummaryForCommit(commit string) string {
 		"<!-- final_review_risk_end -->\nNo actionable comments."
 }
 
-func TestLatestReviewedHeadSelection(t *testing.T) {
+func TestSummaryReviewEpoch(t *testing.T) {
 	commitID := func(label string) string {
 		if label == "" {
 			return ""
@@ -3356,17 +3356,9 @@ func TestLatestReviewedHeadSelection(t *testing.T) {
 			SubmittedAt: at.UTC().Format(time.RFC3339),
 		}
 	}
-	comment := func(login, commit string, created, updated time.Time) gh.IssueComment {
-		result := sweepSummaryComment(login, sweepSummaryForCommit(commitID(commit)), created)
-		if !updated.IsZero() {
-			result.UpdatedAt = updated.UTC().Format(time.RFC3339)
-		}
-		return result
-	}
 	validReview := func(commit string, at time.Time) gh.Review {
 		return review("coderabbitai[bot]", "findings", "COMMENTED", commit, at)
 	}
-
 	t.Run("edited summary matching a review uses the review submission epoch", func(t *testing.T) {
 		reviewAt := sweepNow.Add(-30 * time.Minute)
 		edited := gh.IssueComment{
@@ -3435,6 +3427,82 @@ func TestLatestReviewedHeadSelection(t *testing.T) {
 		}
 	})
 
+	t.Run("empty-bodied review does not date the summary", func(t *testing.T) {
+		commit := commitID("summarycommit")
+		emptyReview := review("coderabbitai[bot]", "", "COMMENTED", "summarycommit", sweepNow.Add(-30*time.Minute))
+		edited := gh.IssueComment{
+			User:      gh.User{Login: "coderabbitai[bot]"},
+			Body:      sweepSummaryForCommit(commit),
+			CreatedAt: sweepNow.Add(-2 * time.Hour).UTC().Format(time.RFC3339),
+			UpdatedAt: sweepNow.Add(-5 * time.Minute).UTC().Format(time.RFC3339),
+		}
+		got, epoch := latestReviewedHead(
+			[]gh.Review{emptyReview},
+			[]gh.IssueComment{edited},
+			nil,
+		)
+		if got != commit {
+			t.Fatalf("latestReviewedHead() = %q, want summarycommit", got)
+		}
+		if epoch != -1 {
+			t.Fatalf("latestReviewedHead() epoch = %d, want -1", epoch)
+		}
+	})
+
+	t.Run("unparseable review time falls back to the committed event", func(t *testing.T) {
+		commit := commitID("summarycommit")
+		commitAt := sweepNow.Add(-40 * time.Minute)
+		unparseableReview := gh.Review{
+			User:        gh.User{Login: "coderabbitai[bot]"},
+			Body:        "findings",
+			State:       "COMMENTED",
+			CommitID:    commit,
+			SubmittedAt: "not-a-time",
+		}
+		committed := gh.IssueEvent{Event: "committed", SHA: commit}
+		committed.Committer.Date = commitAt.UTC().Format(time.RFC3339)
+		edited := gh.IssueComment{
+			User:      gh.User{Login: "coderabbitai[bot]"},
+			Body:      sweepSummaryForCommit(commit),
+			CreatedAt: sweepNow.Add(-2 * time.Hour).UTC().Format(time.RFC3339),
+			UpdatedAt: sweepNow.Add(-5 * time.Minute).UTC().Format(time.RFC3339),
+		}
+		got, epoch := latestReviewedHead(
+			[]gh.Review{unparseableReview},
+			[]gh.IssueComment{edited},
+			[]gh.IssueEvent{committed},
+		)
+		if got != commit {
+			t.Fatalf("latestReviewedHead() = %q, want summarycommit", got)
+		}
+		if wantEpoch := commitAt.Unix(); epoch != wantEpoch {
+			t.Fatalf("latestReviewedHead() epoch = %d, want %d", epoch, wantEpoch)
+		}
+	})
+
+	t.Run("unparseable committed event time returns conservative epoch", func(t *testing.T) {
+		commit := commitID("summarycommit")
+		committed := gh.IssueEvent{Event: "committed", SHA: commit}
+		committed.Committer.Date = "not-a-time"
+		edited := gh.IssueComment{
+			User:      gh.User{Login: "coderabbitai[bot]"},
+			Body:      sweepSummaryForCommit(commit),
+			CreatedAt: sweepNow.Add(-2 * time.Hour).UTC().Format(time.RFC3339),
+			UpdatedAt: sweepNow.Add(-5 * time.Minute).UTC().Format(time.RFC3339),
+		}
+		got, epoch := latestReviewedHead(
+			nil,
+			[]gh.IssueComment{edited},
+			[]gh.IssueEvent{committed},
+		)
+		if got != commit {
+			t.Fatalf("latestReviewedHead() = %q, want summarycommit", got)
+		}
+		if epoch != -1 {
+			t.Fatalf("latestReviewedHead() epoch = %d, want -1", epoch)
+		}
+	})
+
 	t.Run("summary with unparseable creation timestamp returns conservative epoch", func(t *testing.T) {
 		edited := gh.IssueComment{
 			User:      gh.User{Login: "coderabbitai[bot]"},
@@ -3450,6 +3518,35 @@ func TestLatestReviewedHeadSelection(t *testing.T) {
 			t.Fatalf("latestReviewedHead() epoch = %d, want -1", epoch)
 		}
 	})
+}
+
+func TestLatestReviewedHeadSelection(t *testing.T) {
+	commitID := func(label string) string {
+		if label == "" {
+			return ""
+		}
+		encoded := fmt.Sprintf("%x", label)
+		return strings.Repeat(encoded, 40/len(encoded)+1)[:40]
+	}
+	review := func(login, body, state, commit string, at time.Time) gh.Review {
+		return gh.Review{
+			User:        gh.User{Login: login},
+			Body:        body,
+			State:       state,
+			CommitID:    commitID(commit),
+			SubmittedAt: at.UTC().Format(time.RFC3339),
+		}
+	}
+	comment := func(login, commit string, created, updated time.Time) gh.IssueComment {
+		result := sweepSummaryComment(login, sweepSummaryForCommit(commitID(commit)), created)
+		if !updated.IsZero() {
+			result.UpdatedAt = updated.UTC().Format(time.RFC3339)
+		}
+		return result
+	}
+	validReview := func(commit string, at time.Time) gh.Review {
+		return review("coderabbitai[bot]", "findings", "COMMENTED", commit, at)
+	}
 
 	t.Run("rate-limited summary retains its reviewed commit", func(t *testing.T) {
 		body := strings.Replace(
@@ -3734,12 +3831,12 @@ func TestBaseChangedSince(t *testing.T) {
 			want: true,
 		},
 		{
-			name: "event exactly at review epoch",
+			name: "event at review epoch counts as changed",
 			events: []gh.IssueEvent{{
 				Event:     "base_ref_changed",
 				CreatedAt: sweepNow.Add(-time.Hour).Format(time.RFC3339),
 			}},
-			want: false,
+			want: true,
 		},
 	}
 	for _, testCase := range cases {
