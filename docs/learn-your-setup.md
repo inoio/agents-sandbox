@@ -957,8 +957,8 @@ so every clone of it shares the same settings. It proposes:
   repository's other agents keep their policy and are not locked to hosts only this agent needs. A
   tunnel whose every TLS handshake failed stays in the set as a conservative fallback, but does not count as verified
   service use. A tunnel still known only by IP is not added. The review numbers every entry the lock would add — the
-  destinations the session used and the login hosts kept for the agent — and offers **Apply (accept all, default)**,
-  **Modify (accept with exceptions, by number)** and **Skip**: Modify reads the numbers of the hosts to leave out, such
+  destinations the session used and the login hosts kept for the agent — and offers **Apply (accept all)** (the
+  default), **Modify (accept with exceptions, by number)** and **Skip**: Modify reads the numbers of the hosts to leave out, such
   as a telemetry host, so they stay out of the written list without editing the config afterwards. The entries you
   already allow and the denied destinations are listed apart. A short note under the list says only these destinations
   will be reachable, and that several providers can be learned by using them in one learn session. To learn another
