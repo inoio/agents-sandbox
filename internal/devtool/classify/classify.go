@@ -9,6 +9,7 @@ var (
 	inertPattern   = regexp.MustCompile(InertPattern)
 	docsPattern    = regexp.MustCompile(DocsPattern)
 	harnessPattern = regexp.MustCompile(HarnessPattern)
+	imagePattern   = regexp.MustCompile(ImagePattern)
 )
 
 // Result is the classification of a changed-file list.
@@ -16,6 +17,7 @@ type Result struct {
 	Code    bool
 	Exec    bool
 	Harness bool
+	Image   bool
 }
 
 // Paths classifies a changed-file list.
@@ -23,6 +25,7 @@ func Paths(paths []string) Result {
 	code := false
 	exec := false
 	harness := false
+	image := false
 	for _, path := range paths {
 		if !inertPattern.MatchString(path) {
 			code = true
@@ -33,8 +36,11 @@ func Paths(paths []string) Result {
 		if harnessPattern.MatchString(path) {
 			harness = true
 		}
+		if imagePattern.MatchString(path) {
+			image = true
+		}
 	}
-	return Result{Code: code, Exec: exec, Harness: harness}
+	return Result{Code: code, Exec: exec, Harness: harness, Image: image}
 }
 
 // Lines splits file content with grep line semantics: empty content has no

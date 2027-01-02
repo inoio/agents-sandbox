@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"io"
 	"maps"
 	"os"
 	"path/filepath"
@@ -20,6 +21,7 @@ const (
 )
 
 type gitCall struct {
+	ctx  context.Context
 	repo string
 	env  map[string]string
 	args []string
@@ -37,7 +39,7 @@ type fakeGitRunner struct {
 }
 
 func (r *fakeGitRunner) Run(
-	_ context.Context,
+	ctx context.Context,
 	repo string,
 	env map[string]string,
 	args ...string,
@@ -47,7 +49,7 @@ func (r *fakeGitRunner) Run(
 		clonedEnv = make(map[string]string, len(env))
 		maps.Copy(clonedEnv, env)
 	}
-	call := gitCall{repo: repo, env: clonedEnv, args: append([]string(nil), args...)}
+	call := gitCall{ctx: ctx, repo: repo, env: clonedEnv, args: append([]string(nil), args...)}
 	r.calls = append(r.calls, call)
 	if r.observe != nil {
 		r.observe(call)
@@ -87,14 +89,14 @@ func mergeResponses() []gitResponse {
 	)
 }
 
-func stubRunCommand(
+func stubRunStream(
 	t *testing.T,
-	run func(context.Context, []string, proc.Options) (proc.Output, error),
+	run func(context.Context, []string, proc.Options, io.Writer, io.Writer) error,
 ) {
 	t.Helper()
-	previous := runCommand
-	runCommand = run
-	t.Cleanup(func() { runCommand = previous })
+	previous := runStream
+	runStream = run
+	t.Cleanup(func() { runStream = previous })
 }
 
 func TestRunRepositoryAndTemporaryDirectoryErrors(t *testing.T) {
@@ -343,14 +345,19 @@ func TestRunMergeAndCompileSuccess(t *testing.T) {
 	repo := t.TempDir()
 	var compileArgv []string
 	var compileOptions proc.Options
-	stubRunCommand(t, func(
+	stubRunStream(t, func(
 		_ context.Context,
 		argv []string,
 		options proc.Options,
-	) (proc.Output, error) {
+		stdout, stderr io.Writer,
+	) error {
 		compileArgv = argv
 		compileOptions = options
-		return proc.Output{Stdout: "compile out\n", Stderr: "compile err\n"}, nil
+		if _, err := io.WriteString(stdout, "compile out\n"); err != nil {
+			return err
+		}
+		_, err := io.WriteString(stderr, "compile err\n")
+		return err
 	})
 	var worktree string
 	var hooksInfo os.FileInfo
@@ -448,14 +455,15 @@ func TestRunCompileOverrideAndEnvironmentStripping(t *testing.T) {
 	t.Setenv("BASEMERGE_KEEP", "yes")
 	var compileArgv []string
 	var compileEnv []string
-	stubRunCommand(t, func(
+	stubRunStream(t, func(
 		_ context.Context,
 		argv []string,
 		options proc.Options,
-	) (proc.Output, error) {
+		_, _ io.Writer,
+	) error {
 		compileArgv = argv
 		compileEnv = options.Env
-		return proc.Output{}, nil
+		return nil
 	})
 	runner := &fakeGitRunner{responses: mergeResponses()}
 	var stdout, stderr bytes.Buffer
@@ -495,12 +503,19 @@ func TestRunCompileOverrideAndEnvironmentStripping(t *testing.T) {
 }
 
 func TestRunCompileFailure(t *testing.T) {
-	stubRunCommand(t, func(
-		context.Context,
-		[]string,
-		proc.Options,
-	) (proc.Output, error) {
-		return proc.Output{Stdout: "compile out\n", Stderr: "compile err\n"}, errors.New("exit status 1")
+	stubRunStream(t, func(
+		_ context.Context,
+		_ []string,
+		_ proc.Options,
+		stdout, stderr io.Writer,
+	) error {
+		if _, err := io.WriteString(stdout, "compile out\n"); err != nil {
+			return err
+		}
+		if _, err := io.WriteString(stderr, "compile err\n"); err != nil {
+			return err
+		}
+		return errors.New("exit status 1")
 	})
 	runner := &fakeGitRunner{responses: mergeResponses()}
 	var stdout, stderr bytes.Buffer
@@ -527,9 +542,9 @@ func TestRunCompileFailure(t *testing.T) {
 }
 
 func TestRunTextualConflict(t *testing.T) {
-	stubRunCommand(t, func(context.Context, []string, proc.Options) (proc.Output, error) {
+	stubRunStream(t, func(context.Context, []string, proc.Options, io.Writer, io.Writer) error {
 		t.Error("compile must not run for a conflict")
-		return proc.Output{}, nil
+		return nil
 	})
 	responses := resolvedBaseResponses()
 	responses = append(
@@ -583,9 +598,9 @@ func TestRunTextualConflict(t *testing.T) {
 }
 
 func TestRunGenericMergeFailure(t *testing.T) {
-	stubRunCommand(t, func(context.Context, []string, proc.Options) (proc.Output, error) {
+	stubRunStream(t, func(context.Context, []string, proc.Options, io.Writer, io.Writer) error {
 		t.Error("compile must not run for a failed merge")
-		return proc.Output{}, nil
+		return nil
 	})
 	responses := resolvedBaseResponses()
 	responses = append(
@@ -622,9 +637,9 @@ func TestRunGenericMergeFailure(t *testing.T) {
 }
 
 func TestRunMergeFailureWithoutOutput(t *testing.T) {
-	stubRunCommand(t, func(context.Context, []string, proc.Options) (proc.Output, error) {
+	stubRunStream(t, func(context.Context, []string, proc.Options, io.Writer, io.Writer) error {
 		t.Error("compile must not run for a failed merge")
-		return proc.Output{}, nil
+		return nil
 	})
 	responses := resolvedBaseResponses()
 	responses = append(
@@ -742,6 +757,48 @@ func TestCleanup(t *testing.T) {
 			if _, err := os.Stat(scratch); err != nil {
 				t.Fatalf("scratch was not preserved: %v", err)
 			}
+		}
+	})
+
+	t.Run("removal uses a bounded context detached from cancellation", func(t *testing.T) {
+		scratch := filepath.Join(t.TempDir(), "scratch")
+		if err := os.Mkdir(scratch, 0o750); err != nil {
+			t.Fatalf("mkdir scratch: %v", err)
+		}
+		var contextErr error
+		var hasDeadline bool
+		runner := &fakeGitRunner{responses: []gitResponse{okGit("")}}
+		runner.observe = func(call gitCall) {
+			contextErr = call.ctx.Err()
+			_, hasDeadline = call.ctx.Deadline()
+		}
+		var stderr bytes.Buffer
+		ctx, cancel := context.WithCancel(context.Background())
+		cancel()
+		status := cleanup(
+			ctx,
+			runner,
+			"/repo",
+			scratch,
+			scratch+"/tree",
+			true,
+			0,
+			&stderr,
+		)
+		if status != 0 || stderr.Len() != 0 {
+			t.Fatalf("cleanup = status %d stderr %q, want success", status, stderr.String())
+		}
+		if len(runner.calls) != 1 {
+			t.Fatalf("calls = %d, want 1", len(runner.calls))
+		}
+		if contextErr != nil {
+			t.Fatalf("removal context err = %v, want detached context", contextErr)
+		}
+		if !hasDeadline {
+			t.Fatal("removal context has no deadline")
+		}
+		if _, err := os.Stat(scratch); !os.IsNotExist(err) {
+			t.Fatalf("scratch still exists: stat err = %v", err)
 		}
 	})
 }

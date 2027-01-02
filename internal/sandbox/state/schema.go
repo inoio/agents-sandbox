@@ -20,7 +20,7 @@ import (
 // .operator-shared/specs/state/state-model.md, which names the owning package
 // for every feature marker.
 const (
-	HomeStateSchema = 11
+	HomeStateSchema = 12
 	RootStateSchema = 5
 )
 

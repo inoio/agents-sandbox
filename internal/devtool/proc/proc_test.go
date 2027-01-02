@@ -445,6 +445,258 @@ func TestRunCapturesOutputOptionsAndError(t *testing.T) {
 	})
 }
 
+type notifyingWriter struct {
+	mutex    sync.Mutex
+	buffer   bytes.Buffer
+	notified chan struct{}
+}
+
+func newNotifyingWriter() *notifyingWriter {
+	return &notifyingWriter{notified: make(chan struct{}, 1)}
+}
+
+func (w *notifyingWriter) Write(data []byte) (int, error) {
+	w.mutex.Lock()
+	defer w.mutex.Unlock()
+	written, err := w.buffer.Write(data)
+	select {
+	case w.notified <- struct{}{}:
+	default:
+	}
+	return written, err
+}
+
+func (w *notifyingWriter) String() string {
+	w.mutex.Lock()
+	defer w.mutex.Unlock()
+	return w.buffer.String()
+}
+
+func TestRunStream(t *testing.T) {
+	t.Run("streams live and cancels the process group", func(t *testing.T) {
+		done := filepath.Join(t.TempDir(), "done")
+		stdout := newNotifyingWriter()
+		stderr := newNotifyingWriter()
+		ctx, cancel := context.WithCancel(context.Background())
+		defer cancel()
+		results := make(chan error, 1)
+		go func() {
+			results <- RunStream(
+				ctx,
+				helperCommand(t),
+				Options{Env: helperEnv("term-marker", "PROC_HELPER_DONE="+done)},
+				stdout,
+				stderr,
+			)
+		}()
+		select {
+		case <-stdout.notified:
+		case <-time.After(5 * time.Second):
+			t.Fatal("RunStream did not stream helper output before exit")
+		}
+		if got := stdout.String(); !strings.Contains(got, "ready\n") {
+			t.Fatalf("streamed stdout = %q, want ready line", got)
+		}
+		select {
+		case err := <-results:
+			t.Fatalf("RunStream returned before cancellation: %v", err)
+		default:
+		}
+		cancel()
+		select {
+		case err := <-results:
+			var commandErr *Error
+			if !errors.As(err, &commandErr) {
+				t.Fatalf("err = %v (%T), want *Error", err, err)
+			}
+			if commandErr.ExitCode != 1 {
+				t.Fatalf("ExitCode = %d, want 1", commandErr.ExitCode)
+			}
+		case <-time.After(5 * time.Second):
+			t.Fatal("RunStream did not return after cancellation")
+		}
+		data, err := os.ReadFile(done)
+		if err != nil {
+			t.Fatalf("helper did not receive SIGTERM: %v", err)
+		}
+		if string(data) != "term" {
+			t.Fatalf("descendant marker = %q, want term", data)
+		}
+	})
+
+	t.Run("streams both writers and preserves exit status", func(t *testing.T) {
+		stdout := newNotifyingWriter()
+		stderr := newNotifyingWriter()
+		err := RunStream(
+			context.Background(),
+			helperCommand(t),
+			Options{Env: helperEnv("fail")},
+			stdout,
+			stderr,
+		)
+		var commandErr *Error
+		if !errors.As(err, &commandErr) {
+			t.Fatalf("err = %v (%T), want *Error", err, err)
+		}
+		if commandErr.ExitCode != 7 || commandErr.Signaled {
+			t.Fatalf("Error = %+v, want status 7 and not signaled", commandErr)
+		}
+		if stdout.String() != "partial\n" || stderr.String() != "boom\n" {
+			t.Fatalf("stdout = %q stderr = %q", stdout.String(), stderr.String())
+		}
+		if got := commandErr.Error(); got != "command exited with status 7" {
+			t.Fatalf("Error() = %q, want status message", got)
+		}
+	})
+
+	t.Run("discards nil writers", func(t *testing.T) {
+		if err := RunStream(
+			context.Background(), []string{"/bin/true"}, Options{}, nil, nil,
+		); err != nil {
+			t.Fatalf("RunStream: %v", err)
+		}
+	})
+}
+
+func TestRunStreamSetupErrors(t *testing.T) {
+	t.Run("empty command fails", func(t *testing.T) {
+		err := RunStream(context.Background(), nil, Options{}, nil, nil)
+		var commandErr *Error
+		if !errors.As(err, &commandErr) || commandErr.ExitCode != 1 {
+			t.Fatalf("err = %v, want *Error with status 1", err)
+		}
+	})
+
+	t.Run("canceled context does not start", func(t *testing.T) {
+		ctx, cancel := context.WithCancel(context.Background())
+		cancel()
+		err := RunStream(ctx, []string{"touch", filepath.Join(t.TempDir(), "started")}, Options{}, nil, nil)
+		var commandErr *Error
+		if !errors.As(err, &commandErr) ||
+			commandErr.ExitCode != 1 ||
+			commandErr.Stderr != context.Canceled.Error() {
+			t.Fatalf("err = %v, want canceled status 1", err)
+		}
+	})
+
+	t.Run("forwards stdin", func(t *testing.T) {
+		stdout := newNotifyingWriter()
+		stderr := newNotifyingWriter()
+		err := RunStream(
+			context.Background(),
+			helperCommand(t),
+			Options{Stdin: []byte("hello"), Env: helperEnv("echo", "PROC_HELPER_VALUE=value")},
+			stdout,
+			stderr,
+		)
+		if err != nil {
+			t.Fatalf("RunStream: %v", err)
+		}
+		if !strings.Contains(stdout.String(), "stdin=hello\n") {
+			t.Fatalf("stdout = %q, want stdin echo", stdout.String())
+		}
+	})
+
+	t.Run("start failure reports diagnostic and status", func(t *testing.T) {
+		missing := filepath.Join(t.TempDir(), "missing-command")
+		err := RunStream(context.Background(), []string{missing}, Options{}, nil, nil)
+		var commandErr *Error
+		if !errors.As(err, &commandErr) {
+			t.Fatalf("err = %v (%T), want *Error", err, err)
+		}
+		if commandErr.ExitCode != 2 || !strings.Contains(commandErr.Stderr, "missing-command") {
+			t.Fatalf("Error = %+v, want start failure status 2", commandErr)
+		}
+	})
+
+	t.Run("stdin file failure returns setup error", func(t *testing.T) {
+		previous := createTempFile
+		t.Cleanup(func() { createTempFile = previous })
+		createTempFile = func(string, string) (*os.File, error) {
+			return nil, errors.New("stdin temp failed")
+		}
+		err := RunStream(
+			context.Background(),
+			[]string{"/bin/true"},
+			Options{Stdin: []byte("x")},
+			nil,
+			nil,
+		)
+		var commandErr *Error
+		if !errors.As(err, &commandErr) || commandErr.ExitCode != 1 {
+			t.Fatalf("err = %v, want setup error status 1", err)
+		}
+	})
+
+	t.Run("stdout pipe failure returns setup error", func(t *testing.T) {
+		previous := createPipe
+		t.Cleanup(func() { createPipe = previous })
+		createPipe = func() (*os.File, *os.File, error) {
+			return nil, nil, errors.New("pipe failed")
+		}
+		err := RunStream(context.Background(), []string{"/bin/true"}, Options{}, nil, nil)
+		var commandErr *Error
+		if !errors.As(err, &commandErr) || commandErr.ExitCode != 2 {
+			t.Fatalf("err = %v, want setup error status 2", err)
+		}
+	})
+
+	t.Run("stderr pipe failure closes the first pipe", func(t *testing.T) {
+		previous := createPipe
+		t.Cleanup(func() { createPipe = previous })
+		calls := 0
+		createPipe = func() (*os.File, *os.File, error) {
+			calls++
+			if calls == 2 {
+				return nil, nil, errors.New("stderr pipe failed")
+			}
+			return previous()
+		}
+		err := RunStream(context.Background(), []string{"/bin/true"}, Options{}, nil, nil)
+		var commandErr *Error
+		if !errors.As(err, &commandErr) || commandErr.ExitCode != 2 {
+			t.Fatalf("err = %v, want setup error status 2", err)
+		}
+	})
+
+	t.Run("cancellation during setup cleans pipes", func(t *testing.T) {
+		previous := createPipe
+		t.Cleanup(func() { createPipe = previous })
+		ctx, cancel := context.WithCancel(context.Background())
+		defer cancel()
+		createPipe = func() (*os.File, *os.File, error) {
+			reader, writer, err := previous()
+			cancel()
+			return reader, writer, err
+		}
+		err := RunStream(ctx, []string{"/bin/true"}, Options{Stdin: []byte("x")}, nil, nil)
+		var commandErr *Error
+		if !errors.As(err, &commandErr) || commandErr.ExitCode != 1 {
+			t.Fatalf("err = %v, want canceled status 1", err)
+		}
+	})
+}
+
+func TestWaitCopiesClosesReadersOnTimeout(t *testing.T) {
+	previous := streamDrainTimeout
+	streamDrainTimeout = 10 * time.Millisecond
+	t.Cleanup(func() { streamDrainTimeout = previous })
+	reader, writer, err := os.Pipe()
+	if err != nil {
+		t.Fatalf("os.Pipe: %v", err)
+	}
+	defer writer.Close()
+	var process streamingProcess
+	process.readers = []*os.File{reader}
+	process.copies.Add(1)
+	go copyStream(&process.copies, io.Discard, reader, &sync.Mutex{})
+	process.waitCopies()
+	if _, err := reader.Read(make([]byte, 1)); !errors.Is(err, os.ErrClosed) {
+		t.Fatalf("reader read after timeout = %v, want closed", err)
+	}
+	process.cleanup()
+}
+
 func TestRunCanceledContextDoesNotStart(t *testing.T) {
 	marker := filepath.Join(t.TempDir(), "started")
 	ctx, cancel := context.WithCancel(context.Background())

@@ -964,6 +964,22 @@ func TestReviewImportSaysWhatASettingDoesAndWhatAppliesWithoutIt(t *testing.T) {
 			codexTransferPolicy(), codexConfigFile("web_search = \"live\"\nsandbox_mode = \"read-only\"\n"),
 			"web_search", EffectLoosens, "cached search results",
 		},
+		"codex's live search beside its refused workspace-write sandbox": {
+			codexTransferPolicy(), codexConfigFile("web_search = \"live\"\nsandbox_mode = \"workspace-write\"\n"),
+			"web_search", EffectHarmless, "",
+		},
+		"codex's indexed search beside its refused workspace-write sandbox": {
+			codexTransferPolicy(), codexConfigFile("web_search = \"indexed\"\nsandbox_mode = \"workspace-write\"\n"),
+			"web_search", EffectRestricts, "live web search",
+		},
+		"codex's disabled search beside its refused workspace-write sandbox": {
+			codexTransferPolicy(), codexConfigFile("web_search = \"disabled\"\nsandbox_mode = \"workspace-write\"\n"),
+			"web_search", EffectRestricts, "live web search",
+		},
+		"codex's approval beside its refused workspace-write sandbox": {
+			codexTransferPolicy(), codexConfigFile("approval_policy = \"never\"\nsandbox_mode = \"workspace-write\"\n"),
+			"approval_policy", EffectLoosens, "`on-request`",
+		},
 		"codex's shell tool": {
 			codexTransferPolicy(), codexConfigFile("[features]\nshell_tool = false\n"),
 			"features.shell_tool", EffectRestricts, "the agent runs commands",
@@ -972,6 +988,66 @@ func TestReviewImportSaysWhatASettingDoesAndWhatAppliesWithoutIt(t *testing.T) {
 			opencode2TransferPolicy(),
 			[]UnitFile{{Path: unitJSON, Content: []byte(`{"permission":{"bash":"deny"}}`)}},
 			"permission", EffectRestricts, opencode2RuleDefault,
+		},
+		"an opencode2 rule the blanket default never granted": {
+			opencode2TransferPolicy(),
+			[]UnitFile{{Path: unitJSON, Content: []byte(
+				`{"permissions":[{"action":"artifact_publish","resource":"*","effect":"allow"}]}`)}},
+			"permissions", EffectLoosens, "opencode2 grants it only when an allow rule names it",
+		},
+		"an opencode2 rule list of two explicit actions": {
+			opencode2TransferPolicy(),
+			[]UnitFile{{Path: unitJSON, Content: []byte(`{"permissions":[{"action":"artifact_publish","resource":"*","eff` +
+				`ect":"allow"},{"action":"handoff","resource":"*","effect":"deny"}]}`)}},
+			"permissions", EffectLoosens, "opencode2 grants it only when an allow rule names it",
+		},
+		"an opencode2 rule list the blanket default grants except its explicit actions": {
+			opencode2TransferPolicy(),
+			[]UnitFile{{Path: unitJSON, Content: []byte(`{"permissions":[{"action":"read","resource":"*","effect":"allow"},` +
+				`{"action":"handoff","resource":"*","effect":"allow"}]}`)}},
+			"permissions", EffectLoosens,
+			"opencode2 allows it, and asks before it reads a .env file; it grants `handoff` only when an allow rule names it",
+		},
+		"an opencode2 rule list covering the blanket default and both explicit actions": {
+			opencode2TransferPolicy(),
+			[]UnitFile{{Path: unitJSON, Content: []byte(`{"permissions":[{"action":"read","resource":"*","effect":"deny"},` +
+				`{"action":"artifact_publish","resource":"*","effect":"allow"},` +
+				`{"action":"handoff","resource":"*","effect":"allow"}]}`)}},
+			"permissions", EffectLoosens,
+			"opencode2 allows it, and asks before it reads a .env file; it grants `artifact_publish` and `handoff` only " +
+				"when an allow rule names them",
+		},
+		"an opencode2 wildcard rule": {
+			opencode2TransferPolicy(),
+			[]UnitFile{{Path: unitJSON, Content: []byte(`{"permissions":[{"action":"*","resource":"*","effect":"allow"}]}`)}},
+			"permissions", EffectLoosens,
+			"opencode2 allows it, and asks before it reads a .env file; it grants `artifact_publish` and `handoff` only " +
+				"when an allow rule names them",
+		},
+		"an opencode2 wildcard rule beside a rule naming handoff": {
+			opencode2TransferPolicy(),
+			[]UnitFile{{Path: unitJSON, Content: []byte(`{"permissions":[{"action":"*","resource":"*","effect":"allow"},` +
+				`{"action":"handoff","resource":"*","effect":"allow"}]}`)}},
+			"permissions", EffectLoosens,
+			"opencode2 allows it, and asks before it reads a .env file; it grants `artifact_publish` and `handoff` only " +
+				"when an allow rule names them",
+		},
+		"an opencode2 v1 rule the blanket default never granted": {
+			opencode2TransferPolicy(),
+			[]UnitFile{{Path: unitJSON, Content: []byte(`{"permission":{"artifact_publish":"allow"}}`)}},
+			"permission", EffectLoosens, "opencode2 grants it only when an allow rule names it",
+		},
+		"an opencode2 v1 per-resource rule the blanket default never granted": {
+			opencode2TransferPolicy(),
+			[]UnitFile{{Path: unitJSON, Content: []byte(`{"permission":{"artifact_publish":{"*":"ask"}}}`)}},
+			"permission", EffectRestricts, "opencode2 grants it only when an allow rule names it",
+		},
+		"an opencode2 v1 wildcard rule": {
+			opencode2TransferPolicy(),
+			[]UnitFile{{Path: unitJSON, Content: []byte(`{"permission":{"*":"allow"}}`)}},
+			"permission", EffectLoosens,
+			"opencode2 allows it, and asks before it reads a .env file; it grants `artifact_publish` and `handoff` only " +
+				"when an allow rule names them",
 		},
 		"a harmless setting": {
 			claudeCodeTransferPolicy(), claudeSettings(`{"model":"opus"}`), "model", EffectHarmless, "",
@@ -1002,6 +1078,31 @@ func TestReviewImportKeepsProgramsLeftOutThatSavedPatternsAuthorize(t *testing.T
 	require.Equal(t, AdviseLeaveOut, namedSetting(t, result, "statusLine").Advice)
 	require.Empty(t, namedSetting(t, result, "statusLine").Consent)
 	require.Equal(t, AdviseNothing, namedSetting(t, result, "fooPolicy").Advice)
+}
+
+// The seed leaves codex's workspace-write sandbox out: the VM is the boundary,
+// so codex's own sandbox is redundant there, with the rest of the file
+// importing and the reason named on the summary line (#1846).
+func TestReviewImportLeavesCodexWorkspaceWriteSandboxOutOfTheSeed(t *testing.T) {
+	t.Parallel()
+	result := review(t, codexTransferPolicy(), codexConfigFile(
+		"model = \"gpt-5\"\nweb_search = \"cached\"\nsandbox_mode = \"workspace-write\"\n"))
+
+	require.Empty(t, result.Refusals)
+	sandbox := namedSetting(t, result, "sandbox_mode")
+	require.NotNil(t, sandbox.Refusal, "the summary does not offer the workspace-write sandbox")
+	if diff := cmp.Diff(ReasonValueOutsideDomain, sandbox.Refusal.Reason); diff != "" {
+		t.Errorf("refusal reason (-want +got):\n%s", diff)
+	}
+	if diff := cmp.Diff(codexSandboxLeftOutMeaning, sandbox.Refusal.Meaning); diff != "" {
+		t.Errorf("refusal meaning (-want +got):\n%s", diff)
+	}
+	require.Equal(t, [][]string{{keyCodexSandboxMode}}, result.LeftOutPaths[codexConfigPath])
+	for name, want := range map[string]ImportAdvice{
+		"model": AdviseTakeOver, "web_search": AdviseTakeOver,
+	} {
+		require.Equal(t, want, namedSetting(t, result, name).Advice, name)
+	}
 }
 
 func TestReviewImportKeepsALooseningThatASavedPatternCoversLeftOut(t *testing.T) {

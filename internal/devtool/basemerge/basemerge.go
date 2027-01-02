@@ -10,6 +10,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"time"
 
 	"github.com/inoio/agents-sandbox/internal/devtool/basefetch"
 	"github.com/inoio/agents-sandbox/internal/devtool/proc"
@@ -25,7 +26,9 @@ type Options struct {
 	SkipFetch      bool
 }
 
-var runCommand = proc.Run
+var runStream = proc.RunStream
+
+const cleanupTimeout = 30 * time.Second
 
 // Run verifies that HEAD merges with the requested base and compiles the
 // merged tree, returning its process exit status.
@@ -215,7 +218,7 @@ func runCompile(
 	headTip string,
 	stdout, stderr io.Writer,
 ) int {
-	output, err := runCommand(
+	err := runStream(
 		ctx,
 		[]string{"bash", "-c", compileCommand},
 		proc.Options{
@@ -225,9 +228,9 @@ func runCompile(
 			Grace:       0,
 			Interactive: false,
 		},
+		stdout,
+		stderr,
 	)
-	fmt.Fprint(stdout, output.Stdout)
-	fmt.Fprint(stderr, output.Stderr)
 	if err != nil {
 		fmt.Fprintf(
 			stderr,
@@ -259,7 +262,20 @@ func cleanup(
 	stderr io.Writer,
 ) int {
 	if worktreeCreated {
-		if _, err := runner.Run(ctx, repo, nil, "worktree", "remove", "--force", worktree); err != nil {
+		removalContext, cancelRemoval := context.WithTimeout(
+			context.WithoutCancel(ctx),
+			cleanupTimeout,
+		)
+		defer cancelRemoval()
+		if _, err := runner.Run(
+			removalContext,
+			repo,
+			nil,
+			"worktree",
+			"remove",
+			"--force",
+			worktree,
+		); err != nil {
 			fmt.Fprintf(stderr, "check-base-merge: failed to remove temporary worktree: %s\n", worktree)
 			fmt.Fprintf(
 				stderr,

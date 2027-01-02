@@ -13,33 +13,42 @@ import (
 
 const waitForChecksHelp = `devtool wait-for-checks - wait for a pull request's checks, retrying transient API failures until the timeout.
 
-Polls gh pr checks instead of gh pr checks --watch so a transient API failure
-does not end the wait mid-flight. Pending checks retry at --interval; a failed
-or unreadable checks read retries with exponential backoff starting at
---interval, capped at 120 seconds, and overridable with
-WAIT_FOR_CHECKS_MAX_BACKOFF until --timeout. Pending checks never consume a
-retry budget, only the deadline does.
+Polls gh pr checks and reads all checks instead of using gh pr checks --watch
+or --required, so a transient API failure does not end the wait and required
+contexts that have not reported yet still count. The expected contexts come
+from the base branch's effective rulesets (GET repos/{owner}/{repo}/rules/
+branches/<base>); a GitHub native-stack member resolves its base from the
+stack's trunk base (pulls/<n>.stack.number -> stacks/<n>.base.ref) on every
+poll. A required context with no reported check, or a pending bucket, retries
+at --interval. A failed or unreadable checks/rules read retries
+with exponential backoff starting at --interval, capped at 120 seconds, and
+overridable with WAIT_FOR_CHECKS_MAX_BACKOFF until --timeout. Pending checks
+never consume a retry budget, only the deadline does.
 
 The verdict is scoped to the PR's required checks: a required fail or cancel
-bucket ends the wait as red, a pending check retries, and an advisory fail or
-cancel does not fail the wait. The latest check per name wins, and a check
-without startedAt is treated as newer than a dated one. With the default scope
-the wait also waits for advisory checks to settle and names any advisory
-failures on the success line; --required reads only the required checks,
-skipping advisory waits and output. An empty required set, an unrecognized
-bucket in the payload, or a failed read is an error that retries.
+bucket ends the wait as red, and an advisory fail or cancel does not fail the
+wait. The latest check per name wins, and a check without startedAt is treated
+as newer than a dated one. With the default scope the wait also waits for
+advisory checks to settle and names any advisory failures on the success line;
+--required ignores advisory pending checks and output. An empty required set,
+an unrecognized bucket in the payload, or a failed read is an error that
+retries.
 
-HEAD_SHA is the pushed commit being checked. The PR head is compared with it
-before every checks read and again, with retries, before a pass or failure is
-reported, so a lagging headRefOid or a head that moves during the wait is
-refused rather than certified. The success line names the bound head:
-checks: all pass at <sha> (or checks: required checks pass at <sha>).
+HEAD_SHA is the pushed commit being checked. The PR state, head, and base
+branch (a native-stack member's trunk base, re-resolved each poll) are read
+before every checks read and again before a pass or failure is reported; a
+failed read retries with backoff, while a lagging headRefOid or a head or base
+that moves during the wait is refused rather than certified. A PR that is not
+OPEN (closed, merged, or another state) stops the wait with a diagnostic
+instead of reading checks or reporting a pass. The success line names the
+bound head: checks: all pass at <sha> (or checks: required checks pass at
+<sha>).
 
 Usage:
   devtool wait-for-checks <PR> <HEAD_SHA> [--required] [--timeout <SECONDS>] [--interval <SECONDS>]
 
 Options:
-  --required          Read only the required checks and skip advisory waits.
+  --required          Ignore advisory pending checks and advisory output.
   --timeout SECONDS   Give up after this many seconds (default: 3600).
   --interval SECONDS  Retry pending checks after this many seconds (default: 30).
   -h, --help          Show this help.
@@ -50,8 +59,9 @@ Environment:
                                --interval is larger.
 
 Exit status: 0 when the required checks pass at HEAD_SHA; 1 when a required check
-failed, the head could not be read or did not match HEAD_SHA, or the wait ran out
-of time; 2 on a usage error.
+failed, the PR is not OPEN, the PR head or base could not be read, the head did
+not match HEAD_SHA or moved, the base moved, the ruleset could not be read or
+its required set was empty, or the wait ran out of time; 2 on a usage error.
 `
 
 type waitForChecksArgs struct {

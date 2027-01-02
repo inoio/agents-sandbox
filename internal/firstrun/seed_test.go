@@ -1690,3 +1690,87 @@ func TestNotImportedPartsNameNothingForARefusedOrDeclinedUnit(t *testing.T) {
 		t.Errorf("parts (-want +got):\n%s", diff)
 	}
 }
+
+func TestWithClaudeMCPMembersForSeedOnlyForStrictClaude(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	paths := claudeMCPPaths{ConfigPaths: configpaths.Get(), root: "/home/you/work/widget"}
+	hostHome := t.TempDir()
+	writeClaudeState(t, hostHome, `{"mcpServers":{"docs":{"command":"npx"}}}`)
+	statePath := filepath.Join(hostHome, claudeStateFile)
+
+	for name, test := range map[string]struct {
+		agentName string
+		strict    bool
+		want      []string
+	}{
+		"strict claude-code":    {claudeCodeName, true, []string{statePath}},
+		"heuristic claude-code": {claudeCodeName, false, nil},
+		"strict another agent":  {"opencode2", true, nil},
+	} {
+		t.Run(name, func(t *testing.T) {
+			facts := Facts{Agent: test.agentName, Slug: "widget-abc", StrictTransfer: test.strict}
+
+			withClaudeMCPMembersForSeed(&facts, hostHome, paths, SeedOptions{}, test.strict)
+
+			require.Equal(t, test.want, facts.HostFiles)
+		})
+	}
+}
+
+func TestSeedCandidatesWalksTheClaudeStateFileUnderStrictClaude(t *testing.T) {
+	for name, test := range map[string]struct {
+		agentName   string
+		strict      bool
+		rel         string
+		content     string
+		want        []seedCandidate
+		unmergeable []string
+	}{
+		"strict claude state file": {
+			claudeCodeName, true, claudeStateFile, `{"mcpServers":{"docs":{"command":"npx"}}}`,
+			[]seedCandidate{{hostPath: "", path: claudeStateFile}},
+			nil,
+		},
+		"heuristic claude state file": {
+			claudeCodeName, false, claudeStateFile, `{"mcpServers":{"docs":{"command":"npx"}}}`,
+			nil,
+			[]string{""},
+		},
+		"strict another agent state path": {
+			"opencode2", true, claudeStateFile, `{"mcpServers":{"docs":{"command":"npx"}}}`,
+			nil,
+			[]string{""},
+		},
+		"strict claude other json file": {
+			claudeCodeName, true, ".claude/config.json", `{"theme":"dark"}`,
+			nil,
+			[]string{""},
+		},
+		"strict claude settings file": {
+			claudeCodeName, true, ".claude/settings.json", `{"model":"sonnet"}`,
+			[]seedCandidate{{hostPath: "", path: ".claude/settings.json"}},
+			nil,
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			hostHome := t.TempDir()
+			writeHostFile(t, hostHome, test.rel, test.content)
+			hostPath := filepath.Join(hostHome, test.rel)
+			if test.want != nil {
+				test.want[0].hostPath = hostPath
+			}
+			if len(test.unmergeable) > 0 {
+				test.unmergeable[0] = hostPath
+			}
+			facts := Facts{
+				Agent: test.agentName, Slug: "widget-abc", StrictTransfer: test.strict,
+				HostFiles: []string{hostPath},
+			}
+
+			candidates, unmergeable := seedCandidates(facts, hostHome)
+
+			require.Equal(t, test.want, candidates)
+			require.Equal(t, test.unmergeable, unmergeable)
+		})
+	}
+}
