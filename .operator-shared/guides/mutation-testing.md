@@ -147,6 +147,10 @@ redundant code either: dropping it would ignore an error, so record it as equiva
   `resolveExistingPath` returns `(tokens, node, found)`, but the caller reads `node` only when `found` is true and
   `tokens` only when it is false, so the `current` on the not-found return and the `tokens` on the found return are both
   discarded. The two `RETURN_ZERO` mutants are unfalsifiable and were each closed with a `disable-next-line` reason.
+  When EVERY failure path's copies of a multi-return are discarded that way, the values themselves are the redundancy:
+  re-shape the helper to update the caller's variables through pointers and return only the `ok` boolean —
+  `reviewedFinding`'s three failure returns carried a dead `finding`/`plans` pair each (six `RETURN_ZERO` mutants that
+  no input can reach), and the pointer form deletes the family at once instead of recording it.
 - **Splitting a guard to narrow a type-scoped exclusion can mint a new equivalent survivor.** `gitdirFile`'s `if err !=
   nil || info.IsDir()` bundled a killable operand (`err != nil` removal leaves `info` nil, so `info.IsDir()` panics on a
   missing `.git`) with a redundant one (`info.IsDir()`: a directory makes the following `os.ReadFile` fail identically).
@@ -469,6 +473,13 @@ redundant code either: dropping it would ignore an error, so record it as equiva
   refusal — under the mutant the walk still refused the leaf, one branch later. Assert the row decision itself (the
   reference refuses before any baseline lookup, instead of falling to `unreviewed()`), and keep the surface refusal only
   as documentation.
+- **A stopping guard whose rejection the caller re-derives later is flow-equivalent; kill its unit in-package with the
+  competing state placed before the call.** `reviewedFinding` re-plans an accepted egress carve and stops on a refusal or
+  a read error, but the caller's second planning (`writeAcceptedFinding`) reproduces the same refusal with the same
+  `stopPlanning` note, and `Apply`-flow tests cannot separate the outcomes. The in-package test calls `reviewedFinding`
+  directly with the sabotage already in place — a project layer owning the key (refusal → `OutcomeSkipped` with its
+  note), an unreadable policy (error → `OutcomeFailed`), asserting `ok == false` and no planned writes left. Parent
+  guidance: check whether a subsequent step already throws the mutant's effect away before spending on a flow test.
 
 ### Operational
 
