@@ -58,6 +58,7 @@ func TestRunWaitForChecksHelp(t *testing.T) {
 			"--interval",
 			"WAIT_FOR_CHECKS_MAX_BACKOFF",
 			"Exit status",
+			"not OPEN",
 			"checks: all pass at <sha>",
 		} {
 			if !strings.Contains(stdout.String(), want) {

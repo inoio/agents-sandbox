@@ -2409,6 +2409,56 @@ func TestLiveHomeVolumeNilHandle(t *testing.T) {
 	}
 }
 
+// TestDesiredFingerprintsRecordsARecordingVMFromTheUserPolicy pins the network
+// state a recording VM's creation seeds: the hash fingerprints the observation
+// overlay the VM is created with (its recording proxy), while the entries
+// describe the user policy the overlay was applied to. A non-recording run
+// records its own policy for both.
+func TestDesiredFingerprintsRecordsARecordingVMFromTheUserPolicy(t *testing.T) {
+	base := network.Policy{
+		Profiles:    []network.Profile{network.ProfileNone},
+		EgressAllow: []string{"used.example"},
+	}
+	overlay := network.Policy{
+		Profiles:     []network.Profile{network.ProfileNone},
+		EgressAllow:  []string{"used.example"},
+		InterceptTLS: network.InterceptOn,
+	}
+	overlay = overlay.WithUpstreamCACerts("/tmp/learn-ca.pem")
+	overlay.Proxy = network.Proxy{Protocol: network.ProxyHTTPConnect, Address: "127.0.0.1:49991"}
+	env := envsecret.EnvSecrets{Vars: map[string]string{"K": "V"}}
+
+	recording := desiredFingerprints(
+		options.RunOptions{Network: overlay, NetworkRecording: true, NetworkBase: base},
+		env, nil,
+	)
+	if recording.Network.Hash != overlay.Fingerprint() {
+		t.Errorf(
+			"recording network hash = %q, want the overlay's %q",
+			recording.Network.Hash, overlay.Fingerprint(),
+		)
+	}
+	if diff := cmp.Diff(base.Describe(), []string(recording.Network.Entries)); diff != "" {
+		t.Errorf(
+			"recording network entries = %v, want %v (-want +got):\n%s",
+			recording.Network.Entries,
+			base.Describe(),
+			diff,
+		)
+	}
+	if !recording.LearnRecording {
+		t.Errorf("recording fingerprints set LearnRecording = false, want true")
+	}
+
+	ordinary := desiredFingerprints(options.RunOptions{Network: base}, env, nil)
+	if ordinary.Network.Hash != base.Fingerprint() {
+		t.Errorf("ordinary network hash = %q, want the run policy's %q", ordinary.Network.Hash, base.Fingerprint())
+	}
+	if ordinary.LearnRecording {
+		t.Errorf("ordinary fingerprints set LearnRecording = true, want false")
+	}
+}
+
 // TestPersistConfigHashesRecordsFingerprints pins that the desired fingerprints
 // are persisted after a fresh VM creation.
 func TestPersistConfigHashesRecordsFingerprints(t *testing.T) {
@@ -2466,6 +2516,39 @@ func TestPersistConfigHashesWarnsOnError(t *testing.T) {
 
 	if len(ui.WarnCalls) != 1 || !contains(ui.WarnCalls[0], "persisting config fingerprints") {
 		t.Errorf("expected one warning about persisting config fingerprints, got %v", ui.WarnCalls)
+	}
+}
+
+// TestPersistConfigHashesRecordsTheRecordingMarker pins that a creation write
+// states the current recording state, so a recording VM's marker lands in state
+// and any other creation clears it.
+func TestPersistConfigHashesRecordsTheRecordingMarker(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	k := state.Key{Slug: "recproj", Agent: "opencode2"}
+	if err := seedHomeState(k, state.NewHomeState("vol", "digest")); err != nil {
+		t.Fatalf("seedHomeState: %v", err)
+	}
+
+	if err := persistFingerprints(k, state.Fingerprints{LearnRecording: true}); err != nil {
+		t.Fatalf("persistFingerprints: %v", err)
+	}
+	st, err := state.ReadState(k)
+	if err != nil {
+		t.Fatalf("ReadState: %v", err)
+	}
+	if !st.LearnRecording {
+		t.Errorf("LearnRecording = false, want it recorded with the fingerprints")
+	}
+
+	if err := persistFingerprints(k, state.Fingerprints{}); err != nil {
+		t.Fatalf("persistFingerprints: %v", err)
+	}
+	st, err = state.ReadState(k)
+	if err != nil {
+		t.Fatalf("ReadState: %v", err)
+	}
+	if st.LearnRecording {
+		t.Errorf("LearnRecording = true, want it cleared by a non-recording creation write")
 	}
 }
 

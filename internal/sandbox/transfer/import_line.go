@@ -121,7 +121,7 @@ func writeBackSettingLines(
 		if narrowed.unreviewed {
 			line.Unreviewed = true
 			line.Asked = true
-			line.ConsentDescription = "the agent wrote it; agents-sandbox has not reviewed it"
+			line.ConsentDescription = "the agent wrote it"
 			line.Shown = settingTypeText(narrowedSetting)
 		}
 		settings = append(settings, line)
@@ -337,6 +337,11 @@ func (t *lineTexts) shown(setting unitSetting, reviewed bool) string {
 			if detail := localMCPServerDisplayDetail(node); whole && detail != "" {
 				text += " (" + detail + ")"
 				whole = t.showable(text)
+			}
+		case setting.part.mcpServer != "" && isClaudeMCPDocument(setting.file) &&
+			lookupChild(node, keyURL) != nil:
+			if address := lookupChild(node, keyURL); address.Kind == configdecode.TransferString {
+				text, whole = address.Scalar, t.showable(address.Scalar)
 			}
 		case reviewed:
 			text, whole = t.plain(node)

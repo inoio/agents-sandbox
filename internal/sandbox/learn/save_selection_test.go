@@ -125,6 +125,24 @@ func TestManagedConfigSelectionEscapesAgentTextAndHidesSecrets(t *testing.T) {
 	require.NotContains(t, prompt, "unnamed")
 }
 
+// TestManagedConfigSelectionSeparatesTheQuestionAndDropsTheCloneNote pins that
+// the question stands apart from the text before it and names only this
+// managed file's choice: the clone-reachability note is gone.
+func TestManagedConfigSelectionSeparatesTheQuestionAndDropsTheCloneNote(t *testing.T) {
+	settings := []transfer.ImportSetting{{
+		Name: "model", Paths: [][]string{{"model"}}, Value: `"opus"`, Selectable: true,
+	}} //exhaustruct:ignore // the selection reads only the line fields
+	ui := selectingManagedConfigUI("a")
+
+	_, accepted, err := chooseManagedConfigParts(ui, managedConfigSelectionFinding(settings), false)
+
+	require.NoError(t, err)
+	require.True(t, accepted)
+	require.True(t, strings.HasPrefix(ui.calls[0].prompt, "\n"),
+		"the question must be separated from the text before it: %q", ui.calls[0].prompt)
+	require.NotContains(t, ui.calls[0].prompt, "The per-slug config applies")
+}
+
 func TestManagedConfigSelectionDiscardsTypeAheadBeforeAsking(t *testing.T) {
 	settings := []transfer.ImportSetting{{
 		Name: "model", Paths: [][]string{{"model"}}, Value: `"opus"`, Selectable: true,

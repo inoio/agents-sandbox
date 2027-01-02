@@ -16,6 +16,12 @@ const (
 	pluginMayRun            = "a plugin it switches off can then be on again"
 )
 
+// LeftOutMaybeMissing is the generic warning an undecided part carries: what it
+// does for the agent is not judged, so its restriction may be missing when the
+// part is left out. It is the one left-out warning the dialog may treat as
+// boilerplate and drop.
+const LeftOutMaybeMissing = restrictionMaybeMissing
+
 // partRule says how an import divides what a row matches.
 type partRule struct {
 	// whole keeps everything below the row's path in one part.
