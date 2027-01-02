@@ -29,6 +29,11 @@ SITE_BASE="https://inoio.github.io/agents-sandbox"
 
 violations=0
 
+# Per-page slug-list cache for check_fragment. Bash 3.2 has no associative
+# arrays, so keep parallel indexed arrays and scan them; the page count is small.
+slug_cache_pages=()
+slug_cache_slugs=()
+
 report() {
   printf 'docs: %s\n' "$1"
   violations=$((violations + 1))
@@ -182,12 +187,24 @@ page_slugs() {
 check_fragment() {
   local rel="$1" lineno="$2" page_file="$3" anchor="$4" label="$5"
   [[ -z "$anchor" ]] && return 0
-  # Capture the slug list once: piping page_slugs into a short-circuiting grep
-  # can SIGPIPE under `set -o pipefail`, and `grep -qxF --` keeps a leading
-  # dash in an anchor (GFM slugs one: "## -foo bar" -> "-foo-bar") from being
-  # parsed as an option.
-  local slugs
-  slugs="$(page_slugs "$page_file")"
+  # Capture the slug list once per page: piping page_slugs into a
+  # short-circuiting grep can SIGPIPE under `set -o pipefail`, and
+  # `grep -qxF --` keeps a leading dash in an anchor (GFM slugs one:
+  # "## -foo bar" -> "-foo-bar") from being parsed as an option.
+  local slugs="" index=0 cache_hit=0
+  while [[ "$index" -lt "${#slug_cache_pages[@]}" ]]; do
+    if [[ "${slug_cache_pages[index]}" == "$page_file" ]]; then
+      slugs="${slug_cache_slugs[index]}"
+      cache_hit=1
+      break
+    fi
+    index=$((index + 1))
+  done
+  if [[ "$cache_hit" -eq 0 ]]; then
+    slugs="$(page_slugs "$page_file")"
+    slug_cache_pages+=("$page_file")
+    slug_cache_slugs+=("$slugs")
+  fi
   if grep -qxF -- "$anchor" <<<"$slugs"; then
     return 0
   fi
@@ -361,11 +378,14 @@ check_files() {
   done < <(find "$dir" "$@" -name '*.md' | sort)
 }
 
-# find_go_files: every Go source under cmd/ and internal/, tests included.
+# find_go_files: Go sources under cmd/ and internal/, tests included, that
+# contain a doc link or a literal site URL. The grep prefilter is a superset of
+# go_doc_targets' patterns; scanning every Go file in bash costs seconds.
 find_go_files() {
   local dir
   for dir in "$ROOT/cmd" "$ROOT/internal"; do
-    [[ -d "$dir" ]] && find "$dir" -name '*.go'
+    [[ -d "$dir" ]] && find "$dir" -name '*.go' \
+      -exec grep -l -e 'SectionURL' -e 'https://inoio.github.io/agents-sandbox/' {} + || true
   done | sort
 }
 

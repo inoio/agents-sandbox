@@ -382,6 +382,17 @@ func TestCIGuards(t *testing.T) {
 		ciGuardsExpect(t, f.root, 1, "DocsPattern")
 	})
 
+	t.Run("rules.go ImagePattern drifting", func(t *testing.T) {
+		t.Parallel()
+		f := newCIGuardsFixture(t)
+		f.replace(
+			"internal/devtool/classify/rules.go",
+			"internal/sandbox/mounts/",
+			"internal/sandbox/mount/",
+		)
+		ciGuardsExpect(t, f.root, 1, "ImagePattern")
+	})
+
 	t.Run("classify.go exec derivation mutated", func(t *testing.T) {
 		t.Parallel()
 		f := newCIGuardsFixture(t)
@@ -459,7 +470,7 @@ func TestCIGuards(t *testing.T) {
 		f := newCIGuardsFixture(t)
 		f.replaceAll(
 			".github/workflows/ci.yml",
-			"types: [opened, synchronize, reopened, labeled]",
+			"types: [opened, synchronize, reopened, ready_for_review, labeled]",
 			"types: [opened, labeled]",
 		)
 		ciGuardsExpect(t, f.root, 1, "default type 'synchronize'")
@@ -470,8 +481,8 @@ func TestCIGuards(t *testing.T) {
 		f := newCIGuardsFixture(t)
 		f.replaceAll(
 			".github/workflows/ci.yml",
-			"types: [opened, synchronize, reopened, labeled]",
-			"types: [opened, synchronize, reopened]",
+			"types: [opened, synchronize, reopened, ready_for_review, labeled]",
+			"types: [opened, synchronize, reopened, ready_for_review]",
 		)
 		ciGuardsExpect(t, f.root, 1, "labeled")
 	})
@@ -481,8 +492,8 @@ func TestCIGuards(t *testing.T) {
 		f := newCIGuardsFixture(t)
 		f.replace(
 			".github/workflows/ci.yml",
-			"    types: [opened, synchronize, reopened, labeled]",
-			"    types:\n      - opened\n      - synchronize\n      - reopened\n      - labeled",
+			"    types: [opened, synchronize, reopened, ready_for_review, labeled]",
+			"    types:\n      - opened\n      - synchronize\n      - reopened\n      - ready_for_review\n      - labeled",
 		)
 		ciGuardsExpect(t, f.root, 0, "")
 	})
@@ -492,7 +503,7 @@ func TestCIGuards(t *testing.T) {
 		f := newCIGuardsFixture(t)
 		f.replace(
 			".github/workflows/ci.yml",
-			"    types: [opened, synchronize, reopened, labeled]",
+			"    types: [opened, synchronize, reopened, ready_for_review, labeled]",
 			"    types:\n      - opened\n      - labeled",
 		)
 		ciGuardsExpect(t, f.root, 1, "default type 'synchronize'")
@@ -503,6 +514,46 @@ func TestCIGuards(t *testing.T) {
 		f := newCIGuardsFixture(t)
 		f.removeLines(".github/workflows/ci.yml", "    types: [opened", true)
 		ciGuardsExpect(t, f.root, 1, "declares no types")
+	})
+
+	t.Run("ci.yml types dropping ready_for_review", func(t *testing.T) {
+		t.Parallel()
+		f := newCIGuardsFixture(t)
+		f.replace(
+			".github/workflows/ci.yml",
+			"types: [opened, synchronize, reopened, ready_for_review, labeled]",
+			"types: [opened, synchronize, reopened, labeled]",
+		)
+		ciGuardsExpect(t, f.root, 1, "ci.yml: on.pull_request.types omits 'ready_for_review'")
+	})
+
+	t.Run("mutation.yml types missing ready_for_review", func(t *testing.T) {
+		t.Parallel()
+		f := newCIGuardsFixture(t)
+		f.replace(
+			".github/workflows/mutation.yml",
+			"types: [opened, synchronize, reopened, ready_for_review]",
+			"types: [opened, synchronize, reopened]",
+		)
+		ciGuardsExpect(t, f.root, 1, "mutation.yml: on.pull_request.types omits 'ready_for_review'")
+	})
+
+	t.Run("codeql.yml declaring no types", func(t *testing.T) {
+		t.Parallel()
+		f := newCIGuardsFixture(t)
+		f.removeLines(".github/workflows/codeql.yml", "    types:", true)
+		ciGuardsExpect(t, f.root, 1, "codeql.yml: on.pull_request declares no types")
+	})
+
+	t.Run("msb-pr.yml types dropping a default", func(t *testing.T) {
+		t.Parallel()
+		f := newCIGuardsFixture(t)
+		f.replace(
+			".github/workflows/msb-pr.yml",
+			"types: [opened, synchronize, reopened, ready_for_review]",
+			"types: [opened, reopened, ready_for_review]",
+		)
+		ciGuardsExpect(t, f.root, 1, "msb-pr.yml: on.pull_request.types omits the default type 'synchronize'")
 	})
 
 	t.Run("changes dropping the classifier invocation", func(t *testing.T) {
@@ -560,6 +611,27 @@ func TestCIGuards(t *testing.T) {
 		f := newCIGuardsFixture(t)
 		f.removeLines(".github/workflows/ci.yml", "s/^harness=//p", false)
 		ciGuardsExpect(t, f.root, 1, "does not parse the classifier's harness output")
+	})
+
+	t.Run("changes dropping the image output", func(t *testing.T) {
+		t.Parallel()
+		f := newCIGuardsFixture(t)
+		f.removeLines(".github/workflows/ci.yml", "image: ${{ steps.filter.outputs.image }}", false)
+		ciGuardsExpect(t, f.root, 1, "does not expose the image output")
+	})
+
+	t.Run("changes dropping the image parse", func(t *testing.T) {
+		t.Parallel()
+		f := newCIGuardsFixture(t)
+		f.removeLines(".github/workflows/ci.yml", "s/^image=//p", false)
+		ciGuardsExpect(t, f.root, 1, "does not parse the classifier's image output")
+	})
+
+	t.Run("changes fail-closed not forcing image", func(t *testing.T) {
+		t.Parallel()
+		f := newCIGuardsFixture(t)
+		f.removeLines(".github/workflows/ci.yml", "image=true", true)
+		ciGuardsExpect(t, f.root, 1, "fail-closed branch is missing image=true")
 	})
 
 	t.Run("changes hiding a failed diff behind || true", func(t *testing.T) {
@@ -723,6 +795,108 @@ func TestCIGuards(t *testing.T) {
 			1,
 			"ci.yml: 'lint' is missing the main-push exclusion (post-merge validation is the queue's)",
 		)
+	})
+
+	t.Run("ci test losing the draft gate", func(t *testing.T) {
+		t.Parallel()
+		f := newCIGuardsFixture(t)
+		f.replaceInJob(
+			"test",
+			" && (github.event_name != 'pull_request' || github.event.pull_request.draft != true)",
+			"",
+			false,
+		)
+		ciGuardsExpect(t, f.root, 1, "ci.yml: 'test' if: is missing the draft gate")
+	})
+
+	t.Run("ci test negating the draft gate", func(t *testing.T) {
+		t.Parallel()
+		f := newCIGuardsFixture(t)
+		f.replaceInJob(
+			"test",
+			" && (github.event_name != 'pull_request' || github.event.pull_request.draft != true)",
+			" && !(github.event_name != 'pull_request' || github.event.pull_request.draft != true)",
+			false,
+		)
+		ciGuardsExpect(t, f.root, 1, "ci.yml: 'test' if: is missing the draft gate")
+	})
+
+	t.Run("mutation job negating the draft gate", func(t *testing.T) {
+		t.Parallel()
+		f := newCIGuardsFixture(t)
+		f.replace(
+			".github/workflows/mutation.yml",
+			"    if: ${{ github.event_name != 'pull_request' || github.event.pull_request.draft != true }}\n",
+			"    if: ${{ !(github.event_name != 'pull_request' || github.event.pull_request.draft != true) }}\n",
+		)
+		ciGuardsExpect(t, f.root, 1, "mutation.yml: 'mutation' if: is missing the draft gate")
+	})
+
+	t.Run("codeql job negating the draft gate", func(t *testing.T) {
+		t.Parallel()
+		f := newCIGuardsFixture(t)
+		f.replace(
+			".github/workflows/codeql.yml",
+			"    if: ${{ github.event_name != 'pull_request' || github.event.pull_request.draft != true }}\n",
+			"    if: ${{ !(github.event_name != 'pull_request' || github.event.pull_request.draft != true) }}\n",
+		)
+		ciGuardsExpect(t, f.root, 1, "codeql.yml: 'analyze' if: is missing the draft gate")
+	})
+
+	t.Run("msb harness negating the draft gate", func(t *testing.T) {
+		t.Parallel()
+		f := newCIGuardsFixture(t)
+		f.replace(
+			".github/workflows/msb-pr.yml",
+			" && (github.event_name != 'pull_request' || github.event.pull_request.draft != true)",
+			" && !(github.event_name != 'pull_request' || github.event.pull_request.draft != true)",
+		)
+		ciGuardsExpect(t, f.root, 1, "msb-pr.yml: 'harness' if: is missing the draft gate")
+	})
+
+	t.Run("lint accidentally skipping drafts", func(t *testing.T) {
+		t.Parallel()
+		f := newCIGuardsFixture(t)
+		f.replaceInJob(
+			"lint",
+			"    if: ${{ !cancelled() && (github.event_name != 'push' || github.ref != 'refs/heads/main') }}",
+			"    if: ${{ !cancelled() && (github.event_name != 'push' || github.ref != 'refs/heads/main') && (github.event_name != 'pull_request' || github.event.pull_request.draft != true) }}",
+			false,
+		)
+		ciGuardsExpect(t, f.root, 1, "ci.yml: 'lint' must keep running on drafts")
+	})
+
+	t.Run("mutation job running on a draft", func(t *testing.T) {
+		t.Parallel()
+		f := newCIGuardsFixture(t)
+		f.replace(
+			".github/workflows/mutation.yml",
+			"    if: ${{ github.event_name != 'pull_request' || github.event.pull_request.draft != true }}\n",
+			"    if: true\n",
+		)
+		ciGuardsExpect(t, f.root, 1, "mutation.yml: 'mutation' if: is missing the draft gate")
+	})
+
+	t.Run("codeql job running on a draft", func(t *testing.T) {
+		t.Parallel()
+		f := newCIGuardsFixture(t)
+		f.replace(
+			".github/workflows/codeql.yml",
+			"    if: ${{ github.event_name != 'pull_request' || github.event.pull_request.draft != true }}\n",
+			"    if: true\n",
+		)
+		ciGuardsExpect(t, f.root, 1, "codeql.yml: 'analyze' if: is missing the draft gate")
+	})
+
+	t.Run("msb harness running on a draft", func(t *testing.T) {
+		t.Parallel()
+		f := newCIGuardsFixture(t)
+		f.replace(
+			".github/workflows/msb-pr.yml",
+			" && (github.event_name != 'pull_request' || github.event.pull_request.draft != true)",
+			"",
+		)
+		ciGuardsExpect(t, f.root, 1, "msb-pr.yml: 'harness' if: is missing the draft gate")
 	})
 
 	t.Run("body-step gate dropping merge_group", func(t *testing.T) {
@@ -1175,11 +1349,75 @@ func TestCIGuards(t *testing.T) {
 		ciGuardsExpect(t, f.root, 1, "refs/heads/main")
 	})
 
+	t.Run("cache writer dropping the image gate", func(t *testing.T) {
+		t.Parallel()
+		f := newCIGuardsFixture(t)
+		f.replaceInJob(
+			"integration-cache-writer",
+			" && needs.changes.outputs.image == 'true'",
+			"",
+			false,
+		)
+		ciGuardsExpect(t, f.root, 1, "'integration-cache-writer' if: is missing needs.changes.outputs.image == 'true'")
+	})
+
 	t.Run("release-push clause dropping the code gate", func(t *testing.T) {
 		t.Parallel()
 		f := newCIGuardsFixture(t)
 		f.replaceInJob("integration", " && needs.changes.outputs.code != 'false'", "", false)
 		ciGuardsExpect(t, f.root, 1, "release-push clause is missing")
+	})
+
+	t.Run("ci integration excluding forks from cache-from", func(t *testing.T) {
+		t.Parallel()
+		f := newCIGuardsFixture(t)
+		f.replaceInJob(
+			"integration",
+			"startsWith(github.ref, 'refs/tags/'))) && 'type=registry",
+			"startsWith(github.ref, 'refs/tags/'))) && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && 'type=registry",
+			false,
+		)
+		ciGuardsExpect(t, f.root, 1, "ci.yml: 'integration' cache-from line")
+	})
+
+	t.Run("ci integration dropping the same-repo login guard", func(t *testing.T) {
+		t.Parallel()
+		f := newCIGuardsFixture(t)
+		f.replaceInJob(
+			"integration",
+			"\n        if: ${{ github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository }}",
+			"",
+			false,
+		)
+		ciGuardsExpect(t, f.root, 1, "ci.yml: 'integration' cache login")
+	})
+
+	t.Run("ci integration commenting out the same-repo login guard", func(t *testing.T) {
+		t.Parallel()
+		f := newCIGuardsFixture(t)
+		f.replaceInJob(
+			"integration",
+			"        if: ${{ github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository }}\n",
+			"        # if: ${{ github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository }}\n",
+			false,
+		)
+		ciGuardsExpect(t, f.root, 1, "ci.yml: 'integration' cache login")
+	})
+
+	t.Run("ci integration moving the same-repo login guard to another step", func(t *testing.T) {
+		t.Parallel()
+		f := newCIGuardsFixture(t)
+		f.replaceInJob(
+			"integration",
+			"        if: ${{ github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository }}\n"+
+				"        run: echo \"${{ github.token }}\" | docker login ghcr.io -u \"${{ github.actor }}\" --password-stdin\n"+
+				"      - run: make test-integration\n",
+			"        run: echo \"${{ github.token }}\" | docker login ghcr.io -u \"${{ github.actor }}\" --password-stdin\n"+
+				"      - run: make test-integration\n"+
+				"        if: ${{ github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository }}\n",
+			false,
+		)
+		ciGuardsExpect(t, f.root, 1, "ci.yml: 'integration' cache login")
 	})
 
 	t.Run("msb workflow running on a pull request", func(t *testing.T) {
@@ -1357,7 +1595,7 @@ func TestCIGuards(t *testing.T) {
 		f := newCIGuardsFixture(t)
 		f.replace(
 			".github/workflows/msb-pr.yml",
-			"on:\n  pull_request:\n  merge_group:\n",
+			"on:\n  pull_request:\n    types: [opened, synchronize, reopened, ready_for_review]\n  merge_group:\n",
 			"on:\n  workflow_call:\n    inputs:\n      pull_request:\n        type: boolean\n  merge_group:\n",
 		)
 		ciGuardsExpect(t, f.root, 1, "msb-pr.yml: has no pull_request trigger")
@@ -1368,8 +1606,8 @@ func TestCIGuards(t *testing.T) {
 		f := newCIGuardsFixture(t)
 		f.replace(
 			".github/workflows/msb-pr.yml",
-			"on:\n  pull_request:\n  merge_group:\n",
-			"on:\n  pull_request:\n    inputs:\n      merge_group:\n        type: boolean\n",
+			"on:\n  pull_request:\n    types: [opened, synchronize, reopened, ready_for_review]\n  merge_group:\n",
+			"on:\n  pull_request:\n    types: [opened, synchronize, reopened, ready_for_review]\n    inputs:\n      merge_group:\n        type: boolean\n",
 		)
 		ciGuardsExpect(t, f.root, 1, "msb-pr.yml: does not declare merge_group")
 	})
@@ -1417,6 +1655,17 @@ func TestCIGuards(t *testing.T) {
 		ciGuardsExpect(t, f.root, 1, "msb-pr.yml: the msb job is not gated on needs.harness.outputs.required")
 	})
 
+	t.Run("msb-pr restricting cache-ref to same-repo", func(t *testing.T) {
+		t.Parallel()
+		f := newCIGuardsFixture(t)
+		f.replace(
+			".github/workflows/msb-pr.yml",
+			"cache-ref: ghcr.io/inoio/agents-sandbox:msb-buildcache",
+			"cache-ref: ${{ github.event.pull_request.head.repo.full_name == github.repository && 'ghcr.io/inoio/agents-sandbox:msb-buildcache' || '' }}",
+		)
+		ciGuardsExpect(t, f.root, 1, "msb-pr.yml: cache-ref")
+	})
+
 	t.Run("msb PR workflow running the suite on a merge group", func(t *testing.T) {
 		t.Parallel()
 		f := newCIGuardsFixture(t)
@@ -1426,6 +1675,45 @@ func TestCIGuards(t *testing.T) {
 			"if: ${{ needs.harness.outputs.required == 'true' }}",
 		)
 		ciGuardsExpect(t, f.root, 1, "msb-pr.yml: the msb job does not skip a merge_group")
+	})
+
+	t.Run("msb-suite logging in on a fork", func(t *testing.T) {
+		t.Parallel()
+		f := newCIGuardsFixture(t)
+		f.replace(
+			".github/workflows/msb-suite.yml",
+			"if: ${{ inputs.cache-ref != '' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) }}",
+			"if: ${{ inputs.cache-ref != '' }}",
+		)
+		ciGuardsExpect(t, f.root, 1, "msb-suite.yml: GHCR cache login")
+	})
+
+	t.Run("msb-suite commenting out the GHCR login guard", func(t *testing.T) {
+		t.Parallel()
+		f := newCIGuardsFixture(t)
+		f.replace(
+			".github/workflows/msb-suite.yml",
+			"        if: ${{ inputs.cache-ref != '' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) }}\n",
+			"        # if: ${{ inputs.cache-ref != '' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) }}\n",
+		)
+		ciGuardsExpect(t, f.root, 1, "msb-suite.yml: GHCR cache login")
+	})
+
+	t.Run("msb-suite moving the GHCR login guard to another step", func(t *testing.T) {
+		t.Parallel()
+		f := newCIGuardsFixture(t)
+		f.replace(
+			".github/workflows/msb-suite.yml",
+			"      - name: Log in to GHCR for the BuildKit cache\n"+
+				"        if: ${{ inputs.cache-ref != '' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) }}\n"+
+				"        run: echo \"${{ github.token }}\" | docker login ghcr.io -u \"${{ github.actor }}\" --password-stdin\n"+
+				"      - name: Harness journeys\n",
+			"      - name: Log in to GHCR for the BuildKit cache\n"+
+				"        run: echo \"${{ github.token }}\" | docker login ghcr.io -u \"${{ github.actor }}\" --password-stdin\n"+
+				"      - name: Harness journeys\n"+
+				"        if: ${{ inputs.cache-ref != '' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) }}\n",
+		)
+		ciGuardsExpect(t, f.root, 1, "msb-suite.yml: GHCR cache login")
 	})
 
 	t.Run("msb PR workflow granting packages: write", func(t *testing.T) {
@@ -2048,6 +2336,7 @@ jobs:
 // ciGuardsCodeQLPathsIgnoreBlock is codeql.yml's only paths-ignore block (the
 // pull_request trigger), removed whole by one case.
 const ciGuardsCodeQLPathsIgnoreBlock = `  pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
     paths-ignore:
       - '**.md'
       - 'docs/**'
@@ -2108,6 +2397,7 @@ jobs:
 // merge_group so the required check reports (and stays skipped) on the queue.
 const ciGuardsMSBPRContent = `on:
   pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
   merge_group:
 
 permissions:
@@ -2116,7 +2406,7 @@ permissions:
 jobs:
   harness:
     name: harness
-    if: github.event_name != 'merge_group'
+    if: ${{ github.event_name != 'merge_group' && (github.event_name != 'pull_request' || github.event.pull_request.draft != true) }}
     runs-on: ubuntu-latest
     timeout-minutes: 5
     outputs:
@@ -2154,6 +2444,7 @@ jobs:
     with:
       suite: ${{ matrix.suite }}
       shard: ${{ matrix.shard }}
+      cache-ref: ghcr.io/inoio/agents-sandbox:msb-buildcache
       cache-write: false
 `
 
@@ -2168,6 +2459,12 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 360
     steps:
+      - name: Enable the containerd image store for the cache exporter
+        if: ${{ inputs.cache-ref != '' }}
+        run: echo enable-store
+      - name: Log in to GHCR for the BuildKit cache
+        if: ${{ inputs.cache-ref != '' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) }}
+        run: echo "${{ github.token }}" | docker login ghcr.io -u "${{ github.actor }}" --password-stdin
       - name: Harness journeys
         env:
           SHARD: ${{ inputs.shard }}
@@ -2188,7 +2485,7 @@ const ciGuardsCIContent = `on:
   push:
     branches: [main, 'release/*']
   pull_request:
-    types: [opened, synchronize, reopened, labeled]
+    types: [opened, synchronize, reopened, ready_for_review, labeled]
   merge_group:
   workflow_dispatch:
 
@@ -2201,6 +2498,7 @@ jobs:
     outputs:
       code: ${{ steps.filter.outputs.code }}
       harness: ${{ steps.filter.outputs.harness }}
+      image: ${{ steps.filter.outputs.image }}
     steps:
       - uses: actions/checkout@v7
         with:
@@ -2218,20 +2516,25 @@ jobs:
           set -euo pipefail
           code=false
           harness=false
+          image=false
           if base=$(ci/event-base.sh) && git diff --no-renames --name-only "$base" "$GITHUB_SHA" > /tmp/changed.txt; then
             output="$(./scripts/devtool.sh classify-changes /tmp/changed.txt)"
             code="$(sed -n 's/^code=//p' <<<"$output")"
             harness="$(sed -n 's/^harness=//p' <<<"$output")"
+            image="$(sed -n 's/^image=//p' <<<"$output")"
           else
             code=true
             harness=true
+            image=true
           fi
           if [[ "${GITHUB_REF:-}" == refs/tags/* ]]; then
             code=true
             harness=true
+            image=true
           fi
           echo "code=$code" >> "$GITHUB_OUTPUT"
           echo "harness=$harness" >> "$GITHUB_OUTPUT"
+          echo "image=$image" >> "$GITHUB_OUTPUT"
 
   changelog:
     name: changelog
@@ -2279,7 +2582,7 @@ jobs:
   test:
     name: test
     needs: [changes]
-    if: ${{ !cancelled() && (github.event_name != 'push' || github.ref != 'refs/heads/main') }}
+    if: ${{ !cancelled() && (github.event_name != 'push' || github.ref != 'refs/heads/main') && (github.event_name != 'pull_request' || github.event.pull_request.draft != true) }}
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
@@ -2295,7 +2598,7 @@ jobs:
   race:
     name: race
     needs: [changes]
-    if: ${{ !cancelled() && (github.event_name != 'push' || github.ref != 'refs/heads/main') }}
+    if: ${{ !cancelled() && (github.event_name != 'push' || github.ref != 'refs/heads/main') && (github.event_name != 'pull_request' || github.event.pull_request.draft != true) }}
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
@@ -2306,7 +2609,7 @@ jobs:
   deadcode:
     name: deadcode
     needs: [changes]
-    if: ${{ !cancelled() && (github.event_name != 'push' || github.ref != 'refs/heads/main') }}
+    if: ${{ !cancelled() && (github.event_name != 'push' || github.ref != 'refs/heads/main') && (github.event_name != 'pull_request' || github.event.pull_request.draft != true) }}
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
@@ -2323,7 +2626,8 @@ jobs:
       (github.event_name != 'push' || github.ref != 'refs/heads/main') &&
       (github.event_name == 'workflow_dispatch' ||
       startsWith(github.ref, 'refs/tags/') ||
-      needs.changes.outputs.code != 'false')
+      needs.changes.outputs.code != 'false') &&
+      (github.event_name != 'pull_request' || github.event.pull_request.draft != true)
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
@@ -2338,11 +2642,18 @@ jobs:
       (github.event_name == 'workflow_dispatch' ||
       startsWith(github.ref, 'refs/tags/') ||
       (github.event_name == 'push' && startsWith(github.ref, 'refs/heads/release/') && needs.changes.outputs.code != 'false') ||
-      (github.event_name == 'pull_request' && needs.changes.outputs.code != 'false'))
+      (github.event_name == 'pull_request' && needs.changes.outputs.code != 'false')) &&
+      (github.event_name != 'pull_request' || github.event.pull_request.draft != true)
     runs-on: ubuntu-latest
     timeout-minutes: 30
+    env:
+      AGENTS_SANDBOX_IMAGE_CACHE_FROM: ${{ !(github.event_name == 'push' && (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/'))) && 'type=registry,ref=ghcr.io/inoio/agents-sandbox:buildcache' || '' }}
+      AGENTS_SANDBOX_IMAGE_CACHE_TO: ''
     steps:
       - uses: actions/checkout@v7
+      - name: Log in to GHCR for the registry build cache
+        if: ${{ github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository }}
+        run: echo "${{ github.token }}" | docker login ghcr.io -u "${{ github.actor }}" --password-stdin
       - run: make test-integration
 
   integration-cache-writer:
@@ -2352,9 +2663,25 @@ jobs:
       !cancelled() &&
       github.event_name == 'push' &&
       github.ref == 'refs/heads/main' &&
-      needs.changes.outputs.code != 'false'
+      needs.changes.outputs.code != 'false' && needs.changes.outputs.image == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+      - run: make test-integration
+
+  integration-podman:
+    name: integration (podman build)
+    needs: [changes]
+    if: >-
+      !cancelled() &&
+      (github.event_name == 'workflow_dispatch' ||
+      startsWith(github.ref, 'refs/tags/') ||
+      (github.event_name == 'pull_request' &&
+      contains(github.event.pull_request.labels.*.name, 'run-integration-podman'))) &&
+      (github.event_name != 'pull_request' || github.event.pull_request.draft != true)
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
     steps:
       - uses: actions/checkout@v7
       - run: make test-integration
@@ -2362,7 +2689,7 @@ jobs:
   hermetic:
     name: hermetic
     needs: [changes]
-    if: ${{ !cancelled() && github.event_name != 'merge_group' && (github.event_name != 'push' || github.ref != 'refs/heads/main') }}
+    if: ${{ !cancelled() && github.event_name != 'merge_group' && (github.event_name != 'push' || github.ref != 'refs/heads/main') && (github.event_name != 'pull_request' || github.event.pull_request.draft != true) }}
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
@@ -2431,6 +2758,7 @@ const (
 	InertPattern = ` + "`" + `^(docs/|\.operator-shared/|Formula/|\.github/ISSUE_TEMPLATE/|\.agents-sandbox/|\.agents/|\.idea/)|\.md$|^\.gitignore$|^opencode\.jsonc$|^\.coderabbit\.yaml$` + "`" + `
 	DocsPattern = ` + "`" + `^docs/` + "`" + `
 	HarnessPattern = ` + "`" + `^(cmd/agents-sandbox/)|^go\.(mod|sum)$` + "`" + `
+	ImagePattern = ` + "`" + `^(internal/sandbox/image/|internal/agent/|internal/sandbox/guest/|internal/sandbox/mounts/)` + "`" + `
 )
 `
 
@@ -2448,14 +2776,18 @@ func Paths(paths []string) Result {
 		if code || docsPattern.MatchString(path) {
 			exec = true
 		}
+		if imagePattern.MatchString(path) {
+			image = true
+		}
 	}
-	return Result{Code: code, Exec: exec}
+	return Result{Code: code, Exec: exec, Image: image}
 }
 `
 
 // ciGuardsMutationContent is the fixture mutation.yml with one paths-ignore block.
 const ciGuardsMutationContent = `on:
   pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
     paths-ignore:
       - '**.md'
       - 'docs/**'
@@ -2469,6 +2801,15 @@ const ciGuardsMutationContent = `on:
       - '.gitignore'
       - '.coderabbit.yaml'
   workflow_dispatch:
+
+jobs:
+  mutation:
+    name: mutation (changed lines)
+    if: ${{ github.event_name != 'pull_request' || github.event.pull_request.draft != true }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    steps:
+      - run: make mutation
 `
 
 // ciGuardsNightlyContent is the fixture nightly.yml with the five scheduled jobs.
@@ -2522,6 +2863,7 @@ jobs:
 // pull_request and the schedule/dispatch-only ruby matrix line.
 const ciGuardsCodeQLContent = `on:
   pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
     paths-ignore:
       - '**.md'
       - 'docs/**'
@@ -2540,6 +2882,7 @@ const ciGuardsCodeQLContent = `on:
 
 jobs:
   analyze:
+    if: ${{ github.event_name != 'pull_request' || github.event.pull_request.draft != true }}
     runs-on: ubuntu-latest
     timeout-minutes: 30
     strategy:
